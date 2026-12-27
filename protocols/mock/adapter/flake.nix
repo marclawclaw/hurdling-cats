@@ -6,7 +6,11 @@
   outputs = inputs@{ logos-module-builder, ... }:
     let
       nixpkgs = logos-module-builder.inputs.nixpkgs;
-      repo = ../../..;
+      # Only what is built, so that other changes to the repository don't rebuild it.
+      repo = nixpkgs.lib.fileset.toSource {
+        root = ../../..;
+        fileset = nixpkgs.lib.fileset.unions [ ./. ../../../interface ];
+      };
       # One source, two modules: the second exists so that two adapters can be loaded at once.
       module = system: number:
         let

@@ -215,9 +215,9 @@ Each one ends with something you can run.
 |---|---|---|
 | **M0** | Spikes below | Each has a written answer, and this plan is updated |
 | **M1** | **Done.** Contract as LIDL, mock adapter, hub, conformance suite | The hub merges two mock accounts headlessly; killing one adapter leaves the other working |
-| **M2** | UI on the mock adapter | List, thread, send and failed send work in Basecamp; the mock settings app connects its adapter through the confirmation; the other intents reach it |
+| **M2** | **Done.** UI on the mock adapter | List, thread, send and failed send work in Basecamp; the mock settings app connects its adapter through the confirmation; the other intents reach it |
 | **M3** | Logos adapter and settings app | Two Basecamp profiles chat on `logos.dev`; a restart shows old chats as read-only |
-| **M4** | Matrix adapter (sync, text, encryption) and settings app (login, verification) | An encrypted room works both ways with Element, including after a restart |
+| **M4** | **Works on a local server; next, a real account.** Matrix adapter (sync, text, encryption) and settings app (login, verification by recovery key) | An encrypted room works both ways with Element, including after a restart |
 | **M5** | Matrix images, replies, edits, reactions. Contract 1.0 | Both adapters pass conformance |
 | **M6** | Packaging and first release | A clean Basecamp installs it from a catalogue |
 | **M7** | Freenet adapter and settings app | A River room works with **no chat UI change**. That is the test of the design |
@@ -232,7 +232,7 @@ M3 and M4 can run in parallel after M1.
 | **S1** | Does `matrix-sdk` 0.21 build as a module under Nix, and run its async runtime inside one? **Done: yes.** See below. | |
 | **S2** | Can the hub start adapters it was not built with? **Answered from the source: no.** See below. | |
 | **S3** | Can images get from a module to sandboxed QML at acceptable speed? | Ask Basecamp for an image provider; ship text first |
-| **S4** | Where does the key protecting the Matrix store live? I found no shared secret-store module. | Ask for a passphrase at start |
+| **S4** | Where does the key protecting the Matrix store live? **Answered: in the system keyring, else in a private file, with a warning.** | |
 | **S5** | Is re-reading a window on every change fast enough, and the list with hundreds of rooms? | Batch change events; page the list |
 
 **S1, Matrix as a module.** [`protocols/matrix/adapter`](protocols/matrix/adapter) builds to a 33 MB
@@ -262,7 +262,10 @@ names. `interface_dependencies` never load. I found no call that lets one module
 - A way for a module to ask the host to load another would avoid the switching, as would a launch that stays in the
   background. Worth raising upstream.
 
-This is read from the source and docs, not yet tried in Basecamp.
+Tried in Basecamp 0.4.2: with Matrix installed and connected, its chats are back about a second after a
+restart. Launching a settings app to reconnect an adapter visibly switches to it and back, so it stays a
+button. An adapter keeps running when its settings app is closed, but one that crashed cannot be loaded
+again while that app is open.
 
 ## Testing
 

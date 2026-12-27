@@ -6,11 +6,16 @@
   outputs = inputs@{ logos-module-builder, ... }:
     let
       nixpkgs = logos-module-builder.inputs.nixpkgs;
+      # Only what is built, so that other changes to the repository don't rebuild it.
+      repo = nixpkgs.lib.fileset.toSource {
+        root = ./..;
+        fileset = nixpkgs.lib.fileset.unions [ ./. ./../interface ];
+      };
       module = system: path: flakeInputs:
         (logos-module-builder.lib.mkLogosModule {
           # The builder copies the crate alone, so the link to interface/ has to become the real thing.
           src = nixpkgs.legacyPackages.${system}.runCommand "hurdling-cats-hub-src" { } ''
-            cp -rL ${./..}/${path} $out
+            cp -rL ${repo}/${path} $out
           '';
           configFile = ./.. + "/${path}/metadata.json";
           inherit flakeInputs;

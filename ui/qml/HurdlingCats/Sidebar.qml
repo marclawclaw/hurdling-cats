@@ -117,7 +117,7 @@ Rectangle {
                         Layout.fillWidth: true
                         LogosText {
                             Layout.fillWidth: true
-                            text: Logic.clean(row.chat.preview || (row.invited ? "You are invited" : "No messages yet"))
+                            text: Logic.clean(row.chat.preview || (row.invited ? "You are invited" : row.chat.unread ? "New messages" : ""))
                             elide: Text.ElideRight
                             color: row.unread ? Theme.palette.text : Theme.palette.textSecondary
                             font.pixelSize: Theme.typography.secondaryText
