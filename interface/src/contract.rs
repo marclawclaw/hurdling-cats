@@ -1,0 +1,188 @@
+//! `chat_provider`: what an adapter answers and the hub asks. `chat_provider.lidl` is the same thing
+//! as Logos modules see it, with these types as JSON.
+//!
+//! Events say what to read again and carry no content, because anyone can listen to them.
+
+use crate::{Sender, Window};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+/// The contract's version. While it is 0.x, hub and adapter must agree on the first two numbers.
+pub const VERSION: &str = "0.1.0";
+
+/// The most messages one window holds. A larger `limit` is treated as this.
+pub const MAX_WINDOW: u32 = 200;
+
+/// One protocol. Implemented by adapters, by the mock, and by the hub's calls to another module.
+///
+/// Calls answer from what the adapter holds and do not wait for the network, `open_chat`,
+/// `accept_invite` and `leave` excepted. Ids are the adapter's own and mean nothing to the hub.
+pub trait Provider: Send + Sync {
+    fn info(&self) -> Result<Info>;
+    fn accounts(&self) -> Result<Vec<Account>>;
+    fn conversations(&self, account: &str) -> Result<Vec<Conversation>>;
+    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>>;
+    /// The newest `limit` messages, or the newest that come before the message `before`.
+    fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window>;
+    /// `Send` answers with the new message's key, which is in the next window. The rest answer `None`.
+    fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>>;
+    /// Starts or finds the direct chat with an address, or joins the room it names. Answers its id.
+    fn open_chat(&self, account: &str, address: &str) -> Result<String>;
+    fn accept_invite(&self, account: &str, conversation: &str) -> Result<()>;
+    /// Also how an invite is declined.
+    fn leave(&self, account: &str, conversation: &str) -> Result<()>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Info {
+    /// The contract version the adapter was built for.
+    pub contract: String,
+    /// The protocol's name, as a person reads it.
+    pub protocol: String,
+    /// The app that adds accounts and changes their settings.
+    pub settings_app: String,
+    /// What an address looks like, shown where one is typed: `@user:server`.
+    pub address_hint: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub id: String,
+    /// Our own address, as other people would type it.
+    pub address: String,
+    pub name: Option<String>,
+    pub state: AccountState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum AccountState {
+    Online,
+    Connecting,
+    /// Not connected, and why.
+    Offline(String),
+    /// The person has to do something in the settings app. The text says what.
+    Attention(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conversation {
+    pub id: String,
+    pub name: String,
+    pub direct: bool,
+    pub state: ConversationState,
+    /// Who can read this chat, in the protocol's own words: "End-to-end encrypted".
+    pub security: String,
+    pub unread: u32,
+    /// When something last happened. Orders the merged list.
+    pub activity_ms: u64,
+    /// One line of the newest message.
+    pub preview: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum ConversationState {
+    /// Can be read and written.
+    Joined,
+    /// Someone invited us. There may be nothing to read before accepting.
+    Invited,
+    /// Can only be read, and why.
+    ReadOnly(String),
+}
+
+/// Something done to a conversation. The `key` is a message's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Action {
+    Send {
+        text: String,
+        reply_to: Option<String>,
+        /// Chosen by the asker. A second `Send` with the same id sends nothing and answers the first
+        /// one's key, so asking again after no answer is safe while the adapter runs.
+        request: String,
+    },
+    /// Sends again a message whose state is `Failed { retry: true }`.
+    Retry { key: String },
+    Edit { key: String, text: String },
+    Delete { key: String },
+    /// Adds our reaction, or takes it away.
+    React { key: String, emoji: String, on: bool },
+    /// Everything up to this message has been seen.
+    MarkRead { key: String },
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Error {
+    pub code: Code,
+    /// For a person to read.
+    pub message: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Code {
+    /// No such account, conversation or message.
+    NotFound,
+    /// Not possible here: `Message::can` or the conversation's state says so too.
+    NotPossible,
+    /// The request makes no sense, such as an address that isn't one.
+    Invalid,
+    /// The caller may not ask this.
+    NotAllowed,
+    /// The adapter isn't running or didn't answer.
+    Unavailable,
+    /// The protocol tried and failed.
+    Failed,
+}
+
+impl Error {
+    pub fn new(code: Code, message: impl Into<String>) -> Self {
+        Error { code, message: message.into() }
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Reply<T> {
+    Ok(T),
+    Error(Error),
+}
+
+/// Writes a reply for the wire.
+pub fn write<T: Serialize>(result: Result<T>) -> String {
+    let reply = match result {
+        Ok(v) => Reply::Ok(v),
+        Err(e) => Reply::Error(e),
+    };
+    serde_json::to_string(&reply).expect("these types have string keys only")
+}
+
+/// Reads a reply from the wire.
+pub fn read<T: DeserializeOwned>(reply: &str) -> Result<T> {
+    match serde_json::from_str(reply) {
+        Ok(Reply::Ok(v)) => Ok(v),
+        Ok(Reply::Error(e)) => Err(e),
+        Err(e) => Err(Error::new(Code::Failed, format!("unreadable reply: {e}"))),
+    }
+}
+
+/// Reads an argument that is JSON, such as an `Action`.
+pub fn argument<T: DeserializeOwned>(json: &str) -> Result<T> {
+    serde_json::from_str(json).map_err(|e| Error::new(Code::Invalid, format!("unreadable argument: {e}")))
+}
+
+/// Whether a hub built with this crate can talk to an adapter built for `theirs`.
+pub fn compatible(theirs: &str) -> bool {
+    let minor = |v: &str| v.rsplit_once('.').map(|(m, _)| m.to_owned());
+    minor(theirs).is_some() && minor(theirs) == minor(VERSION)
+}

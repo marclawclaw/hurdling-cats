@@ -1,0 +1,38 @@
+//! The JSON as QML sees it. A change here is a change to the contract.
+use hurdling_cats_interface::{contract::*, *};
+use serde_json::{Value, json, to_value};
+
+#[test]
+fn shapes() {
+    let v = |x: Value, want: Value| assert_eq!(x, want);
+    v(to_value(Body::text("hi")).unwrap(), json!({"type": "text", "value": {"plain": "hi", "html": null}}));
+    v(to_value(Body::Deleted).unwrap(), json!({"type": "deleted"}));
+    v(to_value(Body::Notice("x joined".into())).unwrap(), json!({"type": "notice", "value": "x joined"}));
+    v(to_value(Sent::HandedOff).unwrap(), json!({"type": "handed_off"}));
+    v(to_value(Sent::Failed { retry: true }).unwrap(), json!({"type": "failed", "value": {"retry": true}}));
+    v(to_value(Older::Gone).unwrap(), json!("gone"));
+    v(to_value(AccountState::Attention("Verify".into())).unwrap(), json!({"type": "attention", "value": "Verify"}));
+    v(to_value(Action::Delete { key: "k".into() }).unwrap(), json!({"type": "delete", "key": "k"}));
+}
+
+#[test]
+fn replies_survive_the_wire() {
+    assert_eq!(write(Ok(3)), r#"{"ok":3}"#);
+    assert_eq!(read::<u32>(r#"{"ok":3}"#), Ok(3));
+    assert_eq!(read::<()>(&write(Ok(()))), Ok(()));
+    assert_eq!(read::<Option<String>>(&write(Ok(None::<String>))), Ok(None));
+    let e = Error::new(Code::NotFound, "no such chat");
+    assert_eq!(read::<u32>(&write(Err::<u32, _>(e.clone()))), Err(e));
+    assert_eq!(read::<u32>("nonsense").unwrap_err().code, Code::Failed);
+    assert_eq!(argument::<Action>("{}").unwrap_err().code, Code::Invalid);
+    // A reply left out is allowed, so a hand-written request can be short.
+    assert!(argument::<Action>(r#"{"type":"send","text":"hi","request":"1"}"#).is_ok());
+}
+
+#[test]
+fn versions() {
+    assert!(compatible("0.1.9"));
+    for v in ["0.2.0", "1.1.0", "1", ""] {
+        assert!(!compatible(v), "{v}");
+    }
+}

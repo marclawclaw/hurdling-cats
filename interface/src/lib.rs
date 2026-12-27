@@ -4,17 +4,22 @@
 //! What a person can do is data (`Message::can`), never something the UI infers from the protocol.
 
 pub mod check;
+pub mod contract;
+pub mod hub;
 pub mod text_ui;
 
+use serde::{Deserialize, Serialize};
+
 /// A slice of one conversation, oldest first. The UI asks again when told the conversation changed.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Window {
     pub messages: Vec<Message>,
     pub older: Older,
 }
 
 /// What lies before the first message of a window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Older {
     /// More can be loaded.
     More,
@@ -24,7 +29,7 @@ pub enum Older {
     Gone,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     /// Names this row for as long as the adapter runs, including while a sent message goes from
     /// queued to confirmed. Every action on the message takes it.
@@ -41,7 +46,7 @@ pub struct Message {
     pub can: Vec<Can>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sender {
     /// The protocol's own address: what a name is shown beside, since people pick their names.
     pub address: String,
@@ -49,7 +54,8 @@ pub struct Sender {
     pub me: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum Body {
     Text { plain: String, html: Option<String> },
     Media { kind: String, name: String, media: String },
@@ -62,7 +68,7 @@ pub enum Body {
     Unsupported(String),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Quote {
     /// The row replied to, when the adapter holds it.
     pub key: Option<String>,
@@ -70,14 +76,15 @@ pub struct Quote {
     pub preview: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reaction {
     pub emoji: String,
     pub count: u32,
     pub mine: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum Sent {
     Queued,
     /// Given to the network, which reports nothing further.
@@ -89,7 +96,8 @@ pub enum Sent {
     Failed { retry: bool },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Can {
     Reply,
     Edit,
