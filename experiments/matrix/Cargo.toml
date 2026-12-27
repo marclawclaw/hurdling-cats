@@ -10,6 +10,9 @@ publish = false
 hurdling-cats-interface = { path = "../../interface" }
 matrix-sdk = { version = "=0.21.0", features = ["bundled-sqlite"] }
 matrix-sdk-ui = "=0.21.0"
+futures-util = "0.3"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 
 [dev-dependencies]
 matrix-sdk = { version = "=0.21.0", features = ["testing"] }

@@ -1,3 +1,5 @@
 target/
 result
 result-*
+logos-rust-sdk-src
+generated/

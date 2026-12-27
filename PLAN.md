@@ -1,7 +1,8 @@
 # Hurdling Cats: plan
 
 A multi-protocol chat app for Basecamp. Status, 2026-12-27: the message model is tried against three
-protocols (see Evidence). No module or UI exists yet.
+protocols (see Evidence). The Matrix adapter runs as a Logos
+module, as a spike. The hub and UI don't exist yet.
 
 ## Goal
 
@@ -84,7 +85,7 @@ protocol names in it, then shows all three. All tests pass.
 
 | | Tested against | Text | Reply | Edit | React | Delete | Unreadable |
 |---|---|---|---|---|---|---|---|
-| Matrix | Real SDK 0.21 timeline, its mock homeserver | yes | yes | yes | yes | yes | mapped, untested |
+| Matrix | Real SDK 0.21 timeline, its mock homeserver; text also on a real one | yes | yes | yes | yes | yes | mapped, untested |
 | River | Real `river-core` 0.7 signed messages | yes | yes | yes | yes | yes | yes |
 | Logos | Record copied from the 0.4.1 contract | yes | no API | no API | no API | no API | no API |
 
@@ -202,15 +203,36 @@ M3 and M4 can run in parallel after M1.
 | | Question | If the answer is no |
 |---|---|---|
 | **S0** | Can one message model fit all three? **Done: yes, for reading and writing chats.** | |
-| **S1** | Does `matrix-sdk` 0.21 build as a module under Nix, and run its async runtime inside one? It builds and runs with plain cargo. | Run it as a helper process owned by the adapter |
-| **S2** | Can the hub find and start adapters it was not built with? `interface_dependencies` binds by name but never loads. | List our adapters as `optional_dependencies`; third-party ones are loaded in Basecamp and named in settings |
+| **S1** | Does `matrix-sdk` 0.21 build as a module under Nix, and run its async runtime inside one? **Done: yes.** See below. | |
+| **S2** | Can the hub start adapters it was not built with? **Answered from the source: no.** See below. | |
 | **S3** | Can images get from a module to sandboxed QML at acceptable speed? | Ask Basecamp for an image provider; ship text first |
 | **S4** | Where does the key protecting the Matrix store live? I found no shared secret-store module. | Ask for a passphrase at start |
 | **S5** | Is re-reading a window on every change fast enough, and the list with hundreds of rooms? | Batch change events; page the list |
 
-S1 and S2 come next: they can change the architecture. Settings apps help S2: one can depend on its
-adapter, so installing the app brings both, and can register the adapter with the hub. Loading it at
-startup is still open.
+**S1, Matrix as a module.** [`protocols/matrix/adapter`](protocols/matrix/adapter) builds to a 33 MB
+`.lgx`. Two `logosctl` daemons running it held an encrypted chat both ways through a local homeserver,
+and it carried on after one daemon restarted ([`try-in-logos.sh`](protocols/matrix/adapter/try-in-logos.sh)).
+The module process used about 78 MB. Things to know:
+
+- It is a spike: replies are plain text, callers are not checked, and the access token and store are
+  unencrypted (S4). Do not log in with a real account.
+- Tested with password login against Tuwunel 2.1.1. An older Tuwunel, from nixpkgs of September 2025,
+  never sends an invite to a client that is already waiting. OAuth login and other servers are untested.
+- `changed` events are emitted, but no other module has subscribed to them yet.
+- The builder's generated code needs the crate to be Rust edition 2021.
+
+**S2, starting adapters.** Only the host can load a module, and it loads what a module's metadata
+names. `interface_dependencies` never load. I found no call that lets one module load another. So:
+
+- **Our own adapters** go in the hub's `optional_dependencies`. Basecamp loads the installed ones with
+  the hub and skips the rest. A new protocol therefore costs one metadata line and a hub release, but
+  no hub code.
+- **Third-party adapters** are a dependency of their settings app, so opening that app loads them, and
+  they then register with the hub. After a restart the hub shows the account as "not running", with a
+  button that launches the settings app.
+- A way for a module to ask the host to load another would remove both limits. Worth raising upstream.
+
+This is read from the source and docs, not yet tried in Basecamp.
 
 ## Testing
 

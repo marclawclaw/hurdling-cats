@@ -12,7 +12,7 @@ use std::time::Duration;
 async fn until(timeline: &Timeline, me: &matrix_sdk::ruma::UserId, ok: impl Fn(&Window) -> bool) -> Window {
     for _ in 0..100 {
         let items = timeline.items().await;
-        let w = try_matrix::window(items.iter(), me);
+        let w = try_matrix::translate::window(items.iter(), me);
         check::window(&w).unwrap();
         if ok(&w) {
             return w;
@@ -20,7 +20,7 @@ async fn until(timeline: &Timeline, me: &matrix_sdk::ruma::UserId, ok: impl Fn(&
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let items = timeline.items().await;
-    panic!("never got there:\n{}", text_ui::render(&try_matrix::window(items.iter(), me)));
+    panic!("never got there:\n{}", text_ui::render(&try_matrix::translate::window(items.iter(), me)));
 }
 
 #[tokio::test]
