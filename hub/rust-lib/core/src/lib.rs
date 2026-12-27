@@ -1,0 +1,283 @@
+//! What `hurdling_cats_module` does, without Logos: it reaches adapters through a `Connector`.
+//!
+//! Each adapter has a thread that keeps its conversation list current in memory, so the merged list
+//! never waits for an adapter. Messages and members are asked for when the UI wants them. No lock is
+//! held while an adapter is asked.
+
+mod link;
+mod store;
+
+use hurdling_cats_interface::contract::*;
+use hurdling_cats_interface::hub::*;
+use hurdling_cats_interface::{Sender, Window, check};
+use link::{Link, View};
+use std::any::Any;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use store::{Saved, Store};
+
+const MAX_LOCAL_NAME: usize = 200;
+
+/// The way to adapters.
+pub trait Connector: Send + Sync + 'static {
+    /// The module need not be running. A call that gets no answer must end as `Unavailable`.
+    fn provider(&self, module: &str) -> Arc<dyn Provider>;
+    /// Tells of the module's events until the answer is dropped, and of `Up` first if it is running.
+    fn subscribe(&self, module: &str, tell: Arc<dyn Fn(AdapterEvent) + Send + Sync>) -> Box<dyn Any + Send>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AdapterEvent {
+    /// The module can be called, for the first time or again.
+    Up,
+    /// The module stopped. Events after this and before the next `Up` are lost.
+    Down,
+    AccountsChanged,
+    ConversationsChanged { account: String },
+    Changed { account: String, conversation: String },
+}
+
+/// The hub's own events.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    AdaptersChanged,
+    ConversationsChanged,
+    Changed(Place),
+}
+
+/// How often adapters are asked without an event.
+#[derive(Clone, Copy)]
+pub struct Pace {
+    /// One that is up and didn't answer.
+    pub retry: Duration,
+    /// One that is running, which may have hung.
+    pub check: Duration,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Pace { retry: Duration::from_secs(2), check: Duration::from_secs(30) }
+    }
+}
+
+pub struct Hub(Arc<Shared>);
+
+struct Shared {
+    connector: Box<dyn Connector>,
+    emit: Box<dyn Fn(Event) + Send + Sync>,
+    pace: Pace,
+    store: Store,
+    state: Mutex<State>,
+}
+
+struct State {
+    saved: Saved,
+    links: BTreeMap<String, Arc<Link>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl State {
+    /// Changes what is saved, unless it can't be written.
+    fn save(&mut self, store: &Store, change: impl FnOnce(&mut Saved)) -> Result<()> {
+        let mut saved = self.saved.clone();
+        change(&mut saved);
+        store.save(&saved)?;
+        self.saved = saved;
+        Ok(())
+    }
+}
+
+impl Shared {
+    fn save_info(&self, module: &str, info: &Info) {
+        let mut state = lock(&self.state);
+        if state.links.contains_key(module) {
+            // Only what a stopped adapter is called depends on this, so failing is no reason to stop.
+            let _ = state.save(&self.store, |s| {
+                s.adapters.insert(module.into(), info.clone());
+            });
+        }
+    }
+}
+
+impl Hub {
+    /// Asks nothing of the adapters itself, so it may run where calls to them can't.
+    pub fn start(dir: &Path, connector: Box<dyn Connector>, pace: Pace, emit: Box<dyn Fn(Event) + Send + Sync>) -> Self {
+        let store = Store::new(dir);
+        let saved = store.load();
+        let links: BTreeMap<_, _> = saved
+            .adapters
+            .iter()
+            .map(|(module, info)| {
+                let view = View::empty(info.clone(), AdapterState::NotRunning);
+                (module.clone(), Link::new(module, connector.provider(module), view))
+            })
+            .collect();
+        let hub = Hub(Arc::new(Shared { connector, emit, pace, store, state: Mutex::new(State { saved, links }) }));
+        hub.links().into_iter().for_each(|link| hub.spawn(link));
+        hub
+    }
+
+    fn spawn(&self, link: Arc<Link>) {
+        let shared = self.0.clone();
+        std::thread::spawn(move || link.work(shared));
+    }
+
+    fn links(&self) -> Vec<Arc<Link>> {
+        lock(&self.0.state).links.values().cloned().collect()
+    }
+
+    fn link(&self, module: &str) -> Result<Arc<Link>> {
+        let link = lock(&self.0.state).links.get(module).cloned();
+        link.ok_or_else(|| Error::new(Code::NotFound, format!("{module} is not connected")))
+    }
+
+    pub fn adapters(&self) -> Vec<Adapter> {
+        self.links()
+            .iter()
+            .map(|link| {
+                let View { info, state, accounts, .. } = link.view();
+                Adapter { module: link.module.clone(), info, state, accounts }
+            })
+            .collect()
+    }
+
+    pub fn inspect_adapter(&self, module: &str) -> Result<Info> {
+        if module.is_empty() || module.len() > 100 || !module.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c)) {
+            return Err(Error::new(Code::Invalid, "not a module name"));
+        }
+        if self.link(module).is_ok_and(|l| l.state() == AdapterState::NotRunning) {
+            return Err(Error::new(Code::Unavailable, format!("{module} is not running")));
+        }
+        link::read_info(&*self.0.connector.provider(module))
+    }
+
+    pub fn connect_adapter(&self, module: &str) -> Result<()> {
+        if self.link(module).is_ok() {
+            return Ok(());
+        }
+        let info = self.inspect_adapter(module)?;
+        if !compatible(&info.contract) {
+            let versions = format!("{module} speaks version {} of the contract, not {VERSION}", info.contract);
+            return Err(Error::new(Code::NotPossible, versions));
+        }
+        let link = Link::new(module, self.0.connector.provider(module), View::empty(info.clone(), AdapterState::Running));
+        {
+            let mut state = lock(&self.0.state);
+            if state.links.contains_key(module) {
+                return Ok(());
+            }
+            state.save(&self.0.store, |s| {
+                s.adapters.insert(module.into(), info);
+            })?;
+            state.links.insert(module.into(), link.clone());
+        }
+        (self.0.emit)(Event::AdaptersChanged);
+        link.publish(&self.0, link.read_all());
+        self.spawn(link);
+        Ok(())
+    }
+
+    /// Marks are kept, for when it is connected again.
+    pub fn disconnect_adapter(&self, module: &str) -> Result<()> {
+        let link = {
+            let mut state = lock(&self.0.state);
+            if !state.links.contains_key(module) {
+                return Ok(());
+            }
+            state.save(&self.0.store, |s| {
+                s.adapters.remove(module);
+            })?;
+            state.links.remove(module)
+        };
+        if let Some(link) = link {
+            link.stop();
+        }
+        (self.0.emit)(Event::AdaptersChanged);
+        (self.0.emit)(Event::ConversationsChanged);
+        Ok(())
+    }
+
+    pub fn conversations(&self) -> Vec<Listed> {
+        let (links, marks) = {
+            let state = lock(&self.0.state);
+            (state.links.values().cloned().collect::<Vec<_>>(), state.saved.marks.clone())
+        };
+        let mut all = Vec::new();
+        for link in links {
+            let View { info, conversations, .. } = link.view();
+            for (account, list) in conversations {
+                all.extend(list.into_iter().map(|conversation| {
+                    let place =
+                        Place { module: link.module.clone(), account: account.clone(), conversation: conversation.id.clone() };
+                    let mark = marks.get(&place).cloned().unwrap_or_default();
+                    Listed { place, protocol: info.protocol.clone(), conversation, mark }
+                }));
+            }
+        }
+        let newest = |l: &Listed| std::cmp::Reverse(l.conversation.activity_ms);
+        all.sort_by(|a, b| {
+            (!a.mark.pinned, newest(a), &a.place).cmp(&(!b.mark.pinned, newest(b), &b.place))
+        });
+        all
+    }
+
+    pub fn members(&self, place: &Place) -> Result<Vec<Sender>> {
+        self.link(&place.module)?.call(|p| p.members(&place.account, &place.conversation))
+    }
+
+    pub fn window(&self, place: &Place, before: Option<&str>, limit: i64) -> Result<Window> {
+        let limit = u32::try_from(limit.min(MAX_WINDOW.into())).map_err(|_| Error::new(Code::Invalid, "a negative limit"))?;
+        let window = self.link(&place.module)?.call(|p| p.window(&place.account, &place.conversation, before, limit))?;
+        let broken = |why| Error::new(Code::Failed, format!("{} answered with a broken window: {why}", place.module));
+        if window.messages.len() > limit as usize {
+            return Err(broken("more messages than asked for".into()));
+        }
+        check::window(&window).map_err(broken)?;
+        Ok(window)
+    }
+
+    pub fn act(&self, place: &Place, action: Action) -> Result<Option<String>> {
+        self.link(&place.module)?.call(|p| p.act(&place.account, &place.conversation, action))
+    }
+
+    pub fn open_chat(&self, module: &str, account: &str, address: &str) -> Result<Place> {
+        let conversation = self.link(module)?.call(|p| p.open_chat(account, address))?;
+        Ok(Place { module: module.into(), account: account.into(), conversation })
+    }
+
+    pub fn accept_invite(&self, place: &Place) -> Result<()> {
+        self.link(&place.module)?.call(|p| p.accept_invite(&place.account, &place.conversation))
+    }
+
+    pub fn leave(&self, place: &Place) -> Result<()> {
+        self.link(&place.module)?.call(|p| p.leave(&place.account, &place.conversation))
+    }
+
+    pub fn set_mark(&self, place: &Place, mut mark: Mark) -> Result<()> {
+        self.link(&place.module)?;
+        mark.name = mark.name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
+        if mark.name.as_ref().is_some_and(|n| n.len() > MAX_LOCAL_NAME) {
+            return Err(Error::new(Code::Invalid, "that name is too long"));
+        }
+        lock(&self.0.state).save(&self.0.store, |s| {
+            if mark == Mark::default() {
+                s.marks.remove(place);
+            } else {
+                s.marks.insert(place.clone(), mark);
+            }
+        })?;
+        (self.0.emit)(Event::ConversationsChanged);
+        Ok(())
+    }
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        self.links().iter().for_each(|link| link.stop());
+    }
+}

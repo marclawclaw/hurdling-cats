@@ -1,0 +1,24 @@
+{
+  description = "The hub of Hurdling Cats, and the stand-in for its UI that tests call it through";
+
+  inputs.logos-module-builder.url = "github:logos-co/logos-module-builder/0.4.0";
+
+  outputs = inputs@{ logos-module-builder, ... }:
+    let
+      nixpkgs = logos-module-builder.inputs.nixpkgs;
+      module = system: path: flakeInputs:
+        (logos-module-builder.lib.mkLogosModule {
+          # The builder copies the crate alone, so the link to interface/ has to become the real thing.
+          src = nixpkgs.legacyPackages.${system}.runCommand "hurdling-cats-hub-src" { } ''
+            cp -rL ${./..}/${path} $out
+          '';
+          configFile = ./.. + "/${path}/metadata.json";
+          inherit flakeInputs;
+        }).packages.${system};
+      packages = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ] (system:
+        let hub = module system "hub" inputs; in
+        hub // {
+          test-ui-lgx = (module system "hub/test-ui" (inputs // { hurdling_cats_module.packages.${system} = hub; })).lgx;
+        });
+    in { inherit packages; };
+}

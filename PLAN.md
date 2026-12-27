@@ -42,8 +42,8 @@ crypto dependencies never have to resolve together, and Freenet's LGPL crates st
 |---|---|---|
 | Chat UI | Merged list, threads, composer, drafts | Any protocol name in an `if` |
 | Settings app | Login, device verification, key recovery, network options, room admin | Showing chats |
-| Hub | Account registry, conversation index, read position, pins, mutes, local names, outbox | Message history, protocol keys |
-| Adapter | Protocol session, keys, history, translation to the common model | Cross-account state |
+| Hub | Account registry, conversation index, pins, mutes, local names | Message history, protocol keys |
+| Adapter | Protocol session, keys, history, read position, unsent messages, translation to the common model | Cross-account state |
 
 The hub does not copy message bodies: another plaintext copy is another thing to leak. Adapters keep
 history, since River prunes it (see Evidence).
@@ -132,15 +132,16 @@ any of it across module boundaries.
 | Group | Methods |
 |---|---|
 | Info | `provider_info`: interface version, protocol name, settings app name |
-| Read | `accounts`, `conversations`, `window(conversation, before, limit)`, `members`, `fetch_media` |
-| Write | `send`, `edit`, `delete`, `react`, `mark_read` |
+| Read | `accounts`, `conversations`, `window(conversation, before, limit)`, `members`. Fetching media waits for S3 |
+| Write | `act`: send, retry, edit, delete, react, mark read |
 | Start | `open_chat(address)`, `accept_invite`, `leave`. Creating and managing groups is the settings app's |
-| Events | `changed(conversation)`, `accounts_changed`, `attention(account, text)` |
+| Events | `changed(conversation)`, `conversations_changed(account)`, `accounts_changed`. What needs attention is part of an account's state |
 
 - **Events carry no content.** The signer manager's source notes that the event plane is
   unauthenticated, so an event only says what to re-read.
 - **Callers are checked** with the SDK's `current_caller()`: the hub on the shared contract, the
-  protocol's own settings app on the rest.
+  protocol's own settings app on the rest. An app with a `"backend": "module"` calls as
+  `<app>_backend`, one without as `<app>`.
 - **Stay at 0.x** until the Logos and Matrix adapters both work in Basecamp.
 
 ## Adapters
@@ -213,7 +214,7 @@ Each one ends with something you can run.
 | | Deliverable | Done when |
 |---|---|---|
 | **M0** | Spikes below | Each has a written answer, and this plan is updated |
-| **M1** | Contract as LIDL, mock adapter, hub, conformance suite | The hub merges two mock accounts headlessly; killing one adapter leaves the other working |
+| **M1** | **Done.** Contract as LIDL, mock adapter, hub, conformance suite | The hub merges two mock accounts headlessly; killing one adapter leaves the other working |
 | **M2** | UI on the mock adapter | List, thread, send and failed send work in Basecamp; the mock settings app connects its adapter through the confirmation; the other intents reach it |
 | **M3** | Logos adapter and settings app | Two Basecamp profiles chat on `logos.dev`; a restart shows old chats as read-only |
 | **M4** | Matrix adapter (sync, text, encryption) and settings app (login, verification) | An encrypted room works both ways with Element, including after a restart |

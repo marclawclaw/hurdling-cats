@@ -1,0 +1,16 @@
+[package]
+name = "hurdling-cats-hub"
+version = "0.0.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "What hurdling_cats_module does, without Logos."
+
+[workspace]
+
+[dependencies]
+hurdling-cats-interface = { path = "../interface" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+hurdling-cats-interface = { path = "../interface", features = ["mock"] }

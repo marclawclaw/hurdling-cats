@@ -1,0 +1,137 @@
+//! `hurdling_cats_module`: the hub behind Logos. What it does is in `core`.
+
+mod ipc;
+
+use hurdling_cats_hub::{Event, Hub, Pace};
+use hurdling_cats_interface::contract::{self, argument, Code, Error, Result};
+use hurdling_cats_interface::hub::Place;
+use logos_rust_sdk::{current_caller, LogosCaller};
+use serde::Serialize;
+use std::path::Path;
+use std::sync::OnceLock;
+
+/// The app calls as the first from its view or a `ui-host` backend, and as the second from a
+/// `"backend": "module"`. `logosctl` calls as the host, which is neither. Module names are unsigned, so
+/// this is only as good as what the person installs.
+const UI: [&str; 2] = ["hurdling_cats_ui", "hurdling_cats_ui_backend"];
+
+/// Only Hurdling Cats' own UI may call these. Every reply is JSON, `{"ok": value}` or
+/// `{"error": {code, message}}`; the types are in interface/src/hub.rs.
+pub trait HurdlingCatsModule: Send + Sync + 'static {
+    fn adapters(&self) -> String;
+    /// An adapter's `Info`, for the person to confirm. Connects nothing.
+    fn inspect_adapter(&self, module: String) -> String;
+    fn connect_adapter(&self, module: String) -> String;
+    fn disconnect_adapter(&self, module: String) -> String;
+    /// Pinned first, then newest first.
+    fn conversations(&self) -> String;
+    fn members(&self, place: String) -> String;
+    /// An empty `before` asks for the newest messages.
+    fn window(&self, place: String, before: String, limit: i64) -> String;
+    fn act(&self, place: String, action: String) -> String;
+    /// This, `accept_invite` and `leave` wait for the network, for up to a minute.
+    fn open_chat(&self, module: String, account: String, address: String) -> String;
+    fn accept_invite(&self, place: String) -> String;
+    fn leave(&self, place: String) -> String;
+    fn set_mark(&self, place: String, mark: String) -> String;
+    fn on_context_ready(&self, _ctx: &RustModuleContext) {}
+}
+
+/// They say what to read again and carry no content: anyone can listen.
+pub trait HurdlingCatsModuleEvents {
+    fn adapters_changed(&self);
+    fn conversations_changed(&self);
+    /// The place is JSON, as in the calls.
+    fn changed(&self, place: String);
+}
+
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/generated/provider_gen.rs"));
+
+#[derive(Default)]
+struct Module(OnceLock<Hub>);
+
+fn emit(event: Event) {
+    match event {
+        Event::AdaptersChanged => emit_adapters_changed(),
+        Event::ConversationsChanged => emit_conversations_changed(),
+        Event::Changed(place) => emit_changed(&serde_json::json!(place).to_string()),
+    }
+}
+
+impl Module {
+    fn answer<T: Serialize>(&self, f: impl FnOnce(&Hub) -> Result<T>) -> String {
+        let allowed = matches!(current_caller(), LogosCaller::Module { name, .. } if UI.contains(&name.as_str()));
+        contract::write(match self.0.get() {
+            _ if !allowed => Err(Error::new(Code::NotAllowed, "only Hurdling Cats may ask this")),
+            Some(hub) => f(hub),
+            None => Err(Error::new(Code::Unavailable, "the hub has nowhere to keep its settings")),
+        })
+    }
+}
+
+fn place(json: &str) -> Result<Place> {
+    argument(json)
+}
+
+impl HurdlingCatsModule for Module {
+    fn on_context_ready(&self, ctx: &RustModuleContext) {
+        if !ctx.instance_persistence_path.is_empty() {
+            let dir = Path::new(&ctx.instance_persistence_path);
+            self.0.get_or_init(|| Hub::start(dir, Box::new(ipc::Modules), Pace::default(), Box::new(emit)));
+        }
+    }
+
+    fn adapters(&self) -> String {
+        self.answer(|h| Ok(h.adapters()))
+    }
+
+    fn inspect_adapter(&self, module: String) -> String {
+        self.answer(|h| h.inspect_adapter(&module))
+    }
+
+    fn connect_adapter(&self, module: String) -> String {
+        self.answer(|h| h.connect_adapter(&module))
+    }
+
+    fn disconnect_adapter(&self, module: String) -> String {
+        self.answer(|h| h.disconnect_adapter(&module))
+    }
+
+    fn conversations(&self) -> String {
+        self.answer(|h| Ok(h.conversations()))
+    }
+
+    fn members(&self, at: String) -> String {
+        self.answer(|h| h.members(&place(&at)?))
+    }
+
+    fn window(&self, at: String, before: String, limit: i64) -> String {
+        let before = Some(before.as_str()).filter(|b| !b.is_empty());
+        self.answer(|h| h.window(&place(&at)?, before, limit))
+    }
+
+    fn act(&self, at: String, action: String) -> String {
+        self.answer(|h| h.act(&place(&at)?, argument(&action)?))
+    }
+
+    fn open_chat(&self, module: String, account: String, address: String) -> String {
+        self.answer(|h| h.open_chat(&module, &account, &address))
+    }
+
+    fn accept_invite(&self, at: String) -> String {
+        self.answer(|h| h.accept_invite(&place(&at)?))
+    }
+
+    fn leave(&self, at: String) -> String {
+        self.answer(|h| h.leave(&place(&at)?))
+    }
+
+    fn set_mark(&self, at: String, mark: String) -> String {
+        self.answer(|h| h.set_mark(&place(&at)?, argument(&mark)?))
+    }
+}
+
+#[no_mangle]
+pub extern "Rust" fn logos_module_install() {
+    install::<Module>();
+}
