@@ -1,0 +1,8 @@
+[package]
+name = "hurdling-cats-interface"
+version = "0.0.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "The common chat model every Hurdling Cats adapter translates to."
+
+[workspace]

@@ -1,0 +1,104 @@
+//! The common chat model. An adapter holds its protocol's timeline and answers with windows of it;
+//! the hub and the UI only ever see these types.
+//!
+//! What a person can do is data (`Message::can`), never something the UI infers from the protocol.
+
+pub mod check;
+pub mod text_ui;
+
+/// A slice of one conversation, oldest first. The UI asks again when told the conversation changed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Window {
+    pub messages: Vec<Message>,
+    pub older: Older,
+}
+
+/// What lies before the first message of a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Older {
+    /// More can be loaded.
+    More,
+    /// This is where the conversation starts.
+    Start,
+    /// There may have been more, but this protocol no longer has it.
+    Gone,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    /// Names this row for as long as the adapter runs, including while a sent message goes from
+    /// queued to confirmed. Every action on the message takes it.
+    pub key: String,
+    pub sender: Sender,
+    pub timestamp_ms: u64,
+    pub body: Body,
+    pub reply_to: Option<Quote>,
+    pub edited: bool,
+    pub reactions: Vec<Reaction>,
+    /// How far a message of ours is known to have gone. `None` on other people's.
+    pub sent: Option<Sent>,
+    /// What this account can do to this message now.
+    pub can: Vec<Can>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sender {
+    /// The protocol's own address: what a name is shown beside, since people pick their names.
+    pub address: String,
+    pub name: Option<String>,
+    pub me: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Body {
+    Text { plain: String, html: Option<String> },
+    Media { kind: String, name: String, media: String },
+    /// Something that happened, such as a join.
+    Notice(String),
+    Deleted,
+    /// Encrypted, and this device cannot read it.
+    Locked,
+    /// Not in this model. The text says what it is, so nothing goes missing silently.
+    Unsupported(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Quote {
+    /// The row replied to, when the adapter holds it.
+    pub key: Option<String>,
+    pub sender: Option<String>,
+    pub preview: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reaction {
+    pub emoji: String,
+    pub count: u32,
+    pub mine: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sent {
+    Queued,
+    /// Given to the network, which reports nothing further.
+    HandedOff,
+    /// The network confirmed it holds the message.
+    Accepted,
+    /// Someone else's client has it.
+    Delivered,
+    Failed { retry: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Can {
+    Reply,
+    Edit,
+    Delete,
+    React,
+}
+
+impl Body {
+    pub fn text(plain: impl Into<String>) -> Self {
+        Body::Text { plain: plain.into(), html: None }
+    }
+}

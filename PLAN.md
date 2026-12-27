@@ -1,0 +1,253 @@
+# Hurdling Cats: plan
+
+A multi-protocol chat app for Basecamp. Status, 2026-12-27: the message model is tried against three
+protocols (see Evidence). No module or UI exists yet.
+
+## Goal
+
+One Basecamp app that shows conversations from several chat protocols side by side. Matrix and Logos
+Chat come first, then Freenet's River, then other decentralised chats. Adding a protocol must not
+require changing the chat UI. Each protocol brings its own settings app.
+
+Not goals:
+
+- **Bridging.** Messages are never relayed from one protocol to another.
+- **A common encryption layer.** Each protocol keeps its own, and the UI says what it is.
+- Calls, and running a Matrix homeserver.
+
+## Architecture
+
+```
+ hurdling_cats_ui  ---- "open settings" (Basecamp intent) ---->  one settings app per protocol
+      |  merged chats                                             login, devices, keys, room admin
+ hurdling_cats_module     the hub                                          |
+      |  chat_provider: the shared contract                                | the adapter's own API
+      +-- hurdling_cats_logos_module    ->  chat_module                 <--+
+      +-- hurdling_cats_matrix_module   ->  matrix-rust-sdk             <--+
+      +-- hurdling_cats_freenet_module  ->  local Freenet node  (later) <--+
+```
+
+The rule that makes this work: **share only what reading and writing chats needs. Everything else
+belongs to the protocol's own app.** Each protocol ships an adapter module with two faces, the shared
+contract for the hub and its own API for its settings app.
+
+Separate adapter modules because each runs in its own process, so a crash stays contained, their large
+crypto dependencies never have to resolve together, and Freenet's LGPL crates stay out of the hub.
+`logos-signer-manager-module` binds many signer modules the same way, through `interface_dependencies`.
+
+### Who owns what
+
+| | Owns | Does not own |
+|---|---|---|
+| Chat UI | Merged list, threads, composer, drafts | Any protocol name in an `if` |
+| Settings app | Login, device verification, key recovery, network options, room admin | Showing chats |
+| Hub | Account registry, conversation index, read position, pins, mutes, local names, outbox | Message history, protocol keys |
+| Adapter | Protocol session, keys, history, translation to the common model | Cross-account state |
+
+The hub does not copy message bodies: another plaintext copy is another thing to leak. Adapters keep
+history, since River prunes it (see Evidence).
+
+## Settings through intents
+
+| Need | Intent | Why |
+|---|---|---|
+| Add an account | `chat.account.add`, provided by every settings app | Basecamp's chooser becomes the "which protocol?" picker, and can offer catalogue apps that aren't installed |
+| Settings for a known account | `basecamp.apps.launch` with the settings app's name, which the adapter reports | Goes straight there with no chooser, and works for protocols we have never heard of |
+| "This chat needs attention" (verify a device, accept a key) | Same launch, from a banner whose text the adapter supplies | The chat UI needs no protocol-specific screens |
+
+Why not an intent per protocol, such as `chat.matrix.settings`: an app must list the intents it `uses`
+at build time, so every new protocol would need a hub release. App-to-app requests also always show a
+chooser, even with one provider. The cost of `apps.launch` is that it carries only the app name. To open
+at the right account or room, the hub tells the adapter first and the settings app reads it from there.
+
+Basecamp's intents doc says module names are not yet signed, so an adapter must not trust an intent to
+prove who asked.
+
+## The common model
+
+The code is in [`interface/src/lib.rs`](interface/src/lib.rs). The decisions that carry it:
+
+1. **Adapters serve windows, not change logs.** The hub asks for a slice of a conversation, gets
+   finished rows, and asks again when told it changed. Edits, reactions and deletions are already
+   merged in, as all three protocols' own clients do. No ordering or replay logic crosses processes.
+2. **What you can do is listed on each message** (`can: reply, edit, delete, react`). It varies by
+   message, not only by protocol.
+3. **Nothing is dropped silently.** `Unsupported` says what it was; `Locked` means undecryptable.
+4. **Send state is honest.** `HandedOff` means the network will tell us no more.
+5. **Missing history has a reason:** more to load, the start, or gone for good.
+6. **A row's key is the adapter's,** and stays put while a sent message gets its final id.
+
+## Evidence
+
+[`experiments/`](experiments) translates each protocol into the model. One plain-text UI, with no
+protocol names in it, then shows all three. All tests pass.
+
+| | Tested against | Text | Reply | Edit | React | Delete | Unreadable |
+|---|---|---|---|---|---|---|---|
+| Matrix | Real SDK 0.21 timeline, its mock homeserver | yes | yes | yes | yes | yes | mapped, untested |
+| River | Real `river-core` 0.7 signed messages | yes | yes | yes | yes | yes | yes |
+| Logos | Record copied from the 0.4.1 contract | yes | no API | no API | no API | no API | no API |
+
+What it changed:
+
+- **River prunes.** Rooms keep the newest 100 messages by default, so its adapter must archive what it
+  sees or history disappears. Whether to keep what the network dropped is a setting.
+- **Logos gives received messages no id.** The adapter builds one from sender, time and text. Replies
+  and reactions there need upstream work.
+- **Login left the contract.** River has no global account: an invitation carries a signing key for
+  one room. A shared login flow would have been fiction; settings apps remove the need.
+
+**Verdict:** the abstraction holds for reading and writing chats, and not for identity, trust and room
+administration. Not yet tried: sending through the contract, the merged conversation list, media, and
+any of it across module boundaries.
+
+## The `chat_provider` contract
+
+| Group | Methods |
+|---|---|
+| Info | `provider_info`: interface version, protocol name, settings app name |
+| Read | `accounts`, `conversations`, `window(conversation, before, limit)`, `members`, `fetch_media` |
+| Write | `send`, `edit`, `delete`, `react`, `mark_read` |
+| Start | `open_chat(address)`, `accept_invite`, `leave`. Creating and managing groups is the settings app's |
+| Events | `changed(conversation)`, `accounts_changed`, `attention(account, text)` |
+
+- **Events carry no content.** The signer manager's source notes that the event plane is
+  unauthenticated, so an event only says what to re-read.
+- **Callers are checked** with the SDK's `current_caller()`: the hub on the shared contract, the
+  protocol's own settings app on the rest.
+- **Stay at 0.x** until the Logos and Matrix adapters both work in Basecamp.
+
+## Adapters
+
+### Logos Chat
+
+Wraps `chat_module` 0.4.1, the current release. The local clones are at 0.3.0, so refresh them first.
+Thin translation, but these behaviours shape it:
+
+- **Restarts end conversations.** The account and address survive, but each `init` is a new
+  installation and older conversations come back `history_only`. Map that to `read-only` and offer
+  "start again with this person".
+- **`chat_module` is shared** with the stock Chat app if both are installed: same account, same
+  conversations. The adapter must never call `shutdown`, because that ends the installation for both.
+- **Sends can be lost silently** ([#124](https://github.com/logos-co/logos-chat-module/issues/124),
+  [#98](https://github.com/logos-co/logos-chat-module/issues/98)). Report `handed_off`, not `sent`,
+  until upstream reports failures. Draft PR #95 covers this.
+- **Group adds are slow:** about two minutes to apply in GroupV3. Show them as pending.
+- **Text only.** No media, edits or reactions in the 0.4 API.
+- **Network.** `delivery_module` 0.4 needs its RLN modules installed on every network, and `logos.test`
+  also needs an RLN membership. Develop on `logos.dev`, which runs without RLN.
+- **The next release breaks the API.** #126, merged after 0.4.1, is marked breaking. Pin exact versions.
+
+### Matrix
+
+Uses `matrix-sdk` and `matrix-sdk-ui` 0.21 (Apache-2.0, needs Rust 1.96). It is the most demanding
+adapter and the real test of the model.
+
+- **Login:** OAuth device code, added in 0.21. The user opens a link and enters a code, so there is no
+  callback server. Fall back to password where the homeserver lacks it.
+- **Sync:** the UI crate's room list and timeline. It keeps the merged timeline itself, so a window is a
+  slice of it.
+- **Encryption:** verification by emoji and key-backup recovery belong in the first release, in the
+  settings app. Without
+  them, encrypted history looks broken on a new login.
+- **First version:** direct chats, rooms, text, replies, edits, reactions, deletions, images.
+  Spaces and threads are carried in the model but shown flat.
+
+### Freenet (River)
+
+Deliberately third. Feasible: `river-core` and `riverctl` are Rust, `riverctl` also builds as a
+library, and it talks to a local Freenet node over WebSocket.
+
+- **Conversation ids** must be the room owner's key: contract keys change when River updates its contract.
+- **Needs a running Freenet node.** Connect to the user's own first. A `freenet_node_module` that runs
+  one can follow, as `logos-bitcoin-node-module` does for Bitcoin.
+- **Moving fast.** freenet-core reached 1.0.0 on 25 December, and River desktop is still pre-release.
+  Waiting costs little.
+- **LGPL-3.0-only.** Get a licence check before shipping.
+
+### Later candidates
+
+Nostr, XMPP, SimpleX, Briar, Tox and Session. Nostr is probably the best fourth: mature Rust
+libraries, and its relay model stresses different parts of the contract. None has been assessed yet.
+
+## UI
+
+- Fork the QML components of `logos-chat-ui` (MIT/Apache) and use `logos-design-system`.
+- One list with account filters. Every conversation shows its protocol and encryption state, and the
+  composer always shows which account is sending.
+- Show the native address next to display names. Logos names are self-chosen, so they prove nothing.
+- Use `"backend": "module"`. The older `ui-host` backend is deprecated.
+- **Media:** Basecamp blocks network access and out-of-folder files for QML apps, so images must come
+  through the modules. How they reach QML is spike S3.
+
+## Milestones
+
+Each one ends with something you can run.
+
+| | Deliverable | Done when |
+|---|---|---|
+| **M0** | Spikes below | Each has a written answer, and this plan is updated |
+| **M1** | Contract as LIDL, mock adapter, hub, conformance suite | The hub merges two mock accounts headlessly; killing one adapter leaves the other working |
+| **M2** | UI on the mock adapter | List, thread, send and failed send work in Basecamp; both intents reach a mock settings app |
+| **M3** | Logos adapter and settings app | Two Basecamp profiles chat on `logos.dev`; a restart shows old chats as read-only |
+| **M4** | Matrix adapter (sync, text, encryption) and settings app (login, verification) | An encrypted room works both ways with Element, including after a restart |
+| **M5** | Matrix images, replies, edits, reactions. Contract 1.0 | Both adapters pass conformance |
+| **M6** | Packaging and first release | A clean Basecamp installs it from a catalogue |
+| **M7** | Freenet adapter and settings app | A River room works with **no chat UI change**. That is the test of the design |
+
+M3 and M4 can run in parallel after M1.
+
+### M0 spikes
+
+| | Question | If the answer is no |
+|---|---|---|
+| **S0** | Can one message model fit all three? **Done: yes, for reading and writing chats.** | |
+| **S1** | Does `matrix-sdk` 0.21 build as a module under Nix, and run its async runtime inside one? It builds and runs with plain cargo. | Run it as a helper process owned by the adapter |
+| **S2** | Can the hub find and start adapters it was not built with? `interface_dependencies` binds by name but never loads. | List our adapters as `optional_dependencies`; third-party ones are loaded in Basecamp and named in settings |
+| **S3** | Can images get from a module to sandboxed QML at acceptable speed? | Ask Basecamp for an image provider; ship text first |
+| **S4** | Where does the key protecting the Matrix store live? I found no shared secret-store module. | Ask for a passphrase at start |
+| **S5** | Is re-reading a window on every change fast enough, and the list with hundreds of rooms? | Batch change events; page the list |
+
+S1 and S2 come next: they can change the architecture. Settings apps help S2: one can depend on its
+adapter, so installing the app brings both, and can register the adapter with the hub. Loading it at
+startup is still open.
+
+## Testing
+
+- **Conformance suite** in the contract's crate. Every adapter runs it in CI.
+- **Mock adapter** that can delay, reorder, fail sends and crash on request.
+- **Matrix** against a throwaway local homeserver, never a public one.
+- **Logos** with `logosctl` doc-tests, as chat_module does.
+- **UI** with offscreen `qmltestrunner`, then Basecamp's QML inspector for end-to-end checks.
+
+## Repository layout
+
+One repository until contract 1.0, because the contract, hub and adapters will change together:
+
+```
+interface/              common model, check rules; later the LIDL, mock and conformance suite
+experiments/            the S0 translations, to be replaced by the adapters
+hub/                    hurdling_cats_module
+protocols/<name>/       adapter module and settings app
+ui/                     hurdling_cats_ui
+```
+
+At 1.0, `interface/` moves to its own repository so others can write adapters. Hub and adapters are
+Rust, like chat_module. The UI is QML with a C++ backend.
+
+## Main risks
+
+| Risk | Response |
+|---|---|
+| Logos Chat's restart and lost-message limits make the app look broken | Honest states in the UI; follow the upstream fixes |
+| Matrix's feature set bends the model around itself | Capability flags; the Logos adapter is built alongside |
+| One app holds several identities, so one compromise exposes all of them | Caller checks, encrypted stores, no message copies in the hub |
+| Upstream APIs change often | Exact pins; upstream types never cross the contract |
+
+## Decided
+
+- Hub plus one adapter per protocol, provided the abstraction holds up.
+- A separate settings app per protocol, reached through Basecamp intents.
+- Name: Hurdling Cats.
+- Shares the stock Chat app's Logos account. No preference was given; it follows from using `chat_module`.
+- Licence: MIT or Apache-2.0, matching the other Logos modules.

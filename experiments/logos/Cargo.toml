@@ -1,0 +1,10 @@
+[package]
+name = "try-logos"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+hurdling-cats-interface = { path = "../../interface" }

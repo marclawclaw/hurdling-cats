@@ -1,0 +1,17 @@
+[package]
+name = "try-matrix"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+hurdling-cats-interface = { path = "../../interface" }
+matrix-sdk = { version = "=0.21.0", features = ["bundled-sqlite"] }
+matrix-sdk-ui = "=0.21.0"
+
+[dev-dependencies]
+matrix-sdk = { version = "=0.21.0", features = ["testing"] }
+matrix-sdk-test = "=0.21.0"
+tokio = { version = "1", features = ["full"] }
