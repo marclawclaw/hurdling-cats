@@ -1,0 +1,14 @@
+module HurdlingCats
+Store 1.0 Store.qml
+Sidebar 1.0 Sidebar.qml
+Thread 1.0 Thread.qml
+MessageRow 1.0 MessageRow.qml
+Composer 1.0 Composer.qml
+MembersPane 1.0 MembersPane.qml
+AdaptersPage 1.0 AdaptersPage.qml
+NewChatDialog 1.0 NewChatDialog.qml
+ConfirmAdapterDialog 1.0 ConfirmAdapterDialog.qml
+RenameDialog 1.0 RenameDialog.qml
+AskDialog 1.0 AskDialog.qml
+ChatMenu 1.0 ChatMenu.qml
+Chip 1.0 Chip.qml

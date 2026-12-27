@@ -40,6 +40,9 @@
         let one = module system ""; two = module system "2"; in {
           lgx = one.lgx;
           lgx2 = two.lgx;
+          # What a settings app needs to depend on one.
+          lidl = one.lidl;
+          lidl2 = two.lidl;
           default = one.default;
         });
     };

@@ -1,0 +1,27 @@
+{
+  "name": "hurdling_cats_ui",
+  "display_name": "Hurdling Cats",
+  "version": "0.0.1",
+  "type": "ui_qml",
+  "category": "chat",
+  "description": "Chats from several protocols side by side",
+  "view": "qml/Main.qml",
+  "icon": "icons/hurdling_cats_ui.png",
+  "dependencies": ["hurdling_cats_module"],
+  "uses": [
+    { "intent": "basecamp.apps.launch" },
+    { "intent": "chat.account.add" }
+  ],
+  "provides": [
+    {
+      "intent": "chat.adapter.register",
+      "params": [{ "name": "module", "type": "string", "required": true }],
+      "handoff": true
+    }
+  ],
+  "nix": {
+    "packages": { "build": [], "runtime": [] },
+    "external_libraries": [],
+    "cmake": { "find_packages": [], "extra_sources": [], "extra_include_dirs": [], "extra_link_libraries": [] }
+  }
+}
