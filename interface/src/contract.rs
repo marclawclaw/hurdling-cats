@@ -2,6 +2,10 @@
 //! as Logos modules see it, with these types as JSON.
 //!
 //! Events say what to read again and carry no content, because anyone can listen to them.
+//! `changed` also means the conversation's row in the list may have changed. Events sent while the
+//! listener or the adapter is down are lost, so read everything again when either comes back.
+//!
+//! In the LIDL, an empty `before` asks for the newest messages.
 
 use crate::{Sender, Window};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -15,7 +19,7 @@ pub const MAX_WINDOW: u32 = 200;
 /// One protocol. Implemented by adapters, by the mock, and by the hub's calls to another module.
 ///
 /// Calls answer from what the adapter holds and do not wait for the network, `open_chat`,
-/// `accept_invite` and `leave` excepted. Ids are the adapter's own and mean nothing to the hub.
+/// `accept_invite` and `leave` excepted: give those a minute. Ids are the adapter's own and mean nothing to the hub.
 pub trait Provider: Send + Sync {
     fn info(&self) -> Result<Info>;
     fn accounts(&self) -> Result<Vec<Account>>;
@@ -97,7 +101,7 @@ pub enum Action {
     Send {
         text: String,
         reply_to: Option<String>,
-        /// Chosen by the asker. A second `Send` with the same id sends nothing and answers the first
+        /// Chosen by the asker. A second `Send` to the conversation with the same id sends nothing and answers the first
         /// one's key, so asking again after no answer is safe while the adapter runs.
         request: String,
     },
@@ -131,7 +135,8 @@ pub enum Code {
     Invalid,
     /// The caller may not ask this.
     NotAllowed,
-    /// The adapter isn't running or didn't answer.
+    /// The adapter isn't running or didn't answer. What was asked may still have happened: read again
+    /// before repeating anything but a `Send`.
     Unavailable,
     /// The protocol tried and failed.
     Failed,

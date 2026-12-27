@@ -4,8 +4,12 @@
 //! What a person can do is data (`Message::can`), never something the UI infers from the protocol.
 
 pub mod check;
+#[cfg(feature = "conformance")]
+pub mod conformance;
 pub mod contract;
 pub mod hub;
+#[cfg(feature = "mock")]
+pub mod mock;
 pub mod text_ui;
 
 use serde::{Deserialize, Serialize};

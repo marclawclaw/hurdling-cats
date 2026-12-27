@@ -1,0 +1,188 @@
+//! The mock passes, and each check catches a provider that breaks what it checks.
+
+use hurdling_cats_interface::conformance::{self as suite, Check};
+use hurdling_cats_interface::contract::*;
+use hurdling_cats_interface::mock::{ACCOUNT, Mock};
+use hurdling_cats_interface::{Can, Older, Sender, Window};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Fault {
+    OldContract,
+    SameConversationTwice,
+    RepeatedKey,
+    RepeatsAcrossPages,
+    SkipsBetweenPages,
+    NeverStarts,
+    IgnoresLimit,
+    NoMaximum,
+    WrongCodeForUnknown,
+    EmptyForUnknownAccount,
+    OffersWhereClosed,
+    SendsAgain,
+    ActsWithoutOffering,
+    OffersWithoutActing,
+    EditDoesNothing,
+    RetriesAnything,
+}
+
+struct Broken {
+    mock: Mock,
+    fault: Fault,
+}
+
+impl Provider for Broken {
+    fn info(&self) -> Result<Info> {
+        let mut info = self.mock.info()?;
+        if self.fault == Fault::OldContract {
+            info.contract = "0.0.9".into();
+        }
+        Ok(info)
+    }
+
+    fn accounts(&self) -> Result<Vec<Account>> {
+        self.mock.accounts()
+    }
+
+    fn conversations(&self, account: &str) -> Result<Vec<Conversation>> {
+        if self.fault == Fault::EmptyForUnknownAccount && account != ACCOUNT {
+            return Ok(Vec::new());
+        }
+        let mut all = self.mock.conversations(account)?;
+        if self.fault == Fault::SameConversationTwice {
+            all.push(all[0].clone());
+        }
+        Ok(all)
+    }
+
+    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
+        self.mock.members(account, conversation)
+    }
+
+    fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window> {
+        let asked = match self.fault {
+            Fault::IgnoresLimit => limit.saturating_add(1),
+            _ => limit,
+        };
+        let mut w = self.mock.window(account, conversation, before, asked)?;
+        match self.fault {
+            Fault::NoMaximum if limit > MAX_WINDOW => {
+                while w.older == Older::More {
+                    let first = w.messages[0].key.clone();
+                    let mut older = self.mock.window(account, conversation, Some(&first), MAX_WINDOW)?;
+                    older.messages.append(&mut w.messages);
+                    w = older;
+                }
+            }
+            Fault::RepeatedKey if w.messages.len() > 1 => w.messages[1].key = w.messages[0].key.clone(),
+            Fault::RepeatsAcrossPages => {
+                if let Some(key) = before {
+                    let all = self.mock.window(account, conversation, None, MAX_WINDOW)?;
+                    w.messages.extend(all.messages.into_iter().find(|m| m.key == key));
+                }
+            }
+            Fault::SkipsBetweenPages if before.is_some() && w.messages.len() > 1 => {
+                w.messages.pop();
+            }
+            Fault::NeverStarts => w.older = Older::More,
+            Fault::OffersWhereClosed => w.messages.iter_mut().for_each(|m| m.can = vec![Can::Reply]),
+            Fault::OffersWithoutActing => {
+                for m in w.messages.iter_mut().filter(|m| m.sender.me && !m.can.contains(&Can::Edit)) {
+                    m.can.push(Can::Edit);
+                }
+            }
+            _ => {}
+        }
+        Ok(w)
+    }
+
+    fn act(&self, account: &str, conversation: &str, mut action: Action) -> Result<Option<String>> {
+        match (self.fault, &mut action) {
+            (Fault::SendsAgain, Action::Send { request, .. }) => {
+                static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                request.push_str(&N.fetch_add(1, std::sync::atomic::Ordering::Relaxed).to_string());
+            }
+            (Fault::OffersWithoutActing, Action::Edit { .. }) => {
+                return Err(Error::new(Code::NotPossible, "no"));
+            }
+            (Fault::EditDoesNothing, Action::Edit { text, .. }) => text.clear(),
+            (Fault::RetriesAnything, Action::Retry { .. }) => return Ok(None),
+            _ => {}
+        }
+        let result = self.mock.act(account, conversation, action);
+        match (self.fault, result) {
+            (Fault::WrongCodeForUnknown, Err(e)) if e.code == Code::NotFound => Err(Error::new(Code::Failed, e.message)),
+            (Fault::ActsWithoutOffering, Err(e)) if e.code == Code::NotPossible => Ok(None),
+            (_, result) => result,
+        }
+    }
+
+    fn open_chat(&self, account: &str, address: &str) -> Result<String> {
+        self.mock.open_chat(account, address)
+    }
+
+    fn accept_invite(&self, account: &str, conversation: &str) -> Result<()> {
+        self.mock.accept_invite(account, conversation)
+    }
+
+    fn leave(&self, account: &str, conversation: &str) -> Result<()> {
+        self.mock.leave(account, conversation)
+    }
+}
+
+#[test]
+fn the_mock_passes() {
+    let mock = Mock::default();
+    assert_eq!(suite::reading(&mock), Ok(()));
+    for conversation in ["direct", "group"] {
+        assert_eq!(suite::sending(&mock, ACCOUNT, conversation), Ok(()));
+    }
+    let new = mock.open_chat(ACCOUNT, "@carol:mock").unwrap();
+    assert_eq!(suite::sending(&mock, ACCOUNT, &new), Ok(()));
+    assert_eq!(suite::reading(&mock), Ok(()));
+}
+
+fn caught(fault: Fault, check: impl Fn(&dyn Provider) -> Check, saying: &str) {
+    assert_eq!(check(&Mock::default()), Ok(()));
+    let error = check(&Broken { mock: Mock::default(), fault }).expect_err(saying);
+    assert!(error.contains(saying), "wanted {saying:?} in {error:?}");
+}
+
+macro_rules! catches {
+    ($($name:ident: $fault:ident, $check:ident, $saying:literal;)+) => {$(
+        #[test]
+        fn $name() {
+            caught(Fault::$fault, suite::$check, $saying);
+        }
+    )+};
+}
+
+catches! {
+    old_contract: OldContract, info, "not compatible";
+    same_conversation_twice: SameConversationTwice, ids, "used twice";
+    repeated_key: RepeatedKey, paging, "used twice";
+    repeats_across_pages: RepeatsAcrossPages, paging, "on two pages";
+    skips_between_pages: SkipsBetweenPages, paging, "loses or reorders";
+    never_starts: NeverStarts, paging, "more but answers nothing";
+    ignores_limit: IgnoresLimit, limits, "limit 1 answered 2";
+    no_maximum: NoMaximum, limits, "more than 200";
+    wrong_code_for_unknown: WrongCodeForUnknown, not_found, "wanted NotFound";
+    empty_for_unknown_account: EmptyForUnknownAccount, not_found, "unknown account";
+    offers_where_closed: OffersWhereClosed, closed_offer_nothing, "not joined";
+}
+
+macro_rules! catches_sending {
+    ($($name:ident: $fault:ident, $check:ident, $saying:literal;)+) => {$(
+        #[test]
+        fn $name() {
+            caught(Fault::$fault, |p| suite::$check(p, ACCOUNT, "direct"), $saying);
+        }
+    )+};
+}
+
+catches_sending! {
+    sends_again: SendsAgain, send_once, "the same request";
+    acts_without_offering: ActsWithoutOffering, can_matches_act, "but it succeeded";
+    offers_without_acting: OffersWithoutActing, can_matches_act, "which can offers";
+    edit_does_nothing: EditDoesNothing, can_matches_act, "still reads";
+    retries_anything: RetriesAnything, can_matches_act, "didn't fail";
+}

@@ -1,0 +1,583 @@
+//! An in-memory `Provider` with a few seeded conversations, and controls that make it misbehave.
+//!
+//! One account, `ACCOUNT`. The conversations are `direct` (every `Sent`), `group` (more history
+//! than one window, every `Body`), `invite` and `archive` (read-only, older history gone).
+
+use crate::contract::*;
+use crate::{Body, Can, Message, Older, Quote, Reaction, Sender, Sent, Window};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub const ACCOUNT: &str = "main";
+
+/// What tells one mock from another.
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub protocol: String,
+    /// Our own address.
+    pub address: String,
+    pub settings_app: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config { protocol: "Mock".into(), address: "@me:mock".into(), settings_app: "hurdling_cats_mock_ui".into() }
+    }
+}
+
+/// The contract's events.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    AccountsChanged,
+    ConversationsChanged { account: String },
+    Changed { account: String, conversation: String },
+}
+
+type Listener = Arc<dyn Fn(&Event) + Send + Sync>;
+
+pub struct Mock {
+    state: Mutex<State>,
+    listener: Mutex<Option<Listener>>,
+}
+
+struct State {
+    config: Config,
+    conversations: Vec<Conv>,
+    /// (conversation, request) to the key that `Send` answered.
+    requests: HashMap<(String, String), String>,
+    next_key: u64,
+    clock_ms: u64,
+    fail_next: Option<bool>,
+    delay: Duration,
+    reorder: usize,
+    held: Vec<(String, Row)>,
+}
+
+struct Conv {
+    id: String,
+    name: String,
+    direct: bool,
+    state: ConversationState,
+    security: &'static str,
+    created_ms: u64,
+    /// Everyone but us, as (address, name).
+    others: Vec<(String, Option<String>)>,
+    rows: Vec<Row>,
+    unread: u32,
+    pruned: bool,
+}
+
+#[derive(Clone)]
+struct Row {
+    key: String,
+    /// `None` is us, so that reconfiguring the address applies to old messages too.
+    from: Option<(String, Option<String>)>,
+    timestamp_ms: u64,
+    body: Body,
+    reply_to: Option<String>,
+    edited: bool,
+    reactions: Vec<Reaction>,
+    sent: Option<Sent>,
+}
+
+impl Default for Mock {
+    fn default() -> Self {
+        Mock::new(Config::default())
+    }
+}
+
+impl Mock {
+    pub fn new(config: Config) -> Self {
+        Mock { state: Mutex::new(seed(config)), listener: Mutex::new(None) }
+    }
+
+    /// Calls `listener` for every event, on the thread that caused it.
+    pub fn on_event(&self, listener: impl Fn(&Event) + Send + Sync + 'static) {
+        *self.listener.lock().unwrap() = Some(Arc::new(listener));
+    }
+
+    pub fn configure(&self, config: Config) {
+        self.state().config = config;
+        self.emit(&[Event::AccountsChanged]);
+    }
+
+    /// A message from someone else arrives. Answers its key, even while `reorder` holds it back.
+    pub fn receive(&self, account: &str, conversation: &str, from: &str, text: &str) -> Result<String> {
+        if from.is_empty() {
+            return Err(Error::new(Code::Invalid, "a message needs a sender"));
+        }
+        let mut s = self.state();
+        if s.conv(account, conversation)?.state != ConversationState::Joined {
+            return Err(Error::new(Code::NotPossible, "not a joined conversation"));
+        }
+        let row = s.row(Some((from.into(), None)), Body::text(text));
+        let key = row.key.clone();
+        s.held.push((conversation.into(), row));
+        let events = if s.held.len() >= s.reorder { s.deliver() } else { Vec::new() };
+        drop(s);
+        self.emit(&events);
+        Ok(key)
+    }
+
+    /// Holds received messages back until there are `count`, then delivers them newest first.
+    /// Below 2 turns that off and delivers what was held.
+    pub fn reorder(&self, count: usize) {
+        let mut s = self.state();
+        s.reorder = count;
+        let events = if s.held.len() >= count || count < 2 { s.deliver() } else { Vec::new() };
+        drop(s);
+        self.emit(&events);
+    }
+
+    /// The next `Send` or `Retry` leaves its message `Failed { retry }`.
+    pub fn fail_next_send(&self, retry: bool) {
+        self.state().fail_next = Some(retry);
+    }
+
+    /// Every `Provider` call from now on waits this long before answering.
+    pub fn delay(&self, delay: Duration) {
+        self.state().delay = delay;
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+
+    fn answer(&self) -> MutexGuard<'_, State> {
+        let delay = self.state().delay;
+        std::thread::sleep(delay);
+        self.state()
+    }
+
+    fn emit(&self, events: &[Event]) {
+        let listener = self.listener.lock().unwrap().clone();
+        if let Some(listener) = listener {
+            events.iter().for_each(|e| listener(e));
+        }
+    }
+}
+
+fn changed(conversation: &str) -> Vec<Event> {
+    vec![
+        Event::Changed { account: ACCOUNT.into(), conversation: conversation.into() },
+        list_changed(),
+    ]
+}
+
+fn list_changed() -> Event {
+    Event::ConversationsChanged { account: ACCOUNT.into() }
+}
+
+fn not_found(what: &str) -> Error {
+    Error::new(Code::NotFound, format!("no such {what}"))
+}
+
+fn not_possible() -> Error {
+    Error::new(Code::NotPossible, "not possible here")
+}
+
+fn account_known(account: &str) -> Result<()> {
+    if account == ACCOUNT { Ok(()) } else { Err(not_found("account")) }
+}
+
+impl State {
+    fn index(&self, account: &str, conversation: &str) -> Result<usize> {
+        account_known(account)?;
+        self.conversations.iter().position(|c| c.id == conversation).ok_or_else(|| not_found("conversation"))
+    }
+
+    fn conv(&self, account: &str, conversation: &str) -> Result<&Conv> {
+        Ok(&self.conversations[self.index(account, conversation)?])
+    }
+
+    fn row(&mut self, from: Option<(String, Option<String>)>, body: Body) -> Row {
+        let now = now_ms();
+        self.clock_ms = now.max(self.clock_ms + 1);
+        self.next_key += 1;
+        Row {
+            key: format!("m{}", self.next_key),
+            sent: from.is_none().then_some(Sent::Accepted),
+            from,
+            timestamp_ms: self.clock_ms,
+            body,
+            reply_to: None,
+            edited: false,
+            reactions: Vec::new(),
+        }
+    }
+
+    /// Puts the held messages on their timelines, last received first.
+    fn deliver(&mut self) -> Vec<Event> {
+        let mut events = Vec::new();
+        while let Some((id, row)) = self.held.pop() {
+            let Some(c) = self.conversations.iter_mut().find(|c| c.id == id) else { continue };
+            if let Some((address, name)) = &row.from {
+                if !c.others.iter().any(|(a, _)| a == address) {
+                    c.others.push((address.clone(), name.clone()));
+                }
+            }
+            let at = c.rows.partition_point(|r| r.timestamp_ms <= row.timestamp_ms);
+            c.rows.insert(at, row);
+            c.unread += 1;
+            events.extend(changed(&id));
+        }
+        events
+    }
+
+    fn sender(&self, from: &Option<(String, Option<String>)>) -> Sender {
+        match from {
+            Some((address, name)) => Sender { address: address.clone(), name: name.clone(), me: false },
+            None => Sender { address: self.config.address.clone(), name: Some("Me".into()), me: true },
+        }
+    }
+
+    fn message(&self, c: &Conv, r: &Row) -> Message {
+        let reply_to = r.reply_to.as_ref().map(|key| {
+            let target = c.rows.iter().find(|t| &t.key == key);
+            Quote {
+                key: target.map(|t| t.key.clone()),
+                sender: target.map(|t| self.sender(&t.from).address),
+                preview: target.map(|t| preview(&t.body)),
+            }
+        });
+        Message {
+            key: r.key.clone(),
+            sender: self.sender(&r.from),
+            timestamp_ms: r.timestamp_ms,
+            body: r.body.clone(),
+            reply_to,
+            edited: r.edited,
+            reactions: r.reactions.clone(),
+            sent: r.sent.clone(),
+            can: can(c, r),
+        }
+    }
+
+    /// Where a new send ends up, using up `fail_next`.
+    fn outcome(&mut self) -> Sent {
+        match self.fail_next.take() {
+            Some(retry) => Sent::Failed { retry },
+            None => Sent::Accepted,
+        }
+    }
+
+    fn act(&mut self, account: &str, conversation: &str, action: Action) -> Result<(Option<String>, bool)> {
+        let at = self.index(account, conversation)?;
+        if let Action::Send { request, .. } = &action {
+            if let Some(key) = self.requests.get(&(conversation.into(), request.clone())) {
+                return Ok((Some(key.clone()), false));
+            }
+        }
+        let joined = self.conversations[at].state == ConversationState::Joined;
+        // The row a key names, if it allows `what`.
+        let find = |c: &Conv, key: &str, what: Option<Can>| -> Result<usize> {
+            let i = c.rows.iter().position(|r| r.key == key).ok_or_else(|| not_found("message"))?;
+            match what {
+                Some(what) if !can(c, &c.rows[i]).contains(&what) => Err(not_possible()),
+                _ => Ok(i),
+            }
+        };
+        let c = &self.conversations[at];
+        match action {
+            Action::Send { text, reply_to, request } => {
+                if !joined {
+                    return Err(not_possible());
+                }
+                if let Some(key) = &reply_to {
+                    find(c, key, Some(Can::Reply))?;
+                }
+                let mut row = self.row(None, Body::text(text));
+                row.reply_to = reply_to;
+                row.sent = Some(self.outcome());
+                let key = row.key.clone();
+                self.conversations[at].rows.push(row);
+                self.requests.insert((conversation.into(), request), key.clone());
+                return Ok((Some(key), true));
+            }
+            Action::Retry { key } => {
+                let i = find(c, &key, None)?;
+                if !joined || c.rows[i].sent != Some(Sent::Failed { retry: true }) {
+                    return Err(not_possible());
+                }
+                let sent = self.outcome();
+                self.conversations[at].rows[i].sent = Some(sent);
+            }
+            Action::Edit { key, text } => {
+                let i = find(c, &key, Some(Can::Edit))?;
+                let row = &mut self.conversations[at].rows[i];
+                row.body = Body::text(text);
+                row.edited = true;
+            }
+            Action::Delete { key } => {
+                let i = find(c, &key, Some(Can::Delete))?;
+                let row = &mut self.conversations[at].rows[i];
+                row.body = Body::Deleted;
+                row.edited = false;
+                row.reactions.clear();
+            }
+            Action::React { key, emoji, on } => {
+                let i = find(c, &key, Some(Can::React))?;
+                react(&mut self.conversations[at].rows[i].reactions, emoji, on);
+            }
+            Action::MarkRead { key } => {
+                let i = find(c, &key, None)?;
+                let unread = c.rows[i + 1..].iter().filter(|r| r.from.is_some()).count() as u32;
+                let c = &mut self.conversations[at];
+                c.unread = c.unread.min(unread);
+            }
+        }
+        Ok((None, true))
+    }
+}
+
+fn can(c: &Conv, r: &Row) -> Vec<Can> {
+    if c.state != ConversationState::Joined || matches!(r.body, Body::Deleted | Body::Notice(_)) {
+        return Vec::new();
+    }
+    if matches!(r.sent, Some(Sent::Queued | Sent::Failed { .. })) {
+        return vec![Can::Delete];
+    }
+    let mut can = vec![Can::Reply, Can::React];
+    if r.from.is_none() {
+        can.push(Can::Delete);
+        if matches!(r.body, Body::Text { .. }) {
+            can.push(Can::Edit);
+        }
+    }
+    can
+}
+
+fn react(reactions: &mut Vec<Reaction>, emoji: String, on: bool) {
+    let i = reactions.iter().position(|r| r.emoji == emoji).unwrap_or_else(|| {
+        reactions.push(Reaction { emoji, count: 0, mine: false });
+        reactions.len() - 1
+    });
+    let r = &mut reactions[i];
+    if r.mine != on {
+        r.mine = on;
+        r.count = if on { r.count + 1 } else { r.count.saturating_sub(1) };
+    }
+    if r.count == 0 {
+        reactions.remove(i);
+    }
+}
+
+fn preview(body: &Body) -> String {
+    let text = match body {
+        Body::Text { plain, .. } => plain,
+        Body::Media { name, .. } => name,
+        Body::Notice(text) | Body::Unsupported(text) => text,
+        Body::Deleted => "Deleted message",
+        Body::Locked => "Encrypted message",
+    };
+    text.lines().next().unwrap_or_default().chars().take(80).collect()
+}
+
+impl Provider for Mock {
+    fn info(&self) -> Result<Info> {
+        let s = self.answer();
+        Ok(Info {
+            contract: VERSION.into(),
+            protocol: s.config.protocol.clone(),
+            settings_app: s.config.settings_app.clone(),
+            address_hint: "@name or #room".into(),
+        })
+    }
+
+    fn accounts(&self) -> Result<Vec<Account>> {
+        let s = self.answer();
+        Ok(vec![Account {
+            id: ACCOUNT.into(),
+            address: s.config.address.clone(),
+            name: Some("Me".into()),
+            state: AccountState::Online,
+        }])
+    }
+
+    fn conversations(&self, account: &str) -> Result<Vec<Conversation>> {
+        let s = self.answer();
+        account_known(account)?;
+        Ok(s.conversations
+            .iter()
+            .map(|c| Conversation {
+                id: c.id.clone(),
+                name: c.name.clone(),
+                direct: c.direct,
+                state: c.state.clone(),
+                security: c.security.into(),
+                unread: c.unread,
+                activity_ms: c.rows.last().map_or(c.created_ms, |r| r.timestamp_ms),
+                preview: c.rows.last().map(|r| preview(&r.body)),
+            })
+            .collect())
+    }
+
+    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
+        let s = self.answer();
+        let c = s.conv(account, conversation)?;
+        let me = (c.state != ConversationState::Invited).then(|| s.sender(&None));
+        Ok(me.into_iter().chain(c.others.iter().map(|o| s.sender(&Some(o.clone())))).collect())
+    }
+
+    fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window> {
+        let s = self.answer();
+        let c = s.conv(account, conversation)?;
+        let end = match before {
+            Some(key) => c.rows.iter().position(|r| r.key == key).ok_or_else(|| not_found("message"))?,
+            None => c.rows.len(),
+        };
+        let start = end.saturating_sub(limit.min(MAX_WINDOW) as usize);
+        let older = match (start, c.pruned) {
+            (0, false) => Older::Start,
+            (0, true) => Older::Gone,
+            _ => Older::More,
+        };
+        Ok(Window { messages: c.rows[start..end].iter().map(|r| s.message(c, r)).collect(), older })
+    }
+
+    fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>> {
+        let mut s = self.answer();
+        let (key, news) = s.act(account, conversation, action)?;
+        drop(s);
+        if news {
+            self.emit(&changed(conversation));
+        }
+        Ok(key)
+    }
+
+    fn open_chat(&self, account: &str, address: &str) -> Result<String> {
+        let mut s = self.answer();
+        account_known(account)?;
+        let direct = address.starts_with('@');
+        if !(direct || address.starts_with('#')) || address.len() < 2 || address.contains(char::is_whitespace) {
+            return Err(Error::new(Code::Invalid, "an address is @name or #room"));
+        }
+        let found = s.conversations.iter().find(|c| {
+            if direct { c.direct && c.others.iter().any(|(a, _)| a == address) } else { c.name == address }
+        });
+        if let Some(c) = found {
+            return Ok(c.id.clone());
+        }
+        let id = address.to_owned();
+        let others = if direct { vec![(address.to_owned(), None)] } else { Vec::new() };
+        s.conversations.push(conv(&id, address, direct, ConversationState::Joined, others));
+        drop(s);
+        self.emit(&[list_changed()]);
+        Ok(id)
+    }
+
+    fn accept_invite(&self, account: &str, conversation: &str) -> Result<()> {
+        let mut s = self.answer();
+        let at = s.index(account, conversation)?;
+        if s.conversations[at].state != ConversationState::Invited {
+            return Err(not_possible());
+        }
+        s.conversations[at].state = ConversationState::Joined;
+        drop(s);
+        self.emit(&changed(conversation));
+        Ok(())
+    }
+
+    fn leave(&self, account: &str, conversation: &str) -> Result<()> {
+        let mut s = self.answer();
+        let at = s.index(account, conversation)?;
+        s.conversations.remove(at);
+        drop(s);
+        self.emit(&[list_changed()]);
+        Ok(())
+    }
+}
+
+fn conv(id: &str, name: &str, direct: bool, state: ConversationState, others: Vec<(String, Option<String>)>) -> Conv {
+    Conv {
+        id: id.into(),
+        name: name.into(),
+        direct,
+        state,
+        security: "Not encrypted (mock)",
+        created_ms: now_ms(),
+        others,
+        rows: Vec::new(),
+        unread: 0,
+        pruned: false,
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+fn seed(config: Config) -> State {
+    let mut s = State {
+        config,
+        conversations: Vec::new(),
+        requests: HashMap::new(),
+        next_key: 0,
+        clock_ms: 0,
+        fail_next: None,
+        delay: Duration::ZERO,
+        reorder: 0,
+        held: Vec::new(),
+    };
+    let person = |name: &str| (format!("@{}:mock", name.to_lowercase()), Some(name.to_owned()));
+    let (alice, bob) = (person("Alice"), person("Bob"));
+    // Seeds are a minute apart from a fixed time, so two runs show the same history.
+    let mut time = 1_790_000_000_000;
+    let mut row = |s: &mut State, from: Option<&(String, Option<String>)>, body: Body| {
+        let mut r = s.row(from.cloned(), body);
+        time += 60_000;
+        r.timestamp_ms = time;
+        r
+    };
+
+    let mut direct = conv("direct", "Alice", true, ConversationState::Joined, vec![alice.clone()]);
+    let mut hello = row(&mut s, Some(&alice), Body::text("Hello"));
+    hello.reactions.push(Reaction { emoji: "👋".into(), count: 1, mine: false });
+    let hello_key = hello.key.clone();
+    direct.rows.push(hello);
+    for (sent, text) in [
+        (Sent::Delivered, "Hi Alice"),
+        (Sent::Accepted, "Lunch?"),
+        (Sent::HandedOff, "Around noon"),
+        (Sent::Failed { retry: false }, "Too long to send"),
+        (Sent::Failed { retry: true }, "Did not go out"),
+        (Sent::Queued, "Still waiting"),
+    ] {
+        let mut r = row(&mut s, None, Body::text(text));
+        r.sent = Some(sent);
+        if text == "Hi Alice" {
+            r.reply_to = Some(hello_key.clone());
+            r.edited = true;
+        }
+        direct.rows.push(r);
+    }
+    direct.unread = 1;
+
+    let mut group = conv("group", "Cat herders", false, ConversationState::Joined, vec![alice.clone(), bob.clone()]);
+    for n in 1..=450 {
+        let from = [Some(&alice), Some(&bob), None][n % 3];
+        group.rows.push(row(&mut s, from, Body::text(format!("Message {n}"))));
+    }
+    for body in [
+        Body::Notice("Bob joined".into()),
+        Body::Text { plain: "bold".into(), html: Some("<b>bold</b>".into()) },
+        Body::Media { kind: "image/png".into(), name: "cat.png".into(), media: "mock:cat".into() },
+        Body::Deleted,
+        Body::Locked,
+        Body::Unsupported("a poll".into()),
+    ] {
+        group.rows.push(row(&mut s, Some(&bob), body));
+    }
+
+    let invite = conv("invite", "Book club", false, ConversationState::Invited, vec![bob.clone()]);
+
+    let why = ConversationState::ReadOnly("this room was closed".into());
+    let mut archive = conv("archive", "Old room", false, why, vec![alice.clone()]);
+    archive.pruned = true;
+    archive.rows.push(row(&mut s, Some(&alice), Body::text("We are moving")));
+    archive.rows.push(row(&mut s, None, Body::text("See you there")));
+
+    s.conversations = vec![direct, group, invite, archive];
+    s
+}
