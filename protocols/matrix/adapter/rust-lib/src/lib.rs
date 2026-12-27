@@ -1,121 +1,136 @@
-//! Matrix as a Logos module. A spike (S1): the methods answer in plain text, until the shared
-//! contract exists, and nobody's identity is checked. Not for use with a real account.
+//! Matrix as a Logos module: `chat_provider` for the hub, and `settings.lidl` for the settings app.
 #![recursion_limit = "256"]
 
-mod session;
-mod translate;
-
-use hurdling_cats_interface::text_ui;
-use session::Session;
-use std::{path::PathBuf, sync::Arc};
-
-pub trait HurdlingCatsMatrixModule: Send + 'static {
-    fn login(&mut self, homeserver: String, user: String, password: String) -> String;
-    /// Our Matrix id and how sync is doing, or "logged out".
-    fn status(&mut self) -> String;
-    /// One line per conversation: id, "invited" or "joined", "encrypted" or "plain", name.
-    fn conversations(&mut self) -> String;
-    fn open_chat(&mut self, user: String) -> String;
-    fn accept_invite(&mut self, conversation: String) -> String;
-    /// The conversation as the plain-text UI shows it.
-    fn show(&mut self, conversation: String) -> String;
-    fn send(&mut self, conversation: String, text: String) -> String;
-    /// How many changes were announced since the module started.
-    fn changes(&mut self) -> i64;
-    fn on_context_ready(&mut self, _ctx: &RustModuleContext) {}
-}
-
-pub trait HurdlingCatsMatrixModuleEvents {
-    /// Something in this conversation is new; read it again.
-    fn changed(&self, conversation: String);
-}
+use hurdling_cats_interface::contract::{self, argument, Code, Error, Provider, Result};
+use hurdling_cats_matrix::{adapter::Adapter, Events};
+use logos_rust_sdk::{current_caller, LogosCaller};
+use serde::Serialize;
+use std::{path::Path, sync::{Arc, OnceLock}};
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/generated/provider_gen.rs"));
 
-static CHANGES: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// Module names are unsigned, so these are only as good as what the person installs. The app calls as
+/// the first from its view; a test's stand-in for it as the second.
+const HUB: &[&str] = &["hurdling_cats_module"];
+const SETTINGS: &[&str] = &["hurdling_cats_matrix_ui", "hurdling_cats_matrix_ui_backend"];
+
+struct Emit;
+
+impl Events for Emit {
+    fn accounts_changed(&self) {
+        emit_accounts_changed();
+    }
+
+    fn conversations_changed(&self, account: &str) {
+        emit_conversations_changed(account);
+    }
+
+    fn changed(&self, account: &str, conversation: &str) {
+        emit_changed(account, conversation);
+    }
+
+    fn settings_changed(&self) {
+        emit_settings_changed();
+    }
+}
 
 #[derive(Default)]
-struct Matrix {
-    dir: PathBuf,
-    session: Option<Session>,
-    failed: Option<String>,
-}
-
-fn announce() -> Arc<dyn Fn(&str) + Send + Sync> {
-    Arc::new(|conversation| {
-        CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        emit_changed(conversation);
-    })
-}
+struct Matrix(OnceLock<std::result::Result<Adapter, String>>);
 
 impl Matrix {
-    fn with(&mut self, f: impl FnOnce(&mut Session) -> Result<String, String>) -> String {
-        match &mut self.session {
-            Some(s) => f(s).unwrap_or_else(|e| format!("error: {e}")),
-            None => "error: logged out".into(),
-        }
+    fn answer<T: Serialize>(&self, callers: &[&str], f: impl FnOnce(&Adapter) -> Result<T>) -> String {
+        let allowed = matches!(current_caller(), LogosCaller::Module { name, .. } if callers.contains(&name.as_str()));
+        contract::write(match self.0.get() {
+            _ if !allowed => Err(Error::new(Code::NotAllowed, format!("only {} may ask this", callers[0]))),
+            Some(Ok(adapter)) => f(adapter),
+            Some(Err(why)) => Err(Error::new(Code::Unavailable, why.as_str())),
+            None => Err(Error::new(Code::Unavailable, "the adapter is still starting")),
+        })
     }
 }
 
 impl HurdlingCatsMatrixModule for Matrix {
-    fn on_context_ready(&mut self, ctx: &RustModuleContext) {
-        self.dir = PathBuf::from(&ctx.instance_persistence_path);
-        match Session::restore(&self.dir, announce()) {
-            Ok(session) => self.session = session,
-            Err(e) => self.failed = Some(e),
-        }
+    fn on_context_ready(&self, ctx: &RustModuleContext) {
+        let _ = self.0.set(Adapter::open(Path::new(&ctx.instance_persistence_path), Arc::new(Emit)));
     }
 
-    fn login(&mut self, homeserver: String, user: String, password: String) -> String {
-        if self.session.is_some() {
-            return "error: already logged in".into();
-        }
-        match Session::login(&self.dir, &homeserver, &user, &password, announce()) {
-            Ok(s) => {
-                let status = s.status();
-                self.session = Some(s);
-                status
-            }
-            Err(e) => format!("error: {e}"),
-        }
+    fn provider_info(&self) -> String {
+        self.answer(HUB, |a| a.info())
     }
 
-    fn status(&mut self) -> String {
-        match (&self.session, &self.failed) {
-            (Some(s), _) => s.status(),
-            (None, Some(e)) => format!("error: {e}"),
-            (None, None) => "logged out".into(),
-        }
+    fn accounts(&self) -> String {
+        self.answer(HUB, |a| a.accounts())
     }
 
-    fn conversations(&mut self) -> String {
-        self.with(|s| Ok(s.conversations().iter().map(|c| format!("{} {} {} {}\n", c.id,
-            if c.invited { "invited" } else { "joined" },
-            if c.encrypted { "encrypted" } else { "plain" }, c.name)).collect()))
+    fn conversations(&self, account: String) -> String {
+        self.answer(HUB, |a| a.conversations(&account))
     }
 
-    fn open_chat(&mut self, user: String) -> String {
-        self.with(|s| s.open_chat(&user))
+    fn members(&self, account: String, conversation: String) -> String {
+        self.answer(HUB, |a| a.members(&account, &conversation))
     }
 
-    fn accept_invite(&mut self, conversation: String) -> String {
-        self.with(|s| s.accept_invite(&conversation).map(|()| "ok".into()))
+    fn window(&self, account: String, conversation: String, before: String, limit: i64) -> String {
+        let before = Some(before.as_str()).filter(|b| !b.is_empty());
+        let limit = u32::try_from(limit.max(0)).unwrap_or(u32::MAX);
+        self.answer(HUB, |a| a.window(&account, &conversation, before, limit))
     }
 
-    fn show(&mut self, conversation: String) -> String {
-        self.with(|s| s.window(&conversation).map(|w| text_ui::render(&w)))
+    fn act(&self, account: String, conversation: String, action_json: String) -> String {
+        self.answer(HUB, |a| a.act(&account, &conversation, argument(&action_json)?))
     }
 
-    fn send(&mut self, conversation: String, text: String) -> String {
-        self.with(|s| s.send(&conversation, &text).map(|()| "ok".into()))
+    fn open_chat(&self, account: String, address: String) -> String {
+        self.answer(HUB, |a| a.open_chat(&account, &address))
     }
 
-    fn changes(&mut self) -> i64 {
-        CHANGES.load(std::sync::atomic::Ordering::Relaxed)
+    fn accept_invite(&self, account: String, conversation: String) -> String {
+        self.answer(HUB, |a| a.accept_invite(&account, &conversation))
+    }
+
+    fn leave(&self, account: String, conversation: String) -> String {
+        self.answer(HUB, |a| a.leave(&account, &conversation))
+    }
+
+    fn settings(&self) -> String {
+        self.answer(SETTINGS, |a| Ok(a.settings()))
+    }
+
+    fn discover(&self, address: String) -> String {
+        self.answer(SETTINGS, |a| a.discover(&address))
+    }
+
+    fn login_password(&self, user: String, password: String) -> String {
+        self.answer(SETTINGS, |a| a.login_password(user, password))
+    }
+
+    fn login_oauth(&self) -> String {
+        self.answer(SETTINGS, |a| a.login_oauth())
+    }
+
+    fn cancel_login(&self) -> String {
+        self.answer(SETTINGS, |a| {
+            a.cancel_login();
+            Ok(())
+        })
+    }
+
+    fn recover(&self, recovery_key: String) -> String {
+        self.answer(SETTINGS, |a| a.recover(recovery_key))
+    }
+
+    fn log_out(&self, force: bool) -> String {
+        self.answer(SETTINGS, |a| a.log_out(force))
+    }
+
+    fn retry(&self) -> String {
+        self.answer(SETTINGS, |a| a.retry())
     }
 }
 
-#[unsafe(no_mangle)]
+#[no_mangle]
 pub extern "Rust" fn logos_module_install() {
+    // The daemon keeps what a module prints, and a panic's message may quote what was being handled.
+    std::panic::set_hook(Box::new(|p| eprintln!("panic at {}", p.location().map(ToString::to_string).unwrap_or_default())));
     install::<Matrix>();
 }

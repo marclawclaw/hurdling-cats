@@ -6,6 +6,7 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 
 [workspace]
+exclude = ["core"]
 
 [lib]
 crate-type = ["staticlib"]
@@ -15,11 +16,9 @@ crate-type = ["staticlib"]
 panic = "abort"
 
 [dependencies]
-futures-util = "0.3"
 hurdling-cats-interface = { path = "interface" }
+hurdling-cats-matrix = { path = "core" }
 # Staged by the builder; see its rust-module template.
 logos-rust-sdk = { path = "../logos-rust-sdk-src" }
-matrix-sdk = { version = "=0.21.0", features = ["bundled-sqlite"] }
-matrix-sdk-ui = "=0.21.0"
+serde = "1"
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "time"] }

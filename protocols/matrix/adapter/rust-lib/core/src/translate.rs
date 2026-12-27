@@ -1,0 +1,211 @@
+//! The Matrix SDK's timeline to the common model.
+
+use crate::interface::*;
+use matrix_sdk::ruma::{EventId, OwnedEventId, UserId, events::room::message::MessageType};
+use matrix_sdk_ui::timeline::{
+    EventSendState, EventTimelineItem, MembershipChange, MsgLikeKind, Profile, TimelineDetails, TimelineItem, TimelineItemContent,
+};
+use std::{collections::HashMap, sync::Arc};
+
+/// Message keys. A message we send is named before it has a Matrix id, and keeps that name after.
+#[derive(Default)]
+pub struct Keys(HashMap<OwnedEventId, String>);
+
+impl Keys {
+    /// Must see every state an item goes through: only a sent local echo has both ids.
+    pub fn learn(&mut self, item: &TimelineItem) {
+        let Some(ev) = item.as_event() else { return };
+        if let (Some(event), Some(local)) = (ev.event_id(), ev.transaction_id()) {
+            self.0.insert(event.to_owned(), local.to_string());
+        }
+    }
+
+    pub fn of(&self, ev: &EventTimelineItem) -> String {
+        match ev.event_id() {
+            Some(id) => self.of_event(id),
+            None => ev.transaction_id().map(|t| t.to_string()).unwrap_or_default(),
+        }
+    }
+
+    fn of_event(&self, id: &EventId) -> String {
+        self.0.get(id).cloned().unwrap_or_else(|| id.to_string())
+    }
+}
+
+/// What the account may do in the room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rights {
+    pub write: bool,
+    pub delete_others: bool,
+}
+
+/// The messages among `items[range]`.
+pub fn messages<'a, I>(items: I, range: std::ops::Range<usize>, keys: &Keys, me: &UserId, rights: Rights) -> Vec<Message>
+where
+    I: DoubleEndedIterator<Item = &'a Arc<TimelineItem>> + ExactSizeIterator + Clone,
+{
+    let mut messages = Vec::new();
+    // A receipt covers everything before it.
+    let mut seen = false;
+    for (i, item) in items.clone().enumerate().rev() {
+        if i < range.start {
+            break;
+        }
+        // Date dividers and read markers are the UI's to draw.
+        let Some(ev) = item.as_event() else { continue };
+        seen |= ev.read_receipts().keys().any(|who| who != me);
+        if !range.contains(&i) {
+            continue;
+        }
+        let (body, edited) = body(ev.content());
+        let reply_to = ev.content().in_reply_to().map(|r| {
+            let (sender, preview) = match &r.event {
+                TimelineDetails::Ready(e) => (Some(e.sender.to_string()), preview(&e.content)),
+                _ => (None, None),
+            };
+            let held = items.clone().any(|i| i.as_event().and_then(|e| e.event_id()) == Some(&*r.event_id));
+            Quote { key: held.then(|| keys.of_event(&r.event_id)), sender, preview }
+        });
+        let reactions = ev.reactions().iter()
+            .map(|(emoji, who)| Reaction { emoji: emoji.clone(), count: who.len() as u32, mine: who.contains_key(me) })
+            .collect();
+        messages.push(Message {
+            key: keys.of(ev),
+            sender: Sender { address: ev.sender().to_string(), name: name(ev.sender_profile()), me: ev.is_own() },
+            timestamp_ms: ev.timestamp().0.into(),
+            body,
+            reply_to,
+            edited,
+            reactions,
+            sent: ev.is_own().then(|| match ev.send_state() {
+                // The adapter sends these again by itself.
+                Some(EventSendState::NotSentYet { .. } | EventSendState::SendingFailed { is_recoverable: true, .. }) => Sent::Queued,
+                Some(EventSendState::SendingFailed { .. }) => Sent::Failed { retry: true },
+                Some(EventSendState::Sent { .. }) | None if seen => Sent::Delivered,
+                Some(EventSendState::Sent { .. }) | None => Sent::Accepted,
+            }),
+            can: can(ev, rights),
+        });
+    }
+    messages.reverse();
+    messages
+}
+
+pub fn can(ev: &EventTimelineItem, rights: Rights) -> Vec<Can> {
+    let body = body(ev.content()).0;
+    let mut can = Vec::new();
+    if !rights.write || matches!(body, Body::Deleted | Body::Notice(_)) && !is_emote(ev) {
+        return can;
+    }
+    let sent = ev.event_id().is_some();
+    if sent && ev.can_be_replied_to() {
+        can.push(Can::Reply);
+    }
+    if sent {
+        can.push(Can::React);
+    }
+    if ev.is_own() || sent && rights.delete_others {
+        can.push(Can::Delete);
+    }
+    if ev.is_editable() && ev.content().as_message().is_some_and(|m| matches!(m.msgtype(), MessageType::Text(_))) {
+        can.push(Can::Edit);
+    }
+    can
+}
+
+fn is_emote(ev: &EventTimelineItem) -> bool {
+    ev.content().as_message().is_some_and(|m| matches!(m.msgtype(), MessageType::Emote(_)))
+}
+
+pub fn name(profile: &TimelineDetails<Profile>) -> Option<String> {
+    match profile {
+        TimelineDetails::Ready(p) => p.display_name.clone(),
+        _ => None,
+    }
+}
+
+fn body(content: &TimelineItemContent) -> (Body, bool) {
+    let unsupported = |what: &str| Body::Unsupported(what.to_string());
+    let body = match content {
+        TimelineItemContent::MsgLike(m) => match &m.kind {
+            MsgLikeKind::Message(m) => {
+                let media = |kind: &str| Body::Media { kind: kind.into(), name: m.body().into(), media: String::new() };
+                let body = match m.msgtype() {
+                    MessageType::Text(t) => Body::Text { plain: t.body.clone(), html: t.formatted.as_ref().map(|f| f.body.clone()) },
+                    MessageType::Notice(t) => Body::text(&t.body),
+                    MessageType::Emote(t) => Body::Notice(t.body.clone()),
+                    MessageType::Image(_) => media("image"),
+                    MessageType::Video(_) => media("video"),
+                    MessageType::Audio(_) => media("audio"),
+                    MessageType::File(_) => media("file"),
+                    MessageType::Location(l) => Body::Unsupported(format!("a location: {}", l.body)),
+                    MessageType::VerificationRequest(_) => unsupported("a request to verify a device"),
+                    other => Body::Unsupported(format!("{}: {}", other.msgtype(), other.body())),
+                };
+                return (body, m.is_edited());
+            }
+            MsgLikeKind::Redacted => Body::Deleted,
+            MsgLikeKind::UnableToDecrypt(_) => Body::Locked,
+            MsgLikeKind::Sticker(s) => Body::Media { kind: "sticker".into(), name: s.content().body.clone(), media: String::new() },
+            MsgLikeKind::Poll(_) => unsupported("a poll"),
+            MsgLikeKind::LiveLocation(_) => unsupported("a live location"),
+            MsgLikeKind::Other(_) => unsupported("a custom event"),
+        },
+        TimelineItemContent::MembershipChange(c) => {
+            let who = c.display_name().unwrap_or_else(|| c.user_id().to_string());
+            Body::Notice(format!("{who} {}", membership(c.change())))
+        }
+        TimelineItemContent::ProfileChange(c) => Body::Notice(format!("{} changed their name or picture", c.user_id())),
+        TimelineItemContent::OtherState(s) => Body::Notice(setting(&s.content().event_type().to_string())),
+        TimelineItemContent::CallInvite | TimelineItemContent::RtcNotification { .. } => unsupported("a call"),
+        TimelineItemContent::FailedToParseMessageLike { event_type, .. } => Body::Unsupported(event_type.to_string()),
+        TimelineItemContent::FailedToParseState { event_type, .. } => Body::Unsupported(event_type.to_string()),
+    };
+    (body, false)
+}
+
+fn membership(change: Option<MembershipChange>) -> &'static str {
+    use MembershipChange::*;
+    match change {
+        Some(Joined | InvitationAccepted | KnockAccepted) => "joined",
+        Some(Left) => "left",
+        Some(Banned | KickedAndBanned) => "was banned",
+        Some(Unbanned) => "is no longer banned",
+        Some(Kicked) => "was removed",
+        Some(Invited) => "was invited",
+        Some(InvitationRejected) => "declined the invite",
+        Some(InvitationRevoked) => "is no longer invited",
+        Some(Knocked) => "asked to join",
+        Some(KnockRetracted) => "no longer asks to join",
+        Some(KnockDenied) => "was not let in",
+        Some(None | Error | NotImplemented) | Option::None => "changed their membership",
+    }
+}
+
+fn setting(event_type: &str) -> String {
+    match event_type {
+        "m.room.create" => "The room was created".into(),
+        "m.room.name" => "The room's name changed".into(),
+        "m.room.topic" => "The room's topic changed".into(),
+        "m.room.avatar" => "The room's picture changed".into(),
+        "m.room.encryption" => "Messages are encrypted from here on".into(),
+        "m.room.power_levels" => "Who may do what changed".into(),
+        "m.room.join_rules" => "Who can join changed".into(),
+        "m.room.history_visibility" => "Who can read earlier messages changed".into(),
+        "m.room.guest_access" => "Whether guests can join changed".into(),
+        "m.room.tombstone" => "The room moved to another one".into(),
+        other => format!("Room setting changed: {other}"),
+    }
+}
+
+/// One line saying what a message is.
+pub fn preview(content: &TimelineItemContent) -> Option<String> {
+    let line = match body(content).0 {
+        Body::Text { plain, .. } => plain,
+        Body::Media { kind, name, .. } => format!("{kind}: {name}"),
+        Body::Notice(what) | Body::Unsupported(what) => what,
+        Body::Deleted => "Message deleted".into(),
+        Body::Locked => return None,
+    };
+    Some(line.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect())
+}

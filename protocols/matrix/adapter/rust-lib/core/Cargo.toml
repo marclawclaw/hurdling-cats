@@ -1,0 +1,21 @@
+[package]
+name = "hurdling-cats-matrix"
+version = "0.0.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "What hurdling_cats_matrix_module does, without Logos."
+
+[workspace]
+
+[dependencies]
+eyeball-im = "0.9"
+futures-util = "0.3"
+hurdling-cats-interface = { path = "../interface" }
+matrix-sdk = { version = "=0.21.0", features = ["bundled-sqlite"] }
+matrix-sdk-base = "=0.21.0"
+matrix-sdk-store-encryption = "=0.21.0"
+matrix-sdk-ui = "=0.21.0"
+secret-service = { version = "6", default-features = false, features = ["rt-tokio", "crypto-rust"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }

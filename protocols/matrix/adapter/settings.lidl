@@ -1,0 +1,10 @@
+  ; For the settings app. These answer {"ok": null} at once and `settings` shows how the work goes.
+  method settings() -> tstr
+  method discover(address: tstr) -> tstr
+  method login_password(user: tstr, password: tstr) -> tstr
+  method login_oauth() -> tstr
+  method cancel_login() -> tstr
+  method recover(recovery_key: tstr) -> tstr
+  method log_out(force: bool) -> tstr
+  method retry() -> tstr
+  event settings_changed()
