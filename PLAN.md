@@ -53,6 +53,7 @@ history, since River prunes it (see Evidence).
 | Need | Intent | Why |
 |---|---|---|
 | Add an account | `chat.account.add`, provided by every settings app | Basecamp's chooser becomes the "which protocol?" picker, and can offer catalogue apps that aren't installed |
+| Connect an adapter | `chat.adapter.register`, provided by `hurdling_cats_ui`, requested by the settings app | The user installs an adapter and its settings app, then confirms the connection in Hurdling Cats. See below |
 | Settings for a known account | `basecamp.apps.launch` with the settings app's name, which the adapter reports | Goes straight there with no chooser, and works for protocols we have never heard of |
 | "This chat needs attention" (verify a device, accept a key) | Same launch, from a banner whose text the adapter supplies | The chat UI needs no protocol-specific screens |
 
@@ -63,6 +64,30 @@ at the right account or room, the hub tells the adapter first and the settings a
 
 Basecamp's intents doc says module names are not yet signed, so an adapter must not trust an intent to
 prove who asked.
+
+### Connecting an adapter
+
+Every adapter connects this way, ours included, so the hub needs no list of known protocols:
+
+1. The user installs the settings app, which depends on its adapter module. Opening it loads both.
+2. The user presses "Add to Hurdling Cats". The settings app requests `chat.adapter.register` with the
+   adapter's module name. Basecamp shows its chooser, then brings Hurdling Cats forward.
+3. Hurdling Cats asks the adapter for `provider_info` and shows a confirmation: protocol, module name,
+   the requesting app, and what connecting allows (reading and sending in that protocol's chats). It
+   refuses if the contract version is unsupported, or if the settings app named by the adapter is not
+   the `requesterName` Basecamp supplied.
+4. On yes, the UI tells the hub, which stores the module name and binds to it. The hub accepts
+   registration only from `hurdling_cats_ui`, so a module cannot skip the confirmation by calling it.
+5. The user can disconnect an adapter in Hurdling Cats. That removes its chats from the merged list and
+   leaves the protocol account alone.
+
+When the user starts from Hurdling Cats instead, the settings app returns the module name in its answer
+to `chat.account.add`, and step 3 follows without a second chooser. That path has no `requesterName` to
+compare, because Basecamp does not tell a requester who answered.
+
+The confirmation covers the adapter, not each account. Accounts added to it later appear by themselves.
+Names are unsigned, so the confirmation records the user's choice and does not prove who wrote the
+adapter; the dialog must not suggest otherwise.
 
 ## The common model
 
@@ -189,7 +214,7 @@ Each one ends with something you can run.
 |---|---|---|
 | **M0** | Spikes below | Each has a written answer, and this plan is updated |
 | **M1** | Contract as LIDL, mock adapter, hub, conformance suite | The hub merges two mock accounts headlessly; killing one adapter leaves the other working |
-| **M2** | UI on the mock adapter | List, thread, send and failed send work in Basecamp; both intents reach a mock settings app |
+| **M2** | UI on the mock adapter | List, thread, send and failed send work in Basecamp; the mock settings app connects its adapter through the confirmation; the other intents reach it |
 | **M3** | Logos adapter and settings app | Two Basecamp profiles chat on `logos.dev`; a restart shows old chats as read-only |
 | **M4** | Matrix adapter (sync, text, encryption) and settings app (login, verification) | An encrypted room works both ways with Element, including after a restart |
 | **M5** | Matrix images, replies, edits, reactions. Contract 1.0 | Both adapters pass conformance |
@@ -224,13 +249,17 @@ The module process used about 78 MB. Things to know:
 **S2, starting adapters.** Only the host can load a module, and it loads what a module's metadata
 names. `interface_dependencies` never load. I found no call that lets one module load another. So:
 
-- **Our own adapters** go in the hub's `optional_dependencies`. Basecamp loads the installed ones with
-  the hub and skips the rest. A new protocol therefore costs one metadata line and a hub release, but
-  no hub code.
-- **Third-party adapters** are a dependency of their settings app, so opening that app loads them, and
-  they then register with the hub. After a restart the hub shows the account as "not running", with a
-  button that launches the settings app.
-- A way for a module to ask the host to load another would remove both limits. Worth raising upstream.
+- **Connecting** needs no hub release for any adapter: it goes through `chat.adapter.register`, sent by
+  the settings app, whose dependency on the adapter has already loaded it.
+- **Starting again after a restart:** Hurdling Cats remembers each adapter's settings app and sends
+  `basecamp.apps.launch` for any whose adapter is not running. That loads the app and with it the
+  adapter, with no chooser. It also brings that app to the front, so once the adapter answers,
+  Hurdling Cats launches itself to come back. Several adapters are started one at a time. Whether this
+  runs by itself at start or from a "Reconnect" button depends on how the switching looks (try in M2).
+- **Our own adapters** avoid the switching by also being in the hub's `optional_dependencies`: Basecamp loads the
+  installed ones with the hub and skips the rest. This is only for starting; they connect like any other.
+- A way for a module to ask the host to load another would avoid the switching, as would a launch that stays in the
+  background. Worth raising upstream.
 
 This is read from the source and docs, not yet tried in Basecamp.
 
@@ -270,6 +299,8 @@ Rust, like chat_module. The UI is QML with a C++ backend.
 
 - Hub plus one adapter per protocol, provided the abstraction holds up.
 - A separate settings app per protocol, reached through Basecamp intents.
+- Users install adapters themselves, and each settings app connects its adapter to Hurdling Cats through
+  an intent that the user confirms.
 - Name: Hurdling Cats.
 - Shares the stock Chat app's Logos account. No preference was given; it follows from using `chat_module`.
 - Licence: MIT or Apache-2.0, matching the other Logos modules.
