@@ -243,6 +243,20 @@ TestCase {
         compare(marks(), [{ type: "mark_read", key: "x2" }])
     }
 
+    function test_mark_as_read_waits_for_messages_that_are_still_loading() {
+        bridge.fill("x", 3)
+        const said = []
+        store.noticed.connect(text => said.push(text))
+        bridge.failures = { window: "unavailable" }
+        store.markRead(bridge.chatList[0])
+        tryVerify(() => bridge.called("window").length >= 2)
+        compare(marks(), [])
+        compare(said, [])
+        bridge.failures = ({})
+        tryVerify(() => marks().length === 1)
+        compare(marks(), [{ type: "mark_read", key: "x2" }])
+    }
+
     function test_the_new_line_is_where_reading_stopped() {
         bridge.fill("x", 60)
         bridge.readTo = { x: "x29" }

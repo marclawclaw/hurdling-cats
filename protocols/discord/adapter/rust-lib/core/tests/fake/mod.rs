@@ -25,6 +25,11 @@ pub fn ann() -> Value {
     json!({ "id": ANN, "username": "ann", "global_name": "Ann", "discriminator": "0" })
 }
 
+/// The person whose own account it is, and a stranger who shares a server.
+pub fn zoe() -> Value {
+    json!({ "id": BOT, "username": "zoe", "global_name": "Zoe", "discriminator": "0" })
+}
+
 pub fn bot() -> Value {
     json!({ "id": BOT, "username": "hurdler", "discriminator": "0042", "global_name": null, "bot": true })
 }
@@ -35,6 +40,14 @@ pub struct Held {
     pub messages: HashMap<String, Vec<Value>>,
     pub archived: HashMap<String, Vec<String>>,
     pub everyone: u64,
+    /// The token is a person's own, and everything goes as it does for them.
+    pub person: bool,
+    /// Leave the account's roles out of what is told of a server.
+    pub coy: bool,
+    pub unfriended: bool,
+    pub read_state: Vec<Value>,
+    /// What the gateway was asked to tell more of.
+    pub watched: Vec<Value>,
     /// Every event since the start. Its place in the list, from 1, is its sequence number.
     log: Vec<Value>,
     /// Bumped to cut every gateway connection.
@@ -138,9 +151,17 @@ impl Held {
                 { "id": GUILD, "name": "@everyone", "permissions": self.everyone.to_string() },
                 { "id": "700000000000000001", "name": "herders", "permissions": "0" },
             ],
-            "members": [{ "user": bot(), "nick": "Hurdler", "roles": ["700000000000000001"], "communication_disabled_until": self.timeout }],
+            "members": if self.coy { vec![] } else { vec![self.myself()] },
             "channels": channels, "threads": threads,
         })
+    }
+
+    pub fn me(&self) -> Value {
+        if self.person { zoe() } else { bot() }
+    }
+
+    fn myself(&self) -> Value {
+        json!({ "user": self.me(), "nick": "Hurdler", "roles": ["700000000000000001"], "communication_disabled_until": self.timeout })
     }
 
     pub fn asked(&self, what: &str) -> usize {
@@ -207,7 +228,11 @@ impl Fake {
                         2 => {
                             let mut h = self.held();
                             h.identified += 1;
-                            let code = if h.revoked || v["d"]["token"] != format!("Bot {TOKEN}") { Some(4004) } else { h.close };
+                            let expected = if h.person { TOKEN.into() } else { format!("Bot {TOKEN}") };
+                            let code = if h.revoked || v["d"]["token"] != expected { Some(4004) } else { h.close };
+                            // A person's account asks for no intents, and says honestly what it is.
+                            assert_eq!(h.person, v["d"]["intents"].is_null());
+                            assert!(!h.person || v["d"]["properties"]["browser"] == "Hurdling Cats");
                             if let Some(code) = code {
                                 ws.close(Some(CloseFrame { code: code.into(), reason: "".into() })).ok()?;
                                 while ws.read().is_ok() {}
@@ -216,6 +241,17 @@ impl Fake {
                             let session = format!("s{}", h.identified);
                             h.session = Some(session.clone());
                             told = Some(h.log.len());
+                            if h.person {
+                                let mut guild = h.guild();
+                                let name = guild["name"].take();
+                                guild["properties"] = json!({ "id": GUILD, "name": name, "owner_id": guild["owner_id"].take() });
+                                let chats: Vec<Value> = h.channels.values().filter(|c| c["guild_id"].is_null()).cloned().collect();
+                                let ready = json!({ "v": 10, "user": zoe(), "session_id": session, "resume_gateway_url": url,
+                                    "guilds": ["odd", guild, { "id": "800000000000000009", "unavailable": true }], "private_channels": chats,
+                                    "read_state": h.read_state, "relationships": [{ "id": ANN, "type": if h.unfriended { 2 } else { 1 }, "user": ann() }, { "odd": true }] });
+                                h.event("READY", ready);
+                                continue;
+                            }
                             h.event("READY", json!({ "v": 10, "user": bot(), "session_id": session, "resume_gateway_url": url,
                                 "guilds": [{ "id": GUILD, "unavailable": true }], "application": { "id": "600000000000000001", "flags": 0 } }));
                             let guild = h.guild();
@@ -237,6 +273,7 @@ impl Fake {
                             told = Some(v["d"]["seq"].as_u64().unwrap() as usize);
                             h.event("RESUMED", json!({}));
                         }
+                        37 => self.held().watched.push(v["d"]["subscriptions"].clone()),
                         _ => {}
                     }
                 }
@@ -272,8 +309,9 @@ impl Fake {
         let body: Value = serde_json::from_slice(&body).unwrap_or_default();
         let mut line = head.lines().next()?.split(' ');
         let (method, path) = (line.next()?.to_owned(), line.next()?.to_owned());
-        let authorized = head.contains(&format!("Bot {TOKEN}\r\n"));
         let mut h = self.held();
+        let kind = if h.person { "" } else { "Bot " };
+        let authorized = head.contains(&format!("authorization: {kind}{TOKEN}\r\n"));
         h.requests.push((Instant::now(), format!("{method} {path}"), body.clone()));
         let canned = h.answers.iter().position(|(p, ..)| format!("{method} {path}").starts_with(p.as_str()));
         let (status, reply) = match canned.map(|i| h.answers.remove(i)) {
@@ -323,14 +361,24 @@ fn rest(h: &mut Held, method: &str, path: &str, body: Value, gateway: &str) -> O
     let parts: Vec<&str> = path.split('/').skip(1).collect();
     let ok = |v: Value| Some((200, v));
     match (method, &parts[..]) {
-        ("GET", ["users", "@me"]) => ok(bot()),
+        ("GET", ["users", "@me"]) => ok(h.me()),
+        // What Discord lets only bots do.
+        ("GET", ["applications", "@me"] | ["gateway", "bot"] | ["channels", _, "messages", _]) if h.person => {
+            Some((403, json!({ "code": 20002, "message": "Only bots can use this endpoint" })))
+        }
+        ("GET", ["gateway"]) if h.person => ok(json!({ "url": gateway })),
+        ("GET", ["users", "@me", "guilds", GUILD, "member"]) if h.person => ok(h.myself()),
+        ("POST", ["channels", c, "messages", m, "ack"]) if h.person => {
+            h.event("MESSAGE_ACK", json!({ "channel_id": c, "message_id": m, "version": 3 }));
+            ok(json!({ "token": null }))
+        }
         ("GET", ["applications", "@me"]) => ok(json!({ "id": "600000000000000001" })),
         ("GET", ["gateway", "bot"]) => ok(json!({ "url": gateway, "shards": 1,
             "session_start_limit": { "total": 1000, "remaining": h.starts_left, "reset_after": 60_000, "max_concurrency": 1 } })),
         ("POST", ["users", "@me", "channels"]) => {
             let id = h.id_at(now_ms());
             let c = json!({ "id": id, "type": 1, "last_message_id": null, "recipients": [ann()] });
-            assert_eq!(body["recipient_id"], ANN);
+            assert!(if h.person { body["recipients"] == json!([ANN]) } else { body["recipient_id"] == ANN });
             h.channels.insert(id, c.clone());
             ok(c)
         }
@@ -338,6 +386,10 @@ fn rest(h: &mut Held, method: &str, path: &str, body: Value, gateway: &str) -> O
         ("DELETE", ["channels", c]) => ok(h.channels.remove(*c)?),
         ("GET", ["channels", c, "messages"]) => {
             h.channels.get(*c)?;
+            if let Some(id) = arg("around") {
+                let m = h.find(c, &id).cloned();
+                return ok(m.iter().map(|m| over_http(h, m)).collect());
+            }
             let before = arg("before").map_or(u64::MAX, |b| b.parse().unwrap());
             let limit = arg("limit").unwrap().parse().unwrap();
             let all = h.messages.get(*c).cloned().unwrap_or_default();
@@ -368,7 +420,8 @@ fn rest(h: &mut Held, method: &str, path: &str, body: Value, gateway: &str) -> O
                 more["message_reference"] = json!({ "message_id": to, "channel_id": c });
                 more["referenced_message"] = h.find(c, to).map_or(Value::Null, |m| m.clone());
             }
-            let id = h.post(c, bot(), now_ms(), true, more);
+            let me = h.me();
+            let id = h.post(c, me, now_ms(), true, more);
             let m = h.find(c, &id)?.clone();
             ok(over_http(h, &m))
         }
@@ -415,7 +468,8 @@ fn rest(h: &mut Held, method: &str, path: &str, body: Value, gateway: &str) -> O
             }
             let id = h.id_at(now_ms());
             thread(h, c, &id, body["name"].as_str()?, 11);
-            h.post(&id, bot(), 0, true, json!({ "id": id, "content": body["message"]["content"] }));
+            let me = h.me();
+            h.post(&id, me, 0, true, json!({ "id": id, "content": body["message"]["content"] }));
             let mut post = h.channels[&id].clone();
             let first = h.find(&id, &id)?.clone();
             post["message"] = over_http(h, &first);

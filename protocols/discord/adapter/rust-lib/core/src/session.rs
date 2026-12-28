@@ -1,17 +1,17 @@
-//! One signed-in bot: the gateway that says what happens, and the calls that fetch and send.
+//! One signed-in account: the gateway that says what happens, and the calls that fetch and send.
 
 use crate::Events;
 use crate::api::{Api, Fail, span};
 use crate::saved::{self, Known, Saved};
 use crate::translate::first_line;
-use crate::wire::{Channel, Emoji, Guild, Id, Member, Message, Role, User};
+use crate::wire::{Channel, Emoji, Guild, Id, Member, Message, ReadState, Relationship, Role, User};
 use crate::world::{self, Change, Fetch, Job, Order, PAGE, World};
 use futures_util::StreamExt as _;
 use hurdling_cats_interface::Window;
 use hurdling_cats_interface::contract::{AccountState, Action, Code, Error, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,15 +24,15 @@ use tokio::{
 };
 use twilight_gateway::{ConfigBuilder, Intents, Shard, ShardId, ShardState, queue::InMemoryQueue};
 
-const BAD_TOKEN: &str = "Discord no longer accepts this bot's token. Enter a new one.";
+pub(crate) const BAD_TOKEN: &str = "Discord no longer accepts this token. Enter a new one.";
 const NO_INTENT: &str = "Turn on \"Message Content Intent\" for the bot in Discord's developer portal, then try again.";
-const UNREACHABLE: &str = "Discord can't be reached. Trying again.";
+pub(crate) const UNREACHABLE: &str = "Discord can't be reached. Trying again.";
 /// Fetches at the same time.
 const FETCHES: usize = 4;
 /// A wait worth telling the person about.
 const LONG: Duration = Duration::from_secs(3);
 /// A gateway session that lasts this long ended for no fault of ours.
-const STEADY: Duration = Duration::from_secs(600);
+pub(crate) const STEADY: Duration = Duration::from_secs(600);
 
 /// How long to wait before the next gateway session, after some in a row that didn't last. Discord allows one in
 /// five seconds and 1000 a day, and resets the token of a bot that starts more.
@@ -54,6 +54,11 @@ pub struct Session {
     rt: Handle,
     gateway: Mutex<Option<JoinHandle<()>>>,
     limited: Arc<Mutex<Option<Instant>>>,
+    /// What a person's gateway connection is asked to say, and the servers it was asked to tell all of.
+    asks: Mutex<Option<mpsc::UnboundedSender<Id>>>,
+    watched: Mutex<HashSet<Id>>,
+    /// Up to where channels were read, still to be told Discord. `None` while nobody is telling.
+    acks: Mutex<Option<HashMap<Id, Id>>>,
     stopped: AtomicBool,
 }
 
@@ -72,7 +77,8 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[derive(Deserialize)]
 struct Gateway {
     url: String,
-    session_start_limit: Starts,
+    #[serde(default)]
+    session_start_limit: Option<Starts>,
 }
 
 #[derive(Deserialize)]
@@ -91,7 +97,7 @@ impl Session {
         let (orders, todo) = mpsc::unbounded_channel();
         let api = {
             let (limited, events, rt) = (limited.clone(), events.clone(), rt.clone());
-            Api::new(base, token, move |wait| {
+            Api::new(base, token, known.person, move |wait| {
                 if wait < LONG {
                     return;
                 }
@@ -106,7 +112,7 @@ impl Session {
         };
         let session = Arc::new(Session {
             api,
-            world: Mutex::new(World::new(known.user.clone(), saved)),
+            world: Mutex::new(World::new(known.user.clone(), saved, known.person)),
             events,
             account: known.user.id.to_string(),
             file: Mutex::new(state),
@@ -116,6 +122,9 @@ impl Session {
             rt: rt.clone(),
             gateway: Mutex::new(None),
             limited,
+            asks: Mutex::default(),
+            watched: Mutex::default(),
+            acks: Mutex::default(),
             stopped: AtomicBool::new(false),
         });
         session.save();
@@ -178,7 +187,7 @@ impl Session {
         lock(&self.limited).and_then(|t| t.checked_duration_since(Instant::now())).map(span)
     }
 
-    fn set_state(&self, state: AccountState) {
+    pub(crate) fn set_state(&self, state: AccountState) {
         self.change(|w| w.set_state(state));
     }
 
@@ -197,8 +206,9 @@ impl Session {
         self.set_state(AccountState::Connecting);
         let mut failures = 0;
         let mut short = 0;
+        let person = self.api.person;
         loop {
-            let gateway: Gateway = match self.api.get("/gateway/bot").await {
+            let gateway: Gateway = match self.api.get(if person { "/gateway" } else { "/gateway/bot" }).await {
                 Ok(g) => g,
                 Err(Fail::Token) => return self.set_state(AccountState::Attention(BAD_TOKEN.into())),
                 Err(_) => {
@@ -209,28 +219,22 @@ impl Session {
                 }
             };
             failures = 0;
-            let starts = gateway.session_start_limit;
-            let reset = Duration::from_millis(starts.reset_after);
-            if starts.remaining == 0 {
-                // Discord resets the token of a bot that goes on regardless.
-                self.set_state(AccountState::Offline(format!(
-                    "This bot has connected too often today. Discord lets it again in {}.",
-                    span(reset)
-                )));
-                sleep(reset + Duration::from_secs(1)).await;
-                continue;
-            }
-            let queue = InMemoryQueue::new(starts.max_concurrency.max(1), starts.remaining, reset, starts.total.max(starts.remaining));
-            let intents = Intents::GUILDS
-                | Intents::GUILD_MESSAGES
-                | Intents::GUILD_MESSAGE_REACTIONS
-                | Intents::DIRECT_MESSAGES
-                | Intents::DIRECT_MESSAGE_REACTIONS
-                | Intents::MESSAGE_CONTENT;
-            let token = self.api.token().to_owned();
-            let config = ConfigBuilder::new(token, intents).proxy_url(gateway.url).queue(queue).build();
             let began = Instant::now();
-            if let Some(why) = self.listen(Shard::with_config(ShardId::ONE, config)).await {
+            let ended = match gateway.session_start_limit {
+                None if person => self.listen_as_person(gateway.url).await,
+                None => {
+                    self.set_state(AccountState::Offline(UNREACHABLE.into()));
+                    None
+                }
+                Some(starts) => match self.listen_as_bot(gateway.url, starts).await {
+                    Ok(ended) => ended,
+                    Err(wait) => {
+                        sleep(wait).await;
+                        continue;
+                    }
+                },
+            };
+            if let Some(why) = ended {
                 return self.set_state(AccountState::Attention(why));
             }
             short = if began.elapsed() < STEADY { short } else { 0 };
@@ -242,6 +246,78 @@ impl Session {
             });
             sleep(wait).await;
         }
+    }
+
+    /// Follows a bot's gateway session until it is over. Answers why if there can be no other, or as an error how
+    /// long to wait before the first.
+    async fn listen_as_bot(self: &Arc<Self>, url: String, starts: Starts) -> std::result::Result<Option<String>, Duration> {
+        let reset = Duration::from_millis(starts.reset_after);
+        if starts.remaining == 0 {
+            // Discord resets the token of a bot that goes on regardless.
+            self.set_state(AccountState::Offline(format!(
+                "This bot has connected too often today. Discord lets it again in {}.",
+                span(reset)
+            )));
+            return Err(reset + Duration::from_secs(1));
+        }
+        let queue = InMemoryQueue::new(starts.max_concurrency.max(1), starts.remaining, reset, starts.total.max(starts.remaining));
+        let intents = Intents::GUILDS
+            | Intents::GUILD_MESSAGES
+            | Intents::GUILD_MESSAGE_REACTIONS
+            | Intents::DIRECT_MESSAGES
+            | Intents::DIRECT_MESSAGE_REACTIONS
+            | Intents::MESSAGE_CONTENT;
+        let token = self.api.token().to_owned();
+        let config = ConfigBuilder::new(token, intents).proxy_url(url).queue(queue).build();
+        Ok(self.listen(Shard::with_config(ShardId::ONE, config)).await)
+    }
+
+    /// From now on, what is asked of a person's gateway connection goes here. A new one knows of nothing asked before.
+    pub(crate) fn asks_go_to(&self, asks: mpsc::UnboundedSender<Id>) {
+        *lock(&self.asks) = Some(asks);
+        lock(&self.watched).clear();
+    }
+
+    /// The person looks at something in this server.
+    fn watch(&self, guild: Id) {
+        if self.api.person
+            && let Some(asks) = lock(&self.asks).as_ref()
+            && lock(&self.watched).insert(guild)
+        {
+            let _ = asks.send(guild);
+        }
+    }
+
+    pub(crate) fn watched(&self) -> Vec<Id> {
+        lock(&self.watched).iter().copied().collect()
+    }
+
+    /// Tells Discord up to where a person read a channel: one call at a time, and only the last for each channel.
+    fn ack(self: &Arc<Self>, channel: Id, message: Id) {
+        let mut acks = lock(&self.acks);
+        if let Some(waiting) = acks.as_mut() {
+            waiting.insert(channel, message);
+            return;
+        }
+        *acks = Some(HashMap::from([(channel, message)]));
+        let session = self.clone();
+        self.rt.spawn(async move {
+            loop {
+                let (channel, message) = {
+                    let mut acks = lock(&session.acks);
+                    let next = acks.as_ref().and_then(|a| a.iter().next()).map(|(c, m)| (*c, *m));
+                    let Some(next) = next.filter(|_| !session.stopped.load(Ordering::Relaxed)) else {
+                        *acks = None;
+                        return;
+                    };
+                    acks.as_mut().map(|a| a.remove(&next.0));
+                    next
+                };
+                let path = format!("/channels/{channel}/messages/{message}/ack");
+                // If it fails, only the person's other apps don't know.
+                let _ = session.api.send("POST", &path, Some(json!({ "token": null }))).await;
+            }
+        });
     }
 
     /// Follows a gateway session, which resumes by itself, until it is over. Answers why if there can be no other.
@@ -293,7 +369,11 @@ impl Session {
             d: Value,
         }
         let Ok(Dispatch { t: Some(name), d }) = serde_json::from_str(json) else { return };
-        if self.event(&name, d).is_err() {
+        self.told_of(&name, d);
+    }
+
+    pub(crate) fn told_of(self: &Arc<Self>, name: &str, d: Value) {
+        if self.event(name, d).is_err() {
             eprintln!("hurdling_cats_discord: an unreadable {name} event");
         }
     }
@@ -302,6 +382,27 @@ impl Session {
         let id = |name: &str| d[name].as_str().and_then(Id::parse).unwrap_or_default();
         let (channel, message, guild) = (id("channel_id"), id("message_id"), id("guild_id"));
         match name {
+            "READY" if self.api.person => self.ready(d)?,
+            "MESSAGE_ACK" => {
+                let mentions = d["mention_count"].as_u64().map(|n| n.min(u32::MAX.into()) as u32);
+                self.change(|w| w.read_elsewhere(channel, message, mentions, d["manual"] == true));
+            }
+            "CHANNEL_UNREAD_UPDATE" => {
+                #[derive(Deserialize)]
+                struct New {
+                    id: Id,
+                    last_message_id: Option<Id>,
+                }
+                let all: Vec<New> = serde_json::from_value(d["channel_unread_updates"].clone())?;
+                self.change(|w| {
+                    all.into_iter().filter_map(|n| Some((n.id, n.last_message_id?))).for_each(|(id, last)| w.something_new(id, last))
+                });
+            }
+            "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => {
+                let r: Relationship = serde_json::from_value(d)?;
+                self.change(|w| w.relationship(r));
+            }
+            "RELATIONSHIP_REMOVE" => self.change(|w| w.no_friend(id("id"))),
             "READY" => {
                 let me: User = serde_json::from_value(d["user"].clone())?;
                 let guilds: Vec<Id> = d["guilds"].as_array().into_iter().flatten().filter_map(|g| Id::parse(g["id"].as_str()?)).collect();
@@ -314,14 +415,15 @@ impl Session {
             }
             "RESUMED" => self.set_state(AccountState::Online),
             "GUILD_CREATE" if d["unavailable"] != true => {
-                let g: Guild = serde_json::from_value(d)?;
+                let g: Guild = serde_json::from_value(whole(d))?;
+                self.find_myself(&g);
                 let id = g.id;
                 self.change(|w| w.guild(g));
                 self.catch_up(Some(id));
                 self.await_timeout(id);
             }
             "GUILD_UPDATE" => {
-                let g = serde_json::from_value(d)?;
+                let g = serde_json::from_value(whole(d))?;
                 self.change(|w| w.guild_changed(g));
             }
             "GUILD_DELETE" => self.change(|w| w.guild_gone(id("id"), d["unavailable"] == true)),
@@ -372,7 +474,62 @@ impl Session {
         Ok(())
     }
 
-    /// Tells when the bot may write again in a server that timed it out. Discord doesn't.
+    /// A person's account is told at once of all it is in, and of what it has read.
+    fn ready(self: &Arc<Self>, mut d: Value) -> serde_json::Result<()> {
+        let me: User = serde_json::from_value(take(&mut d, "user"))?;
+        let list = |v: Value| match v {
+            Value::Array(all) => all,
+            // With some versions, one level down.
+            mut v => serde_json::from_value(take(&mut v, "entries")).unwrap_or_default(),
+        };
+        let guilds = list(take(&mut d, "guilds"));
+        let ids: Vec<Id> = guilds.iter().filter_map(|g| Id::parse(g["id"].as_str()?)).collect();
+        // One that is odd doesn't hide the others.
+        fn each<T: serde::de::DeserializeOwned>(all: Vec<Value>) -> Vec<T> {
+            let count = all.len();
+            let read: Vec<T> = all.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect();
+            if read.len() < count {
+                eprintln!("hurdling_cats_discord: {} unreadable parts of READY", count - read.len());
+            }
+            read
+        }
+        let there = guilds.into_iter().filter(|g| g["unavailable"] != true).map(whole).collect();
+        let guilds: Vec<Guild> = each(there);
+        let chats: Vec<Channel> = each(list(take(&mut d, "private_channels")));
+        let read: Vec<ReadState> = each(list(take(&mut d, "read_state")));
+        let people: Vec<Relationship> = each(list(take(&mut d, "relationships")));
+        for g in &guilds {
+            self.find_myself(g);
+        }
+        let mine: Vec<Id> = guilds.iter().map(|g| g.id).collect();
+        self.change(|w| {
+            w.new_session(&ids);
+            w.set_me(me);
+            w.relationships(people);
+            w.has_read(read);
+            w.chats(chats);
+            guilds.into_iter().for_each(|g| w.guild(g));
+            w.set_state(AccountState::Online);
+        });
+        mine.into_iter().for_each(|g| self.await_timeout(g));
+        Ok(())
+    }
+
+    /// Asks which roles the account has in a server, if Discord left that out. What it may do depends on them.
+    fn find_myself(self: &Arc<Self>, g: &Guild) {
+        if !self.api.person || self.world(|w| w.is_in(g)) {
+            return;
+        }
+        let (session, guild) = (self.clone(), g.id);
+        self.rt.spawn(async move {
+            let Ok(_turn) = session.gate.acquire().await else { return };
+            if let Ok(member) = session.api.get::<Member>(&format!("/users/@me/guilds/{guild}/member")).await {
+                session.change(|w| w.member(guild, member));
+            }
+        });
+    }
+
+    /// Tells when the account may write again in a server that timed it out. Discord doesn't.
     fn await_timeout(self: &Arc<Self>, guild: Id) {
         let Some(wait) = self.world(|w| w.timeout(guild)) else { return };
         let session = Arc::downgrade(self);
@@ -439,7 +596,7 @@ impl Session {
                 match self.api.get::<Vec<Value>>(&format!("/channels/{id}/messages?limit={PAGE}{from}")).await {
                     Ok(page) => {
                         let page: Vec<Message> = page.into_iter().map(readable).collect();
-                        for thread in self.world(|w| w.unknown_threads(&page)) {
+                        for thread in self.change(|w| w.unknown_threads(&page)) {
                             if let Ok(c) = self.api.get::<Channel>(&format!("/channels/{thread}")).await {
                                 self.change(|w| w.channel(c));
                             }
@@ -469,7 +626,7 @@ impl Session {
         if failed == Fail::Unreachable {
             sleep(Duration::from_secs(1)).await;
         }
-        self.change(|w| w.no_page(id, matches!(failed, Fail::Refused(..) | Fail::Token)));
+        self.change(|w| w.no_page(id, matches!(failed, Fail::Refused(..) | Fail::Token | Fail::Captcha)));
         false
     }
 
@@ -477,9 +634,9 @@ impl Session {
         let mut found = Vec::new();
         for post in posts {
             let Ok(_turn) = self.gate.acquire().await else { return };
-            match self.api.get::<Message>(&format!("/channels/{post}/messages/{post}")).await {
+            match self.api.message(post, post).await {
                 Ok(m) => found.push(m),
-                Err(Fail::Refused(..)) => {}
+                Err(Fail::Refused(..) | Fail::Captcha) => {}
                 Err(_) => self.change(|w| w.unask(forum, post)),
             }
             // So that a long list fills in as it comes.
@@ -495,6 +652,9 @@ impl Session {
 
     pub fn window(self: &Arc<Self>, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window> {
         let (window, fetch, posts) = lock(&self.world).window(conversation, before, limit);
+        if let Some(guild) = self.world(|w| w.guild_of(conversation)) {
+            self.watch(guild);
+        }
         if let Some(id) = Id::parse(conversation) {
             if fetch {
                 self.fetch(id, false);
@@ -510,6 +670,9 @@ impl Session {
         let (answer, job) = self.change(|w| w.act(conversation, action))?;
         match job {
             Some(Job::Send(id)) => self.send_all(id),
+            Some(Job::Read(channel, message)) => {
+                self.ack(channel, message);
+            }
             Some(Job::Order(order)) => drop(lock(&self.orders).as_ref().map(|o| o.send(order))),
             None => {}
         }
@@ -526,8 +689,8 @@ impl Session {
                 continue;
             }
             // It was shown as done already.
-            let message = o.path.split("/reactions/").next().unwrap_or_default();
-            match self.api.get::<Message>(message).await {
+            let channel = o.path.split('/').nth(2).and_then(Id::parse).unwrap_or_default();
+            match self.api.message(channel, o.message).await {
                 Ok(m) => self.change(|w| w.reread(o.place, o.message, Some(m))),
                 Err(Fail::Refused(404, _)) => self.change(|w| w.reread(o.place, o.message, None)),
                 Err(_) => self.change(|w| w.stale(o.place)),
@@ -573,7 +736,7 @@ impl Session {
             self.change(|w| w.channel(post));
             return match first {
                 Some(m) => Ok(m),
-                None => self.api.get(&format!("/channels/{id}/messages/{id}")).await,
+                None => self.api.message(id, id).await,
             };
         }
         if let Some(parent) = place.parent.filter(|_| !place.exists) {
@@ -604,7 +767,15 @@ impl Session {
         if let Some(id) = chat {
             return Ok(id.to_string());
         }
-        let chat: Channel = self.api.ask("POST", "/users/@me/channels", Some(json!({ "recipient_id": person }))).await.map_err(failed)?;
+        let chat: Channel = self
+            .api
+            .ask(
+                "POST",
+                "/users/@me/channels",
+                Some(if self.api.person { json!({ "recipients": [person] }) } else { json!({ "recipient_id": person }) }),
+            )
+            .await
+            .map_err(failed)?;
         let id = chat.id;
         self.change(|w| {
             w.add_dm(id);
@@ -615,13 +786,31 @@ impl Session {
 
     pub async fn leave(self: &Arc<Self>, conversation: &str) -> Result<()> {
         let place = self.world(|w| w.place(conversation))?;
-        if !self.world(|w| w.saved.dms.contains(&place.id)) {
-            return Err(world::not_possible("A bot can only leave a whole server. Someone who manages the server can remove it."));
+        if !self.world(|w| w.is_chat(place.id)) {
+            return Err(world::not_possible(if self.api.person {
+                "Discord only lets you leave a whole server. Do that in its own app."
+            } else {
+                "A bot can only leave a whole server. Someone who manages the server can remove it."
+            }));
         }
         self.api.ask::<Value>("DELETE", &format!("/channels/{}", place.id), None).await.map_err(failed)?;
         self.change(|w| w.dm_gone(place.id));
         Ok(())
     }
+}
+
+fn take(from: &mut Value, name: &str) -> Value {
+    from.get_mut(name).map(Value::take).unwrap_or_default()
+}
+
+/// A server with its name and such where bots get them. A person's account may be told them one level down.
+fn whole(mut guild: Value) -> Value {
+    if let Value::Object(inner) = take(&mut guild, "properties")
+        && let Some(outer) = guild.as_object_mut()
+    {
+        inner.into_iter().filter(|(_, v)| !v.is_null()).for_each(|(k, v)| drop(outer.insert(k, v)));
+    }
+    guild
 }
 
 /// A message, or what can be said of one that doesn't look like any known.

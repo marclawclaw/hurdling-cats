@@ -7,7 +7,7 @@ one list; Matrix spaces and Discord servers are in another.
 |---|---|
 | Matrix | Works, on local test servers. Not tried yet with a real account |
 | Logos Chat | Works on `logos.dev` |
-| Discord | Written, tested only against a stand-in. **As a bot**, not as you: Discord forbids programs to use a person's account |
+| Discord | Written, tested only against a stand-in. As a bot, or **as yourself, which is against Discord's rules** and may cost you the account |
 | Signal | Written, tested only against a stand-in. See [its README](protocols/signal/README.md) first; AGPL-3.0 |
 
 - **Try it:** `./dogfood.sh` builds everything with Nix and starts it in a Basecamp of its own. Open
@@ -35,10 +35,18 @@ one list; Matrix spaces and Discord servers are in another.
 
 ## Before you use Discord
 
-- Make an application with a bot at https://discord.com/developers, turn on its Message Content Intent, and paste
-  the bot's token in Discord Settings. The invite link there adds the bot to a server that you manage.
-- You see what the bot sees: the servers it is in and direct messages to it, not your own.
-- "Disconnect" deletes the token here. Only "Reset Token" on Discord's page makes it useless elsewhere.
+Discord Settings offers two ways to sign in:
+
+- **As yourself:** your servers, friends and messages. Discord's rules forbid this in any app but its own, and it may
+  lock or close your account. Try it with an account that you can afford to lose. The app shows how to copy the token
+  from your browser. It says honestly what it is, does nothing by itself, fetches only what you open, and starts new
+  chats only with friends.
+- **As a bot:** only the servers it is invited to. Make an application with a bot at https://discord.com/developers,
+  turn on its Message Content Intent, and paste the bot's token. The invite link in Discord Settings adds the bot to a
+  server that you manage.
+
+Whoever has the token has the account. "Disconnect" deletes it here. To make it useless elsewhere, press "Reset Token"
+on Discord's page for a bot; for your own account, end the session under Settings > Devices, or change your password.
 
 ## Before you use Logos Chat
 

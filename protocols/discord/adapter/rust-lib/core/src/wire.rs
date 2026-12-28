@@ -144,8 +144,13 @@ pub struct Channel {
 }
 
 impl Channel {
+    /// A direct chat, or a group of people. Bots are never in the second.
     pub fn is_dm(&self) -> bool {
-        self.kind == 1
+        matches!(self.kind, 1 | 3)
+    }
+
+    pub fn is_group(&self) -> bool {
+        self.kind == 3
     }
 
     /// Text and announcement channels.
@@ -166,7 +171,7 @@ impl Channel {
         matches!(self.kind, 10..=12)
     }
 
-    /// The bot can't see it, and what Discord tells of it isn't true.
+    /// The account can't see it, and what Discord tells of it isn't true.
     pub fn is_obscured(&self) -> bool {
         self.flags & (1 << 17) != 0
     }
@@ -331,4 +336,27 @@ impl Emoji {
         let bare = |e: &Emoji| e.name.as_deref().unwrap_or_default().replace('\u{fe0f}', "");
         if self.id.is_some() || other.id.is_some() { self.id == other.id } else { bare(self) == bare(other) }
     }
+}
+
+/// What someone's account has read of a channel, as Discord keeps it.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+pub struct ReadState {
+    pub id: Id,
+    /// 0 for channels.
+    #[serde(default)]
+    pub read_state_type: u8,
+    #[serde(default, deserialize_with = "or_default")]
+    pub last_message_id: Id,
+    #[serde(default, deserialize_with = "or_default")]
+    pub mention_count: u32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Relationship {
+    pub id: Id,
+    /// 1 for friends.
+    #[serde(rename = "type")]
+    pub kind: u8,
+    #[serde(default)]
+    pub user: Option<User>,
 }

@@ -1,4 +1,4 @@
-//! Where the bot's token is kept: the system keyring, or else a file only this user can read.
+//! Where the account's token is kept: the system keyring, or else a file only this user can read.
 
 use crate::saved::write_private;
 use secret_service::{EncryptionType, Error, SecretService};
@@ -29,7 +29,7 @@ pub async fn keyring_present() -> bool {
     .is_ok_and(|r| r.is_ok())
 }
 
-/// Keeps the token of the bot `id`, in place of an earlier one.
+/// Keeps the token of the account `id`, in place of an earlier one.
 pub async fn keep(dir: &Path, id: &str, token: &str) -> Result<TokenIn, String> {
     if !keyring_present().await {
         write_private(&dir.join(FILE), token.as_bytes()).map_err(|e| format!("The token can't be kept: {e}"))?;
@@ -39,7 +39,7 @@ pub async fn keep(dir: &Path, id: &str, token: &str) -> Result<TokenIn, String> 
         let keyring = SecretService::connect(EncryptionType::Dh).await?;
         let place = keyring.get_default_collection().await?;
         place.ensure_unlocked().await.or(place.unlock().await)?;
-        place.create_item("Hurdling Cats: Discord bot token", attributes(id), token.as_bytes(), true, "text/plain").await?;
+        place.create_item("Hurdling Cats: Discord token", attributes(id), token.as_bytes(), true, "text/plain").await?;
         Ok(())
     })
     .await?;
@@ -49,7 +49,7 @@ pub async fn keep(dir: &Path, id: &str, token: &str) -> Result<TokenIn, String> 
 
 pub async fn load(dir: &Path, id: &str, token_in: TokenIn) -> Result<String, String> {
     let token = match token_in {
-        TokenIn::File => fs::read(dir.join(FILE)).map_err(|e| format!("The file with the bot's token can't be read: {e}"))?,
+        TokenIn::File => fs::read(dir.join(FILE)).map_err(|e| format!("The file with the token can't be read: {e}"))?,
         TokenIn::Keyring => {
             keyring(async {
                 let keyring = SecretService::connect(EncryptionType::Dh).await?;
@@ -64,7 +64,7 @@ pub async fn load(dir: &Path, id: &str, token_in: TokenIn) -> Result<String, Str
             .await?
         }
     };
-    String::from_utf8(token).map_err(|_| "The bot's token is damaged.".into())
+    String::from_utf8(token).map_err(|_| "The token is damaged.".into())
 }
 
 pub async fn delete(dir: &Path, id: &str, token_in: TokenIn) -> Result<(), String> {
@@ -91,7 +91,7 @@ async fn keyring<T>(work: impl Future<Output = Result<T, Error>>) -> Result<T, S
     match timeout(PROMPT, work).await {
         Ok(Ok(t)) => Ok(t),
         Ok(Err(Error::Prompt | Error::Locked)) => Err("The system keyring is locked.".into()),
-        Ok(Err(Error::NoResult)) => Err("The system keyring no longer has the bot's token.".into()),
+        Ok(Err(Error::NoResult)) => Err("The system keyring no longer has the token.".into()),
         Ok(Err(e)) => Err(format!("The system keyring failed: {e}")),
         Err(_) => Err("The system keyring didn't answer.".into()),
     }

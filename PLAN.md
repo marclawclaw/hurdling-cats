@@ -192,8 +192,12 @@ Its `HURDLING-CATS.md` says when to drop it.
 
 ### Discord
 
-- **As a bot only.** Discord forbids programs to use a person's account, and closes accounts for it. So it shows
-  the servers the bot was invited to, not the person's own.
+- **As a bot, or as the person.** Discord forbids signing in to a person's account with other apps, and may close
+  the account. The owner decided to offer it as a choice, with a warning that has to be accepted.
+- **As the person, it behaves like one:** it doesn't pass for Discord's app, fetches only what is looked at, leaves
+  captchas to Discord's own app, and starts chats only with friends. What was read is shared with their other apps.
+- The person's token is pasted from a browser. Signing in with a QR code would be easier, but has to pretend to be
+  Discord's web page.
 - Servers are spaces, categories are sections, threads and forum posts are threads.
 
 ### Signal

@@ -1,7 +1,8 @@
-//! One Discord bot as the adapter shows it, without Logos.
+//! One Discord account, a bot's or a person's, as the adapter shows it, without Logos.
 
 pub mod adapter;
 mod api;
+mod person;
 mod saved;
 mod secrets;
 mod session;

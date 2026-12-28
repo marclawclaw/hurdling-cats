@@ -300,6 +300,17 @@ Item {
     }
 
     Timer {
+        id: markTimer
+        property var waiting: []
+        interval: store.retryDelay / 4
+        onTriggered: {
+            var all = waiting
+            waiting = []
+            all.forEach(w => store.markRead(w.listed, w.tries))
+        }
+    }
+
+    Timer {
         id: saveUi
         interval: 500
         onTriggered: store.call("set_ui_state", [JSON.stringify(store.ui)], function () {})
@@ -478,13 +489,18 @@ Item {
         act(listed.place, { type: "mark_unread", on: true }, "Couldn't mark it as unread", refreshConversations)
     }
 
-    function markRead(listed) {
+    // `tries` counts the times that the messages were still loading.
+    function markRead(listed, tries) {
         var place = listed.place
         var k = Logic.key(place)
         var what = "Couldn't mark it as read"
         if (k === selectedKey)
             main.paused = false
         call("window", [JSON.stringify(place), "", 1], function (r) {
+            if (r.ok === undefined && r.error.code === "unavailable" && (tries || 0) < 8) {
+                markTimer.waiting = markTimer.waiting.concat([{ listed: listed, tries: (tries || 0) + 1 }])
+                return markTimer.restart()
+            }
             if (r.ok === undefined)
                 return _failed(what, r.error)
             var newest = r.ok.messages[r.ok.messages.length - 1]
