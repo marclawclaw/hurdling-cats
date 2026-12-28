@@ -29,7 +29,10 @@ fn answer(url: &str, action: &str) {
     let code = url.split("user_code=").nth(1).expect("the address holds the code");
     let page = post("native", &[("user_code", code), ("username", "alice"), ("password", "pw")]);
     assert!(page.contains("Hurdling Cats"), "{page}");
-    post("device_callback", &[("user_code", &hidden(&page, "user_code")), ("loginToken", &hidden(&page, "loginToken")), ("action", action)]);
+    post(
+        "device_callback",
+        &[("user_code", &hidden(&page, "user_code")), ("loginToken", &hidden(&page, "loginToken")), ("action", action)],
+    );
 }
 
 #[test]

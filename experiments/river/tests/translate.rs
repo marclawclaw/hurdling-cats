@@ -12,8 +12,7 @@ fn signed_river_messages_translate() {
     let mut at = 1_000;
     let mut say = |k: &SigningKey, content| {
         at += 1;
-        AuthorizedMessageV1::new(
-            MessageV1 { room_owner: id(&alice), author: id(k), time: SignedTime::new(at, 0).unwrap(), content }, k)
+        AuthorizedMessageV1::new(MessageV1 { room_owner: id(&alice), author: id(k), time: SignedTime::new(at, 0).unwrap(), content }, k)
     };
     let join = say(&bob, RoomMessageBody::join_event());
     let hi = say(&alice, RoomMessageBody::public("helo".into()));

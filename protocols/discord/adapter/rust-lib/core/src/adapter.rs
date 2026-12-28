@@ -3,13 +3,13 @@
 //! On disk: `account.json` names the bot, `state.json` holds what was read, and `token` the bot's token when
 //! there is no keyring to keep it in.
 
+use crate::Events;
 use crate::api::{Api, DISCORD, Fail};
 use crate::saved::{self, Known};
 use crate::secrets::{self, TokenIn};
 use crate::session::{Session, tls};
 use crate::wire::{Id, User};
 use crate::world::World;
-use crate::Events;
 use hurdling_cats_interface::{Message, Sender, Window, contract::*};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -203,7 +203,10 @@ impl Adapter {
         // Caught here, a secret pasted by mistake is sent to nobody.
         let part = |p: &str| p.len() >= 6 && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
         if token.split('.').count() != 3 || !token.split('.').all(part) {
-            return Err(Error::new(Code::Invalid, "That isn't a bot token. It is on the \"Bot\" page of the developer portal, and has three parts with dots between."));
+            return Err(Error::new(
+                Code::Invalid,
+                "That isn't a bot token. It is on the \"Bot\" page of the developer portal, and has three parts with dots between.",
+            ));
         }
         let working = match &self.inner.lock().phase {
             Phase::Empty | Phase::Shut(..) => false,
@@ -300,7 +303,9 @@ impl Inner {
         }
         let api = Api::new(&self.base, &token, |_| {});
         let refused = |e: Fail| match e {
-            Fail::Token => "Discord doesn't accept this token. Reset it on the \"Bot\" page of the developer portal and enter the new one.".into(),
+            Fail::Token => {
+                "Discord doesn't accept this token. Reset it on the \"Bot\" page of the developer portal and enter the new one.".into()
+            }
             e => e.text(),
         };
         let user: User = api.ask("GET", "/users/@me", None).await.map_err(refused)?;
@@ -359,7 +364,8 @@ impl Provider for Adapter {
     }
 
     fn accounts(&self) -> Result<Vec<Account>> {
-        let shut = |k: &Known, state| Account { id: k.user.id.to_string(), address: k.user.handle(), name: k.user.global_name.clone(), state };
+        let shut =
+            |k: &Known, state| Account { id: k.user.id.to_string(), address: k.user.handle(), name: k.user.global_name.clone(), state };
         Ok(match &self.inner.lock().phase {
             Phase::Empty => vec![],
             Phase::Opening(k) => vec![shut(k, AccountState::Connecting)],

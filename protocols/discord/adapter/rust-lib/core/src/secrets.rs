@@ -24,7 +24,9 @@ pub async fn keyring_present() -> bool {
     timeout(NO_ANSWER, async {
         let keyring = SecretService::connect(EncryptionType::Dh).await?;
         keyring.get_default_collection().await.map(drop)
-    }).await.is_ok_and(|r| r.is_ok())
+    })
+    .await
+    .is_ok_and(|r| r.is_ok())
 }
 
 /// Keeps the token of the bot `id`, in place of an earlier one.
@@ -39,7 +41,8 @@ pub async fn keep(dir: &Path, id: &str, token: &str) -> Result<TokenIn, String> 
         place.ensure_unlocked().await.or(place.unlock().await)?;
         place.create_item("Hurdling Cats: Discord bot token", attributes(id), token.as_bytes(), true, "text/plain").await?;
         Ok(())
-    }).await?;
+    })
+    .await?;
     let _ = fs::remove_file(dir.join(FILE));
     Ok(TokenIn::Keyring)
 }
@@ -47,16 +50,19 @@ pub async fn keep(dir: &Path, id: &str, token: &str) -> Result<TokenIn, String> 
 pub async fn load(dir: &Path, id: &str, token_in: TokenIn) -> Result<String, String> {
     let token = match token_in {
         TokenIn::File => fs::read(dir.join(FILE)).map_err(|e| format!("The file with the bot's token can't be read: {e}"))?,
-        TokenIn::Keyring => keyring(async {
-            let keyring = SecretService::connect(EncryptionType::Dh).await?;
-            let found = keyring.search_items(attributes(id)).await?;
-            if let Some(item) = found.unlocked.first() {
-                return item.get_secret().await;
-            }
-            let item = found.locked.first().ok_or(Error::NoResult)?;
-            item.unlock().await?;
-            item.get_secret().await
-        }).await?,
+        TokenIn::Keyring => {
+            keyring(async {
+                let keyring = SecretService::connect(EncryptionType::Dh).await?;
+                let found = keyring.search_items(attributes(id)).await?;
+                if let Some(item) = found.unlocked.first() {
+                    return item.get_secret().await;
+                }
+                let item = found.locked.first().ok_or(Error::NoResult)?;
+                item.unlock().await?;
+                item.get_secret().await
+            })
+            .await?
+        }
     };
     String::from_utf8(token).map_err(|_| "The bot's token is damaged.".into())
 }
@@ -73,7 +79,8 @@ pub async fn delete(dir: &Path, id: &str, token_in: TokenIn) -> Result<(), Strin
             item.delete().await?;
         }
         Ok(())
-    }).await
+    })
+    .await
 }
 
 fn attributes(id: &str) -> HashMap<&str, &str> {

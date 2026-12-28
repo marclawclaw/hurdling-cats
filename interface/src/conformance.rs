@@ -265,11 +265,8 @@ pub fn send_once(p: &dyn Provider, account: &str, conversation: &str) -> Check {
     ensure!(first.sender.me && first.sent.is_some(), "send: {} is not marked as ours with a send state", first.key);
     let again = p.act(account, conversation, action).context("send again")?;
     ensure!(again.as_ref() == Some(&first.key), "send: the same request answered {again:?}, not {:?}", first.key);
-    let copies = newest(p, account, conversation)?
-        .messages
-        .iter()
-        .filter(|m| matches!(&m.body, Body::Text { plain, .. } if *plain == text))
-        .count();
+    let copies =
+        newest(p, account, conversation)?.messages.iter().filter(|m| matches!(&m.body, Body::Text { plain, .. } if *plain == text)).count();
     ensure!(copies == 1, "send: one request made {copies} messages");
     Ok(())
 }

@@ -18,10 +18,10 @@ pub fn window(w: &Window) -> Result<(), String> {
         if matches!(m.body, Body::Deleted) && m.can.contains(&Can::Edit) {
             return Err(format!("{}: a deleted message offers an edit", m.key));
         }
-        if let Body::Unsupported(what) = &m.body {
-            if what.is_empty() {
-                return Err(format!("{}: unsupported without saying what", m.key));
-            }
+        if let Body::Unsupported(what) = &m.body
+            && what.is_empty()
+        {
+            return Err(format!("{}: unsupported without saying what", m.key));
         }
     }
     if let Some(key) = w.read_to.as_ref().filter(|k| !keys.contains(k)) {

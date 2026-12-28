@@ -68,7 +68,8 @@ struct Reply {
 
 impl Api {
     pub fn new(base: &str, token: &str, limited: impl Fn(Duration) + Send + Sync + 'static) -> Arc<Api> {
-        let config = ureq::Agent::config_builder().timeout_global(Some(TIMEOUT)).http_status_as_error(false).max_redirects(0).user_agent(AGENT);
+        let config =
+            ureq::Agent::config_builder().timeout_global(Some(TIMEOUT)).http_status_as_error(false).max_redirects(0).user_agent(AGENT);
         Arc::new(Api {
             base: base.into(),
             token: token.into(),

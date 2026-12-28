@@ -3,8 +3,22 @@ use try_logos::Message as Raw;
 
 #[test]
 fn chat_module_messages_translate() {
-    let got = |text: &str| Raw { from_self: false, content: text.into(), timestamp_ms: 5, sender: Some("addr-bob".into()), message_id: None, delivered: false };
-    let mine = |id: &str, delivered| Raw { from_self: true, content: "hey".into(), timestamp_ms: 6, sender: None, message_id: Some(id.into()), delivered };
+    let got = |text: &str| Raw {
+        from_self: false,
+        content: text.into(),
+        timestamp_ms: 5,
+        sender: Some("addr-bob".into()),
+        message_id: None,
+        delivered: false,
+    };
+    let mine = |id: &str, delivered| Raw {
+        from_self: true,
+        content: "hey".into(),
+        timestamp_ms: 6,
+        sender: None,
+        message_id: Some(id.into()),
+        delivered,
+    };
     let raw = [got("ok"), got("ok"), mine("m1", true), mine("m2", false)];
     let w = try_logos::window(&raw, 4, "addr-me");
     check::window(&w).unwrap();

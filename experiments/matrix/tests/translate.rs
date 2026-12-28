@@ -2,14 +2,14 @@
 
 #![recursion_limit = "256"]
 
+use eyeball_im::{Vector, VectorDiff};
+use futures_util::{Stream, StreamExt as _};
 use hurdling_cats_interface::{check, text_ui, *};
+use hurdling_cats_matrix::translate::{self, Keys, Rights};
+use matrix_sdk::ruma::UserId;
 use matrix_sdk::ruma::{event_id, events::room::message::RoomMessageEventContent, room_id, user_id};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
-use eyeball_im::{Vector, VectorDiff};
-use futures_util::{Stream, StreamExt as _};
-use hurdling_cats_matrix::translate::{self, Keys, Rights};
-use matrix_sdk::ruma::UserId;
 use matrix_sdk_ui::timeline::{RoomExt as _, TimelineItem};
 use std::{sync::Arc, time::Duration};
 
@@ -33,10 +33,12 @@ impl<S: Stream<Item = Vec<VectorDiff<Arc<TimelineItem>>>> + Unpin> Followed<S> {
                 return w;
             }
             match tokio::time::timeout(Duration::from_secs(5), self.changes.next()).await {
-                Ok(Some(diffs)) => for diff in diffs {
-                    diff.apply(&mut self.items);
-                    self.items.iter().for_each(|i| self.keys.learn(i));
-                },
+                Ok(Some(diffs)) => {
+                    for diff in diffs {
+                        diff.apply(&mut self.items);
+                        self.items.iter().for_each(|i| self.keys.learn(i));
+                    }
+                }
                 _ => panic!("never got there:\n{}", text_ui::render(&w)),
             }
         }
@@ -56,14 +58,22 @@ async fn a_matrix_timeline_translates() {
     let mut timeline = Followed { items, changes: Box::pin(changes), keys: Keys::default() };
 
     let f = EventFactory::new().room(room_id).sender(bob);
-    server.sync_room(&client, JoinedRoomBuilder::new(room_id)
-        .add_timeline_event(f.text_msg("helo").event_id(event_id!("$1")))
-        .add_timeline_event(f.text_msg("a reply").reply_to(event_id!("$1")).event_id(event_id!("$2")))
-        .add_timeline_event(f.text_msg("wrong room").event_id(event_id!("$3")))
-        .add_timeline_event(f.text_msg("* hello").edit(event_id!("$1"), RoomMessageEventContent::text_plain("hello").into()).event_id(event_id!("$4")))
-        .add_timeline_event(f.reaction(event_id!("$1"), "👍").event_id(event_id!("$5")))
-        .add_timeline_event(f.redaction(event_id!("$3")).event_id(event_id!("$6")))
-    ).await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(f.text_msg("helo").event_id(event_id!("$1")))
+                .add_timeline_event(f.text_msg("a reply").reply_to(event_id!("$1")).event_id(event_id!("$2")))
+                .add_timeline_event(f.text_msg("wrong room").event_id(event_id!("$3")))
+                .add_timeline_event(
+                    f.text_msg("* hello")
+                        .edit(event_id!("$1"), RoomMessageEventContent::text_plain("hello").into())
+                        .event_id(event_id!("$4")),
+                )
+                .add_timeline_event(f.reaction(event_id!("$1"), "👍").event_id(event_id!("$5")))
+                .add_timeline_event(f.redaction(event_id!("$3")).event_id(event_id!("$6"))),
+        )
+        .await;
     let w = timeline.until(&me, |w| w.messages.len() == 3 && w.messages[2].body == Body::Deleted).await;
     assert_eq!(w.messages[0].body, Body::text("hello"));
     assert!(w.messages[0].edited);
@@ -81,8 +91,7 @@ async fn a_matrix_timeline_translates() {
 
     // And once the server's copy comes back through sync.
     let echo = EventFactory::new().room(room_id).sender(&me);
-    server.sync_room(&client, JoinedRoomBuilder::new(room_id)
-        .add_timeline_event(echo.text_msg("from us").event_id(event_id!("$7")))).await;
+    server.sync_room(&client, JoinedRoomBuilder::new(room_id).add_timeline_event(echo.text_msg("from us").event_id(event_id!("$7")))).await;
     let synced = loop {
         let w = timeline.until(&me, |w| w.messages.len() == 4).await;
         if timeline.items.iter().filter_map(|i| i.as_event()).all(|e| !e.is_local_echo()) {

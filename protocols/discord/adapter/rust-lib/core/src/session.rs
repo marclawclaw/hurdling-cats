@@ -7,8 +7,8 @@ use crate::translate::first_line;
 use crate::wire::{Channel, Emoji, Guild, Id, Member, Message, Role, User};
 use crate::world::{self, Change, Fetch, Job, Order, PAGE, World};
 use futures_util::StreamExt as _;
-use hurdling_cats_interface::contract::{AccountState, Action, Code, Error, Result};
 use hurdling_cats_interface::Window;
+use hurdling_cats_interface::contract::{AccountState, Action, Code, Error, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -16,7 +16,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::{runtime::Handle, sync::{Semaphore, mpsc}, task::JoinHandle, time::sleep};
+use tokio::{
+    runtime::Handle,
+    sync::{Semaphore, mpsc},
+    task::JoinHandle,
+    time::sleep,
+};
 use twilight_gateway::{ConfigBuilder, Intents, Shard, ShardId, ShardState, queue::InMemoryQueue};
 
 const BAD_TOKEN: &str = "Discord no longer accepts this bot's token. Enter a new one.";
@@ -151,9 +156,10 @@ impl Session {
         let file = lock(&self.file);
         let saved = lock(&self.world).saved.clone();
         if !self.stopped.load(Ordering::Relaxed)
-            && let Err(e) = saved::write(&file, &saved) {
-                eprintln!("hurdling_cats_discord: cannot save state: {e}");
-            }
+            && let Err(e) = saved::write(&file, &saved)
+        {
+            eprintln!("hurdling_cats_discord: cannot save state: {e}");
+        }
     }
 
     /// Ends it. Nothing is written or told afterwards.
@@ -207,13 +213,20 @@ impl Session {
             let reset = Duration::from_millis(starts.reset_after);
             if starts.remaining == 0 {
                 // Discord resets the token of a bot that goes on regardless.
-                self.set_state(AccountState::Offline(format!("This bot has connected too often today. Discord lets it again in {}.", span(reset))));
+                self.set_state(AccountState::Offline(format!(
+                    "This bot has connected too often today. Discord lets it again in {}.",
+                    span(reset)
+                )));
                 sleep(reset + Duration::from_secs(1)).await;
                 continue;
             }
             let queue = InMemoryQueue::new(starts.max_concurrency.max(1), starts.remaining, reset, starts.total.max(starts.remaining));
-            let intents = Intents::GUILDS | Intents::GUILD_MESSAGES | Intents::GUILD_MESSAGE_REACTIONS | Intents::DIRECT_MESSAGES
-                | Intents::DIRECT_MESSAGE_REACTIONS | Intents::MESSAGE_CONTENT;
+            let intents = Intents::GUILDS
+                | Intents::GUILD_MESSAGES
+                | Intents::GUILD_MESSAGE_REACTIONS
+                | Intents::DIRECT_MESSAGES
+                | Intents::DIRECT_MESSAGE_REACTIONS
+                | Intents::MESSAGE_CONTENT;
             let token = self.api.token().to_owned();
             let config = ConfigBuilder::new(token, intents).proxy_url(gateway.url).queue(queue).build();
             let began = Instant::now();
@@ -552,7 +565,8 @@ impl Session {
     async fn send(self: &Arc<Self>, out: &world::Outgoing, place: world::Place, forum: bool) -> std::result::Result<Message, Fail> {
         let to = place.id;
         if forum {
-            let body = json!({ "name": first_line(&out.text, 100), "message": { "content": out.text, "allowed_mentions": world::mentions() } });
+            let body =
+                json!({ "name": first_line(&out.text, 100), "message": { "content": out.text, "allowed_mentions": world::mentions() } });
             let mut post: Channel = read(self.api.send("POST", &format!("/channels/{to}/threads"), Some(body)).await?)?;
             let first = post.message.take().map(|m| *m);
             let id = post.id;

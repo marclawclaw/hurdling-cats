@@ -36,8 +36,13 @@ pub enum AdapterEvent {
     /// The module stopped. Events after this and before the next `Up` are lost.
     Down,
     AccountsChanged,
-    ConversationsChanged { account: String },
-    Changed { account: String, conversation: String },
+    ConversationsChanged {
+        account: String,
+    },
+    Changed {
+        account: String,
+        conversation: String,
+    },
 }
 
 /// The hub's own events.
@@ -213,8 +218,7 @@ impl Hub {
             let View { info, conversations, .. } = link.view();
             for (account, list) in conversations {
                 all.extend(list.into_iter().map(|mut conversation| {
-                    let place =
-                        Place { module: link.module.clone(), account: account.clone(), conversation: conversation.id.clone() };
+                    let place = Place { module: link.module.clone(), account: account.clone(), conversation: conversation.id.clone() };
                     conversation.marked_unread |= saved.unread.contains(&place);
                     let mark = saved.mark(&place, &conversation);
                     Listed { place, protocol: info.protocol.clone(), conversation, mark }
@@ -222,9 +226,7 @@ impl Hub {
             }
         }
         let newest = |l: &Listed| std::cmp::Reverse(l.conversation.activity_ms);
-        all.sort_by(|a, b| {
-            (!a.mark.pinned, newest(a), &a.place).cmp(&(!b.mark.pinned, newest(b), &b.place))
-        });
+        all.sort_by(|a, b| (!a.mark.pinned, newest(a), &a.place).cmp(&(!b.mark.pinned, newest(b), &b.place)));
         all
     }
 
@@ -297,7 +299,11 @@ impl Hub {
                 return Ok(());
             }
             state.save(&self.0.store, |s| {
-                if on { s.unread.insert(place.clone()) } else { s.unread.remove(place) };
+                if on {
+                    s.unread.insert(place.clone())
+                } else {
+                    s.unread.remove(place)
+                };
             })?;
         }
         (self.0.emit)(Event::ConversationsChanged);

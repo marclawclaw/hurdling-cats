@@ -19,24 +19,27 @@ pub fn window(messages: &[Message], held: usize, my_address: &str) -> hc::Window
     // A received message comes without an id. Its sender, time and text name it, with a count to
     // tell apart two that agree on all three.
     let mut seen: HashMap<(String, i64, String), u32> = HashMap::new();
-    let messages: Vec<_> = messages.iter().map(|m| {
-        let address = if m.from_self { my_address.to_string() } else { m.sender.clone().unwrap_or_else(|| "unknown".into()) };
-        let nth = seen.entry((address.clone(), m.timestamp_ms, m.content.clone())).or_default();
-        *nth += 1;
-        let key = m.message_id.clone()
-            .unwrap_or_else(|| format!("{address}/{}/{nth}/{}", m.timestamp_ms, m.content));
-        hc::Message {
-            key,
-            sender: hc::Sender { address, name: None, me: m.from_self },
-            timestamp_ms: m.timestamp_ms as u64,
-            body: hc::Body::text(&m.content),
-            reply_to: None,
-            edited: false,
-            reactions: vec![],
-            sent: m.from_self.then_some(if m.delivered { hc::Sent::Delivered } else { hc::Sent::HandedOff }),
-            can: vec![],
-        }
-    }).collect();
+    let messages: Vec<_> = messages
+        .iter()
+        .map(|m| {
+            let address = if m.from_self { my_address.to_string() } else { m.sender.clone().unwrap_or_else(|| "unknown".into()) };
+            let nth = seen.entry((address.clone(), m.timestamp_ms, m.content.clone())).or_default();
+            *nth += 1;
+            let key = m.message_id.clone().unwrap_or_else(|| format!("{address}/{}/{nth}/{}", m.timestamp_ms, m.content));
+            hc::Message {
+                key,
+                sender: hc::Sender { address, name: None, me: m.from_self },
+                timestamp_ms: m.timestamp_ms as u64,
+                body: hc::Body::text(&m.content),
+                reply_to: None,
+                edited: false,
+                reactions: vec![],
+                sent: m.from_self.then_some(if m.delivered { hc::Sent::Delivered } else { hc::Sent::HandedOff }),
+                thread: None,
+                can: vec![],
+            }
+        })
+        .collect();
     let older = if held > messages.len() { hc::Older::Gone } else { hc::Older::Start };
-    hc::Window { messages, older }
+    hc::Window { messages, older, read_to: None }
 }

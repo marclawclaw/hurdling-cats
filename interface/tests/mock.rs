@@ -22,18 +22,12 @@ fn sent(mock: &Mock, key: &str) -> Option<Sent> {
 #[test]
 fn seeds_cover_every_body_and_send_state() {
     let mock = Mock::default();
-    let bodies: std::collections::HashSet<_> =
-        all(&mock, "group").iter().map(|m| std::mem::discriminant(&m.body)).collect();
+    let bodies: std::collections::HashSet<_> = all(&mock, "group").iter().map(|m| std::mem::discriminant(&m.body)).collect();
     assert_eq!(bodies.len(), 6);
     let states: Vec<_> = all(&mock, "direct").into_iter().filter_map(|m| m.sent).collect();
-    for state in [
-        Sent::Queued,
-        Sent::HandedOff,
-        Sent::Accepted,
-        Sent::Delivered,
-        Sent::Failed { retry: true },
-        Sent::Failed { retry: false },
-    ] {
+    for state in
+        [Sent::Queued, Sent::HandedOff, Sent::Accepted, Sent::Delivered, Sent::Failed { retry: true }, Sent::Failed { retry: false }]
+    {
         assert!(states.contains(&state), "{state:?}");
     }
 }

@@ -174,15 +174,25 @@ mod tests {
     #[test]
     fn nothing_is_dropped_silently() {
         let file = |name: &str| json!({ "id": "5", "filename": name, "content_type": "image/png" });
-        assert_eq!(of(0, json!({ "content": "", "attachments": [file("a.png")] })),
-            Body::Media { kind: "image/png".into(), name: "a.png".into(), media: "5".into() });
-        assert_eq!(of(0, json!({ "content": "look", "attachments": [file("a.png"), file("b.png")] })), Body::text("look\n[a file: a.png]\n[a file: b.png]"));
+        assert_eq!(
+            of(0, json!({ "content": "", "attachments": [file("a.png")] })),
+            Body::Media { kind: "image/png".into(), name: "a.png".into(), media: "5".into() }
+        );
+        assert_eq!(
+            of(0, json!({ "content": "look", "attachments": [file("a.png"), file("b.png")] })),
+            Body::text("look\n[a file: a.png]\n[a file: b.png]")
+        );
         assert_eq!(of(0, json!({ "sticker_items": [{ "name": "Wave" }] })), Body::Unsupported("a sticker: Wave".into()));
-        assert_eq!(of(0, json!({ "embeds": [{ "type": "rich", "title": "Build", "description": "failed for <@1>" }] })),
-            Body::Unsupported("an embed: Build\nfailed for @Ann".into()));
+        assert_eq!(
+            of(0, json!({ "embeds": [{ "type": "rich", "title": "Build", "description": "failed for <@1>" }] })),
+            Body::Unsupported("an embed: Build\nfailed for @Ann".into())
+        );
         assert_eq!(of(0, json!({ "content": "https://x.org", "embeds": [{ "type": "link", "title": "X" }] })), Body::text("https://x.org"));
         assert_eq!(of(0, json!({ "poll": { "question": { "text": "Tea?" } } })), Body::Unsupported("a poll: Tea?".into()));
-        assert_eq!(of(0, json!({ "message_snapshots": [{ "message": { "content": "hi" } }] })), Body::Unsupported("a forwarded message: hi".into()));
+        assert_eq!(
+            of(0, json!({ "message_snapshots": [{ "message": { "content": "hi" } }] })),
+            Body::Unsupported("a forwarded message: hi".into())
+        );
         assert_eq!(of(7, json!({})), Body::Notice("Ann joined the server".into()));
         assert_eq!(of(200, json!({})), Body::Unsupported("a Discord system message of type 200".into()));
         assert_eq!(of(0, json!({})), Body::Unsupported("a message without text".into()));

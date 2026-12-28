@@ -66,8 +66,15 @@ pub struct Sender {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum Body {
-    Text { plain: String, html: Option<String> },
-    Media { kind: String, name: String, media: String },
+    Text {
+        plain: String,
+        html: Option<String>,
+    },
+    Media {
+        kind: String,
+        name: String,
+        media: String,
+    },
     /// Something that happened, such as a join.
     Notice(String),
     Deleted,
@@ -102,7 +109,9 @@ pub enum Sent {
     Accepted,
     /// Someone else's client has it.
     Delivered,
-    Failed { retry: bool },
+    Failed {
+        retry: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

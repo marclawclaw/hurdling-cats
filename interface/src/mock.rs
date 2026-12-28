@@ -165,7 +165,6 @@ impl Mock {
     }
 }
 
-
 fn list_changed() -> Event {
     Event::ConversationsChanged { account: ACCOUNT.into() }
 }
@@ -196,9 +195,9 @@ impl State {
     }
 
     fn threads<'a>(&'a self, conversation: &'a str) -> impl Iterator<Item = (&'a str, &'a Conv)> {
-        self.conversations.iter().filter_map(move |t| {
-            t.parent.as_ref().filter(|(c, _)| c == conversation).map(|(_, key)| (key.as_str(), t))
-        })
+        self.conversations
+            .iter()
+            .filter_map(move |t| t.parent.as_ref().filter(|(c, _)| c == conversation).map(|(_, key)| (key.as_str(), t)))
     }
 
     fn conv(&self, account: &str, conversation: &str) -> Result<&Conv> {
@@ -226,10 +225,10 @@ impl State {
         let mut events = Vec::new();
         while let Some((id, row)) = self.held.pop() {
             let Some(c) = self.conversations.iter_mut().find(|c| c.id == id) else { continue };
-            if let Some((address, name)) = &row.from {
-                if !c.others.iter().any(|(a, _)| a == address) {
-                    c.others.push((address.clone(), name.clone()));
-                }
+            if let Some((address, name)) = &row.from
+                && !c.others.iter().any(|(a, _)| a == address)
+            {
+                c.others.push((address.clone(), name.clone()));
             }
             let at = c.rows.partition_point(|r| r.timestamp_ms <= row.timestamp_ms);
             c.rows.insert(at, row);
@@ -285,10 +284,10 @@ impl State {
 
     fn act(&mut self, account: &str, conversation: &str, action: Action) -> Result<(Option<String>, bool)> {
         let at = self.index(account, conversation)?;
-        if let Action::Send { request, .. } = &action {
-            if let Some(key) = self.requests.get(&(conversation.into(), request.clone())) {
-                return Ok((Some(key.clone()), false));
-            }
+        if let Action::Send { request, .. } = &action
+            && let Some(key) = self.requests.get(&(conversation.into(), request.clone()))
+        {
+            return Ok((Some(key.clone()), false));
         }
         let joined = self.conversations[at].state == ConversationState::Joined;
         // The row a key names, if it allows `what`.
@@ -426,12 +425,7 @@ impl Provider for Mock {
 
     fn accounts(&self) -> Result<Vec<Account>> {
         let s = self.answer();
-        Ok(vec![Account {
-            id: ACCOUNT.into(),
-            address: s.config.address.clone(),
-            name: Some("Me".into()),
-            state: AccountState::Online,
-        }])
+        Ok(vec![Account { id: ACCOUNT.into(), address: s.config.address.clone(), name: Some("Me".into()), state: AccountState::Online }])
     }
 
     fn conversations(&self, account: &str) -> Result<Vec<Conversation>> {
@@ -522,14 +516,24 @@ impl Provider for Mock {
             return Err(Error::new(Code::Invalid, "an address is @name or #room"));
         }
         let found = s.conversations.iter().find(|c| {
-            if direct { c.kind == Kind::Direct && c.state == ConversationState::Joined && c.others.iter().any(|(a, _)| a == address) } else { c.name == address }
+            if direct {
+                c.kind == Kind::Direct && c.state == ConversationState::Joined && c.others.iter().any(|(a, _)| a == address)
+            } else {
+                c.name == address
+            }
         });
         if let Some(c) = found {
             return Ok(c.id.clone());
         }
         let id = address.to_owned();
         let others = if direct { vec![(address.to_owned(), None)] } else { Vec::new() };
-        s.conversations.push(conv(&id, if direct { "" } else { address }, if direct { Kind::Direct } else { Kind::Channel }, ConversationState::Joined, others));
+        s.conversations.push(conv(
+            &id,
+            if direct { "" } else { address },
+            if direct { Kind::Direct } else { Kind::Channel },
+            ConversationState::Joined,
+            others,
+        ));
         drop(s);
         self.emit(&[list_changed()]);
         Ok(id)

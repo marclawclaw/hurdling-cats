@@ -325,9 +325,10 @@ impl World {
 
     fn forget(&mut self, id: Id) {
         if let Some(parent) = self.channels.remove(&id).and_then(|c| c.parent_id)
-            && let Some(threads) = self.threads.get_mut(&parent) {
-                threads.remove(&id);
-            }
+            && let Some(threads) = self.threads.get_mut(&parent)
+        {
+            threads.remove(&id);
+        }
         self.timelines.remove(&id);
         self.outbox.retain(|o| o.conversation != id);
     }
@@ -446,7 +447,14 @@ impl World {
             t.touched.insert(message);
         }
         if let Some(old) = t.held.get_mut(&message).filter(|old| !old.deleted) {
-            *old = Message { id: old.id, channel_id: old.channel_id, author: old.author.clone(), deleted: true, webhook_id: old.webhook_id, ..Message::default() };
+            *old = Message {
+                id: old.id,
+                channel_id: old.channel_id,
+                author: old.author.clone(),
+                deleted: true,
+                webhook_id: old.webhook_id,
+                ..Message::default()
+            };
             if let Some(c) = self.channels.get_mut(&channel).filter(|_| channel != message) {
                 c.message_count = c.message_count.saturating_sub(1);
             }
@@ -674,10 +682,13 @@ impl World {
         let Some((guild, s)) = c.guild_id.and_then(|g| Some((g, self.guilds.get(&g)?))) else { return Rights::default() };
         let roles: Vec<_> = s.my_roles.iter().filter_map(|r| Some((TwilightId::new_checked(r.0)?, s.roles.get(r)?.1))).collect();
         let everyone = s.roles.get(&guild).map_or(Permissions::empty(), |r| r.1);
-        let (Some(guild), Some(me), Some(owner)) = (TwilightId::new_checked(guild.0), TwilightId::new_checked(self.me.id.0), TwilightId::new_checked(s.owner.0)) else {
+        let (Some(guild), Some(me), Some(owner)) =
+            (TwilightId::new_checked(guild.0), TwilightId::new_checked(self.me.id.0), TwilightId::new_checked(s.owner.0))
+        else {
             return Rights::default();
         };
-        let p = PermissionCalculator::new(guild, me, everyone, &roles).owner_id(owner)
+        let p = PermissionCalculator::new(guild, me, everyone, &roles)
+            .owner_id(owner)
             .in_channel(ChannelType::from(c.kind), &c.permission_overwrites);
         // A timeout takes all but reading, except from who has every permission.
         let timed_out = s.timeout_ms > now_ms() && !p.contains(Permissions::ADMINISTRATOR);
@@ -691,7 +702,9 @@ impl World {
         let in_threads = p.contains(Permissions::SEND_MESSAGES_IN_THREADS);
         Rights {
             view,
-            write: open && !locked && p.contains(if place.parent.is_some() { Permissions::SEND_MESSAGES_IN_THREADS } else { Permissions::SEND_MESSAGES }),
+            write: open
+                && !locked
+                && p.contains(if place.parent.is_some() { Permissions::SEND_MESSAGES_IN_THREADS } else { Permissions::SEND_MESSAGES }),
             start_threads: open && place.parent.is_none() && in_threads && (c.is_forum() || p.contains(Permissions::CREATE_PUBLIC_THREADS)),
             react: open && !archived && p.contains(Permissions::ADD_REACTIONS | Permissions::READ_MESSAGE_HISTORY),
             history: p.contains(Permissions::READ_MESSAGE_HISTORY),
@@ -779,7 +792,11 @@ impl World {
 
     fn sender(&self, m: &Message, guild: Option<Id>) -> Sender {
         if let Some(hook) = m.webhook_id {
-            return Sender { address: format!("webhook:{hook}"), name: Some(m.author.username.clone()).filter(|n| !n.is_empty()), me: false };
+            return Sender {
+                address: format!("webhook:{hook}"),
+                name: Some(m.author.username.clone()).filter(|n| !n.is_empty()),
+                me: false,
+            };
         }
         self.person(self.people.get(&m.author.id).unwrap_or(&m.author), guild)
     }
@@ -924,7 +941,10 @@ impl World {
 
     fn is_for_me(&self, c: &Channel, m: &Message) -> bool {
         let my_roles = c.guild_id.and_then(|g| self.guilds.get(&g)).map(|s| &s.my_roles[..]).unwrap_or_default();
-        c.is_dm() || m.mention_everyone || m.mentions.iter().any(|u| u.id == self.me.id) || m.mention_roles.iter().any(|r| my_roles.contains(r))
+        c.is_dm()
+            || m.mention_everyone
+            || m.mentions.iter().any(|u| u.id == self.me.id)
+            || m.mention_roles.iter().any(|r| my_roles.contains(r))
     }
 
     pub fn accounts(&self) -> Vec<Account> {
@@ -975,24 +995,28 @@ impl World {
     pub fn spaces(&self) -> Vec<Space> {
         let mut guilds: Vec<(&Id, &Server)> = self.guilds.iter().collect();
         guilds.sort_by_key(|(id, s)| (s.name.to_lowercase(), **id));
-        guilds.into_iter().map(|(id, s)| {
-            let here: Vec<&Channel> = self.channels.values().filter(|c| c.guild_id == Some(*id) && !c.is_thread()).collect();
-            let ordered = |mut all: Vec<&Channel>| {
-                all.sort_by_key(|c| (c.position, c.id));
-                all.into_iter().map(|c| c.id.to_string()).collect::<Vec<String>>()
-            };
-            let shown: Vec<&Channel> = here.iter().copied().filter(|c| self.place(&c.id.to_string()).is_ok()).collect();
-            let mut categories: Vec<&Channel> = here.iter().copied().filter(|c| c.is_category()).collect();
-            categories.sort_by_key(|c| (c.position, c.id));
-            let known = |id: Option<Id>| id.is_some_and(|id| categories.iter().any(|c| c.id == id));
-            let mut sections = vec![Section { name: None, conversations: ordered(shown.iter().copied().filter(|c| !known(c.parent_id)).collect()) }];
-            sections.extend(categories.iter().map(|category| Section {
-                name: Some(category.name.clone()),
-                conversations: ordered(shown.iter().copied().filter(|c| c.parent_id == Some(category.id)).collect()),
-            }));
-            sections.retain(|s| !s.conversations.is_empty());
-            Space { id: id.to_string(), name: s.name.clone(), sections }
-        }).collect()
+        guilds
+            .into_iter()
+            .map(|(id, s)| {
+                let here: Vec<&Channel> = self.channels.values().filter(|c| c.guild_id == Some(*id) && !c.is_thread()).collect();
+                let ordered = |mut all: Vec<&Channel>| {
+                    all.sort_by_key(|c| (c.position, c.id));
+                    all.into_iter().map(|c| c.id.to_string()).collect::<Vec<String>>()
+                };
+                let shown: Vec<&Channel> = here.iter().copied().filter(|c| self.place(&c.id.to_string()).is_ok()).collect();
+                let mut categories: Vec<&Channel> = here.iter().copied().filter(|c| c.is_category()).collect();
+                categories.sort_by_key(|c| (c.position, c.id));
+                let known = |id: Option<Id>| id.is_some_and(|id| categories.iter().any(|c| c.id == id));
+                let mut sections =
+                    vec![Section { name: None, conversations: ordered(shown.iter().copied().filter(|c| !known(c.parent_id)).collect()) }];
+                sections.extend(categories.iter().map(|category| Section {
+                    name: Some(category.name.clone()),
+                    conversations: ordered(shown.iter().copied().filter(|c| c.parent_id == Some(category.id)).collect()),
+                }));
+                sections.retain(|s| !s.conversations.is_empty());
+                Space { id: id.to_string(), name: s.name.clone(), sections }
+            })
+            .collect()
     }
 
     pub fn threads(&self, conversation: &str) -> Result<Vec<model::Message>> {
@@ -1010,7 +1034,8 @@ impl World {
         let place = self.place(conversation)?;
         let c = self.channels.get(&place.parent.unwrap_or(place.id)).ok_or_else(|| not_found("conversation"))?;
         let mut all = vec![self.person(&self.me, c.guild_id)];
-        let writers = self.timelines.get(&place.id).into_iter().flat_map(|t| t.held.values()).filter(|m| m.webhook_id.is_none()).map(|m| &m.author);
+        let writers =
+            self.timelines.get(&place.id).into_iter().flat_map(|t| t.held.values()).filter(|m| m.webhook_id.is_none()).map(|m| &m.author);
         let mut seen = HashSet::from([self.me.id]);
         for u in c.recipients.iter().chain(writers) {
             if seen.insert(u.id) {
@@ -1069,14 +1094,19 @@ impl World {
         let place = self.place(conversation)?;
         let key = match &action {
             Action::Send { reply_to, .. } => reply_to.as_deref(),
-            Action::Retry { key } | Action::Edit { key, .. } | Action::Delete { key } | Action::React { key, .. }
-            | Action::MarkRead { key } | Action::Thread { key } => Some(key.as_str()),
+            Action::Retry { key }
+            | Action::Edit { key, .. }
+            | Action::Delete { key }
+            | Action::React { key, .. }
+            | Action::MarkRead { key }
+            | Action::Thread { key } => Some(key.as_str()),
             Action::MarkUnread { .. } => None,
         };
         if let Action::Send { request, .. } = &action
-            && let Some(key) = self.requests.get(&(place.id, request.clone())) {
-                return Ok((Some(key.clone()), None));
-            }
+            && let Some(key) = self.requests.get(&(place.id, request.clone()))
+        {
+            return Ok((Some(key.clone()), None));
+        }
         let rows = self.rows(place.id);
         let found = key.map(|key| rows.iter().find(|(_, r)| self.key(r) == key).ok_or_else(|| not_found("message"))).transpose()?;
         let offers = |can: Can| match found {
@@ -1103,7 +1133,15 @@ impl World {
                 let queued_ms = now_ms();
                 let nonce = format!("{queued_ms:x}-{:x}", self.sends);
                 let key = format!("new-{nonce}");
-                self.outbox.push(Outgoing { key: key.clone(), conversation: place.id, text, reply_to, nonce, queued_ms, state: Sent::Queued });
+                self.outbox.push(Outgoing {
+                    key: key.clone(),
+                    conversation: place.id,
+                    text,
+                    reply_to,
+                    nonce,
+                    queued_ms,
+                    state: Sent::Queued,
+                });
                 self.requests.insert((place.id, request), key.clone());
                 self.news(place.id);
                 Ok((Some(key), Some(Job::Send(place.id))))
@@ -1138,10 +1176,15 @@ impl World {
             }
             Action::React { emoji, on, .. } => {
                 let id = offers(Can::React)?;
-                let there = self.timelines.get(&place.id).and_then(|t| t.held.get(&id)?.reactions.as_ref()?.iter().find(|r| r.emoji.shown() == emoji));
+                let there = self
+                    .timelines
+                    .get(&place.id)
+                    .and_then(|t| t.held.get(&id)?.reactions.as_ref()?.iter().find(|r| r.emoji.shown() == emoji));
                 let emoji = match there {
                     Some(r) => r.emoji.clone(),
-                    None if emoji.is_empty() || emoji.is_ascii() => return Err(Error::new(Code::Invalid, "That isn't an emoji Discord knows.")),
+                    None if emoji.is_empty() || emoji.is_ascii() => {
+                        return Err(Error::new(Code::Invalid, "That isn't an emoji Discord knows."));
+                    }
                     None => Emoji { id: None, name: Some(emoji) },
                 };
                 let name = emoji.name.clone().unwrap_or_default();
@@ -1223,7 +1266,10 @@ impl World {
         let typed = address.trim().trim_start_matches('@');
         let known = || self.people.values().find(|u| u.handle().eq_ignore_ascii_case(typed)).map(|u| u.id);
         let id = Id::parse(typed).filter(|_| typed.len() >= 17).or_else(known).ok_or_else(|| {
-            Error::new(Code::Invalid, "The bot knows only people it has seen writing. For others, enter the number Discord gives for \"Copy User ID\".")
+            Error::new(
+                Code::Invalid,
+                "The bot knows only people it has seen writing. For others, enter the number Discord gives for \"Copy User ID\".",
+            )
         })?;
         if id == self.me.id {
             return Err(Error::new(Code::Invalid, "That is the bot itself."));

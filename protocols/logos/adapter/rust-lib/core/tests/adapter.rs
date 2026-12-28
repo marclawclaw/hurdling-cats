@@ -139,7 +139,11 @@ impl Chat for Fake {
         };
         let m = Message { from_self: true, content: text.into(), timestamp_ms: at, message_id: Some(message_id), ..Default::default() };
         self.push(id, m);
-        if silent == 2 { Err(Fail::Unreachable) } else { Ok(()) }
+        if silent == 2 {
+            Err(Fail::Unreachable)
+        } else {
+            Ok(())
+        }
     }
     fn delete(&self, id: &str) -> chat::Result<()> {
         let mut held = self.held.lock().unwrap();

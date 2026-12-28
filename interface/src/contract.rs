@@ -160,18 +160,35 @@ pub enum Action {
         request: String,
     },
     /// Sends again a message whose state is `Failed { retry: true }`.
-    Retry { key: String },
-    Edit { key: String, text: String },
-    Delete { key: String },
+    Retry {
+        key: String,
+    },
+    Edit {
+        key: String,
+        text: String,
+    },
+    Delete {
+        key: String,
+    },
     /// Adds our reaction, or takes it away.
-    React { key: String, emoji: String, on: bool },
+    React {
+        key: String,
+        emoji: String,
+        on: bool,
+    },
     /// Everything up to this message has been seen. Takes away `marked_unread`.
-    MarkRead { key: String },
+    MarkRead {
+        key: String,
+    },
     /// Sets `marked_unread`, for the person's other clients to see. `NotPossible` where the protocol has no
     /// such thing; the hub then remembers it itself.
-    MarkUnread { on: bool },
+    MarkUnread {
+        on: bool,
+    },
     /// Finds the thread on this message, or names the one its first `Send` will start. Tells nobody.
-    Thread { key: String },
+    Thread {
+        key: String,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

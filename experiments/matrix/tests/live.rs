@@ -4,19 +4,38 @@
 mod common;
 
 use common::*;
-use hurdling_cats_interface::{contract::*, *};
-use hurdling_cats_matrix::{adapter::{Login, Method, Recovery}, verify::Verification, secrets::{self, KeyIn}};
 use futures_util::{StreamExt as _, stream};
+use hurdling_cats_interface::{contract::*, *};
+use hurdling_cats_matrix::{
+    adapter::{Login, Method, Recovery},
+    secrets::{self, KeyIn},
+    verify::Verification,
+};
 use matrix_sdk::{
-    Client, config::SyncSettings, encryption::EncryptionSettings,
-    Room,
+    Client, Room,
+    config::SyncSettings,
+    encryption::EncryptionSettings,
     ruma::{
-        OwnedRoomId, RoomId, TransactionId, serde::Raw, user_id,
-        api::client::{message::send_message_event, room::{Visibility, create_room}, session::logout_all},
+        OwnedRoomId, RoomId, TransactionId,
+        api::client::{
+            message::send_message_event,
+            room::{Visibility, create_room},
+            session::logout_all,
+        },
         events::room::message::RoomMessageEventContent,
+        serde::Raw,
+        user_id,
     },
 };
-use std::time::{Duration, Instant};
+use std::{
+    io::{Read as _, Write as _},
+    net::{Shutdown, TcpListener, TcpStream},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 #[test]
 #[ignore = "needs HOMESERVER"]
@@ -82,13 +101,27 @@ impl Settled<'_> {
 }
 
 impl Provider for Settled<'_> {
-    fn info(&self) -> Result<Info> { self.0.adapter.info() }
-    fn accounts(&self) -> Result<Vec<Account>> { self.0.adapter.accounts() }
-    fn conversations(&self, a: &str) -> Result<Vec<Conversation>> { self.0.adapter.conversations(a) }
-    fn spaces(&self, a: &str) -> Result<Vec<Space>> { self.0.adapter.spaces(a) }
-    fn threads(&self, a: &str, c: &str) -> Result<Vec<Message>> { self.0.adapter.threads(a, c) }
-    fn members(&self, a: &str, c: &str) -> Result<Vec<Sender>> { self.0.adapter.members(a, c) }
-    fn window(&self, a: &str, c: &str, before: Option<&str>, limit: u32) -> Result<Window> { self.0.adapter.window(a, c, before, limit) }
+    fn info(&self) -> Result<Info> {
+        self.0.adapter.info()
+    }
+    fn accounts(&self) -> Result<Vec<Account>> {
+        self.0.adapter.accounts()
+    }
+    fn conversations(&self, a: &str) -> Result<Vec<Conversation>> {
+        self.0.adapter.conversations(a)
+    }
+    fn spaces(&self, a: &str) -> Result<Vec<Space>> {
+        self.0.adapter.spaces(a)
+    }
+    fn threads(&self, a: &str, c: &str) -> Result<Vec<Message>> {
+        self.0.adapter.threads(a, c)
+    }
+    fn members(&self, a: &str, c: &str) -> Result<Vec<Sender>> {
+        self.0.adapter.members(a, c)
+    }
+    fn window(&self, a: &str, c: &str, before: Option<&str>, limit: u32) -> Result<Window> {
+        self.0.adapter.window(a, c, before, limit)
+    }
     fn act(&self, a: &str, c: &str, action: Action) -> Result<Option<String>> {
         let sends = matches!(action, Action::Send { .. });
         let done = self.0.adapter.act(a, c, action)?;
@@ -97,9 +130,15 @@ impl Provider for Settled<'_> {
         }
         Ok(done)
     }
-    fn open_chat(&self, a: &str, address: &str) -> Result<String> { self.0.adapter.open_chat(a, address) }
-    fn accept_invite(&self, a: &str, c: &str) -> Result<()> { self.0.adapter.accept_invite(a, c) }
-    fn leave(&self, a: &str, c: &str) -> Result<()> { self.0.adapter.leave(a, c) }
+    fn open_chat(&self, a: &str, address: &str) -> Result<String> {
+        self.0.adapter.open_chat(a, address)
+    }
+    fn accept_invite(&self, a: &str, c: &str) -> Result<()> {
+        self.0.adapter.accept_invite(a, c)
+    }
+    fn leave(&self, a: &str, c: &str) -> Result<()> {
+        self.0.adapter.leave(a, c)
+    }
 }
 
 /// Reads back to the start, as someone scrolling would. Answers how many messages there are.
@@ -158,8 +197,7 @@ fn server_process(signal: &str) {
 #[ignore = "needs HOMESERVER"]
 fn no_call_waits_for_a_stuck_server() {
     let (alice, bob) = (Device::log_in("stuck-alice", "alice"), Device::log_in("stuck-bob", "bob"));
-    // Not their usual chat: it has messages this device can't read, for each of which the SDK asks the server
-    // whether there is a key backup before it opens the timeline.
+    // Not their usual chat, which has messages this device can't read: see the next test.
     alice.adapter.create_room("stuck".into(), bob.me.clone()).unwrap();
     let find = |d: &Device| d.adapter.conversations(&d.me).unwrap().into_iter().find(|c| c.name == "stuck");
     let chat = until("the invite", || find(&bob)).id;
@@ -210,6 +248,49 @@ fn no_call_waits_for_a_stuck_server() {
 
 #[test]
 #[ignore = "needs HOMESERVER"]
+fn a_chat_with_locked_messages_shows_without_the_server() {
+    let (alice, bob) = (Device::log_in("locked-alice", "alice"), Device::log_in("locked-bob", "bob"));
+    let chat = chat(&alice, &bob);
+    for i in 0..3 {
+        bob.send(&chat, &format!("too early {i}"));
+    }
+    alice.see_text(&chat, "too early 2");
+    let new = Device::log_in("locked-alice-2", "alice");
+    until("the chat", || new.conversation(&chat));
+    let locked = |w: &Window| w.messages.iter().filter(|m| m.body == Body::Locked).count();
+    until("locked messages", || (locked(&new.window(&chat)) >= 3).then_some(()));
+    // Bob has to know the new device first.
+    let mut n = 0;
+    until("a message that it can read", || {
+        n += 1;
+        bob.send(&chat, &format!("cached {n}"));
+        std::thread::sleep(Duration::from_secs(1));
+        new.window(&chat).messages.iter().any(|m| matches!(&m.body, Body::Text { plain, .. } if plain.starts_with("cached"))).then_some(())
+    });
+    bob.act(&chat, Action::Edit { key: bob.see_text(&chat, &format!("cached {n}")).key, text: "cached and edited".into() });
+    let last = new.see_text(&chat, "cached and edited");
+    read_all(&new, &chat);
+    drop(new);
+
+    server_process("-STOP");
+    let new = Device::open("locked-alice-2");
+    until("the cached list", || new.conversation(&chat));
+    let started = Instant::now();
+    let w = new.window(&chat);
+    let took = started.elapsed();
+    server_process("-CONT");
+    println!("window: {took:?}\n{}", text_ui::render(&w));
+    assert!(took < Duration::from_secs(4), "{took:?}");
+    // After a restart only the newest part is held.
+    assert!(locked(&w) >= 1);
+    let cached = w.messages.last().unwrap();
+    assert!(says(cached, "cached and edited") && cached.edited && cached.key == last.key, "{cached:?}");
+    // Then the timeline opens, and what can be done comes back.
+    new.see(&chat, "the opened chat", |m| m.key == last.key && m.can.contains(&Can::React));
+}
+
+#[test]
+#[ignore = "needs HOMESERVER"]
 fn a_recovery_key_brings_back_old_messages() {
     // The app that made carol's keys and her recovery key, as Element would have.
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -254,9 +335,12 @@ fn a_recovery_key_brings_back_old_messages() {
 
 /// Another device of the account, with another app.
 async fn log_in_plainly(user: &str) -> Client {
-    let client = Client::builder().homeserver_url(server())
+    let client = Client::builder()
+        .homeserver_url(server())
         .with_encryption_settings(EncryptionSettings { auto_enable_cross_signing: true, ..Default::default() })
-        .build().await.unwrap();
+        .build()
+        .await
+        .unwrap();
     client.matrix_auth().login_username(user, "pw").send().await.unwrap();
     client.encryption().wait_for_e2ee_initialization_tasks().await;
     client
@@ -352,7 +436,9 @@ fn a_keyring_that_is_gone_keeps_the_account() {
     unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent") };
     let d = Device::open("ring-alice");
     until("the account to say what is wrong", || matches!(d.state(), AccountState::Attention(w) if w.contains("keyring")).then_some(()));
-    assert_eq!(d.adapter.conversations(&d.me).unwrap_err().code, Code::Unavailable);
+    // An error would hide that behind "the adapter isn't running".
+    assert!(d.adapter.conversations(&d.me).unwrap().is_empty() && d.adapter.spaces(&d.me).unwrap().is_empty());
+    assert_eq!(d.adapter.conversations("@nobody:localhost").unwrap_err().code, Code::NotFound);
     // SAFETY: as above, and this adapter has stopped trying.
     unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", bus) };
     d.adapter.retry().unwrap();
@@ -365,21 +451,29 @@ fn hundreds_of_rooms_are_listed() {
     const ROOMS: usize = 400;
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let client = log_in_plainly("erin").await;
-        stream::iter(0..ROOMS).for_each_concurrent(8, |i| {
-            let client = client.clone();
-            async move {
-                let mut request = create_room::v3::Request::new();
-                request.name = Some(format!("room {i}"));
-                let room = client.send(request).await.unwrap().room_id;
-                let content = RoomMessageEventContent::text_plain(format!("news {i}"));
-                client.send(send_message_event::v3::Request::new(room, TransactionId::new(), &content).unwrap()).await.unwrap();
-            }
-        }).await;
+        stream::iter(0..ROOMS)
+            .for_each_concurrent(8, |i| {
+                let client = client.clone();
+                async move {
+                    let mut request = create_room::v3::Request::new();
+                    request.name = Some(format!("room {i}"));
+                    let room = client.send(request).await.unwrap().room_id;
+                    let content = RoomMessageEventContent::text_plain(format!("news {i}"));
+                    client.send(send_message_event::v3::Request::new(room, TransactionId::new(), &content).unwrap()).await.unwrap();
+                }
+            })
+            .await;
     });
     let started = Instant::now();
     let erin = Device::log_in("many", "erin");
-    let complete = |erin: &Device| erin.adapter.conversations(&erin.me).is_ok_and(|all| all.len() == ROOMS
-        && all.iter().all(|c| c.preview.as_deref().is_some_and(|p| p.replace("You: news", "room") == c.name))).then_some(());
+    let complete = |erin: &Device| {
+        erin.adapter
+            .conversations(&erin.me)
+            .is_ok_and(|all| {
+                all.len() == ROOMS && all.iter().all(|c| c.preview.as_deref().is_some_and(|p| p.replace("You: news", "room") == c.name))
+            })
+            .then_some(())
+    };
     until("all rooms, named and with their news", || complete(&erin));
     println!("first sync: {:?}", started.elapsed());
     let t = Instant::now();
@@ -427,13 +521,21 @@ fn a_message_the_server_refuses_and_a_room_that_may_only_be_read() {
         request.power_level_content_override = Some(Raw::from_json_string(levels.to_string()).unwrap());
         let client = log_in_plainly("dave").await;
         let room = client.send(request).await.unwrap().room_id;
-        client.send(send_message_event::v3::Request::new(room.clone(), TransactionId::new(), &RoomMessageEventContent::text_plain("hear ye")).unwrap()).await.unwrap();
+        client
+            .send(
+                send_message_event::v3::Request::new(room.clone(), TransactionId::new(), &RoomMessageEventContent::text_plain("hear ye"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         room.to_string()
     });
     let invite = until("the invite", || bob.conversation(&news));
     assert_eq!((invite.state, invite.name.as_str()), (ConversationState::Invited, "Announcements"));
     bob.adapter.accept_invite(&bob.me, &news).unwrap();
-    until("the room to say it can only be read", || bob.conversation(&news).filter(|c| matches!(c.state, ConversationState::ReadOnly(_)) && c.security.starts_with("Not encrypted")));
+    until("the room to say it can only be read", || {
+        bob.conversation(&news).filter(|c| matches!(c.state, ConversationState::ReadOnly(_)) && c.security.starts_with("Not encrypted"))
+    });
     let heard = bob.see_text(&news, "hear ye");
     assert_eq!(heard.can, []);
     let send = Action::Send { text: "me too".into(), reply_to: None, request: "x".into() };
@@ -500,6 +602,55 @@ fn threads_are_conversations_of_their_own() {
     assert_eq!(new.adapter.members(&new.me, &thread).unwrap().len(), 2);
 }
 
+/// Passes connections on to the homeserver, but cuts the first one that wants to send a read receipt.
+fn server_that_drops_a_receipt() -> (String, Arc<AtomicBool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (address, server) = (listener.local_addr().unwrap(), server().trim_start_matches("http://").to_owned());
+    let dropped = Arc::new(AtomicBool::new(false));
+    let seen = dropped.clone();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let (mut client, seen) = (client.unwrap(), seen.clone());
+            let mut server = TcpStream::connect(&server).unwrap();
+            let (mut back, mut answers) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut answers, &mut back);
+                let _ = back.shutdown(Shutdown::Both);
+            });
+            std::thread::spawn(move || {
+                let mut data = vec![0; 1 << 16];
+                while let Ok(n @ 1..) = client.read(&mut data) {
+                    let receipt = String::from_utf8_lossy(&data[..n]).contains("/receipt/m.read/");
+                    if receipt && !seen.swap(true, Ordering::SeqCst) || server.write_all(&data[..n]).is_err() {
+                        break;
+                    }
+                }
+                let _ = (client.shutdown(Shutdown::Both), server.shutdown(Shutdown::Both));
+            });
+        }
+    });
+    (format!("http://{address}"), dropped)
+}
+
+#[test]
+#[ignore = "needs HOMESERVER"]
+fn a_read_receipt_that_got_lost_is_sent_again() {
+    let (proxy, dropped) = server_that_drops_a_receipt();
+    let (alice, bob) = (Device::log_in_at("lost-alice", "alice", &proxy), Device::log_in("lost-bob", "bob"));
+    let chat = chat(&alice, &bob);
+    bob.send(&chat, "the root");
+    let root = alice.see_text(&chat, "the root");
+    let thread = bob.act(&chat, Action::Thread { key: bob.see_text(&chat, "the root").key }).unwrap();
+    bob.send(&thread, "did this arrive?");
+    let reply = alice.see_text(&thread, "did this arrive?");
+    assert!(root.can.contains(&Can::Thread));
+    alice.act(&thread, Action::MarkRead { key: reply.key });
+    until("the receipt to be dropped", || dropped.load(Ordering::SeqCst).then_some(()));
+    // The connection as a whole stays up, or reconnecting would send it.
+    assert!(matches!(alice.state(), AccountState::Online | AccountState::Attention(_)), "{:?}", alice.state());
+    bob.see(&thread, "that alice read it", |m| m.sent == Some(Sent::Delivered));
+}
+
 /// A room of dave's, who runs a plain client.
 async fn make(dave: &Client, name: &str, space: bool, more: serde_json::Value) -> OwnedRoomId {
     let mut request = create_room::v3::Request::new();
@@ -524,7 +675,13 @@ async fn make(dave: &Client, name: &str, space: bool, more: serde_json::Value) -
 
 async fn state(client: &Client, room: &RoomId, kind: &str, key: &str, content: serde_json::Value) {
     let url = format!("{}/_matrix/client/v3/rooms/{room}/state/{kind}/{key}", server()).replace('!', "%21");
-    let sent = matrix_sdk::reqwest::Client::new().put(url).bearer_auth(client.access_token().unwrap()).body(content.to_string()).send().await.unwrap();
+    let sent = matrix_sdk::reqwest::Client::new()
+        .put(url)
+        .bearer_auth(client.access_token().unwrap())
+        .body(content.to_string())
+        .send()
+        .await
+        .unwrap();
     assert!(sent.status().is_success(), "{}", sent.text().await.unwrap());
 }
 
@@ -578,7 +735,8 @@ fn spaces_hold_what_is_joined_and_what_could_be() {
         assert_eq!(space.name, "Cat club");
         Some(space.sections.into_iter().map(|s| (s.name, s.conversations)).collect::<Vec<_>>())
     };
-    let expected = vec![(None, vec![general.clone(), lobby.clone(), members.clone()]), (Some("Projects".to_owned()), vec![kittens.clone()])];
+    let expected =
+        vec![(None, vec![general.clone(), lobby.clone(), members.clone()]), (Some("Projects".to_owned()), vec![kittens.clone()])];
     until("the space with all that is open to alice", || sections(&alice).filter(|s| *s == expected));
     assert_eq!(alice.conversation(&general).unwrap().kind, Kind::Channel);
     assert!(alice.conversation(&secret).is_none() && alice.conversation(&projects).is_none());
@@ -627,10 +785,16 @@ fn marks_and_private_receipts_reach_our_other_devices_only() {
 
     alice.act(&chat, Action::MarkUnread { on: true });
     assert!(alice.conversation(&chat).unwrap().marked_unread);
-    until("the other client to know", || { once(); room.is_marked_unread().then_some(()) });
+    until("the other client to know", || {
+        once();
+        room.is_marked_unread().then_some(())
+    });
     element.block_on(room.set_unread_flag(false)).unwrap();
     until("the other client's change", || alice.conversation(&chat).filter(|c| !c.marked_unread));
-    until("the other client to have its own change back", || { once(); (!room.is_marked_unread()).then_some(()) });
+    until("the other client to have its own change back", || {
+        once();
+        (!room.is_marked_unread()).then_some(())
+    });
     element.block_on(room.set_unread_flag(true)).unwrap();
     until("the other client's mark", || alice.conversation(&chat).filter(|c| c.marked_unread));
 
@@ -644,7 +808,10 @@ fn marks_and_private_receipts_reach_our_other_devices_only() {
     let c = alice.conversation(&chat).unwrap();
     assert_eq!((c.unread, c.mentions, c.marked_unread), (0, 0, false));
     assert_eq!(alice.window(&chat).read_to, Some(seen.key.clone()));
-    until("the other client to know it is read", || { once(); (!room.is_marked_unread()).then_some(()) });
+    until("the other client to know it is read", || {
+        once();
+        (!room.is_marked_unread()).then_some(())
+    });
     drop(alice);
     let alice = Device::open("mark-alice");
     assert!(!until("the account", || alice.adapter.settings().account.filter(|a| a.open)).receipts);
@@ -661,10 +828,12 @@ fn marks_and_private_receipts_reach_our_other_devices_only() {
 #[ignore = "needs HOMESERVER"]
 fn two_devices_verify_each_other_by_emoji() {
     let step = |d: &Device| d.adapter.settings().account.and_then(|a| a.verification);
-    let compare = |d: &Device| until("the emoji", || match step(d) {
-        Some(Verification::Compare { emoji }) => Some(emoji),
-        _ => None,
-    });
+    let compare = |d: &Device| {
+        until("the emoji", || match step(d) {
+            Some(Verification::Compare { emoji }) => Some(emoji),
+            _ => None,
+        })
+    };
     let verified = |d: &Device| d.adapter.settings().account.unwrap().verified;
     let old = Device::log_in("sas-1", "frank");
     until("the first device to be verified", || (verified(&old) == Some(true)).then_some(()));
@@ -724,7 +893,9 @@ fn a_new_room_and_being_put_out_of_it() {
         client.sync_once(SyncSettings::new()).await.unwrap();
         client.get_room(&RoomId::parse(&room.id).unwrap()).unwrap().kick_user(user_id!("@bob:localhost"), None).await.unwrap();
     });
-    let ended = |bob: &Device| until("the room to have ended", || bob.conversation(&room.id).filter(|c| matches!(c.state, ConversationState::Ended(_))));
+    let ended = |bob: &Device| {
+        until("the room to have ended", || bob.conversation(&room.id).filter(|c| matches!(c.state, ConversationState::Ended(_))))
+    };
     ended(&bob);
     let kept = bob.see_text(&room.id, "tuesday at nine");
     assert_eq!(kept.can, []);

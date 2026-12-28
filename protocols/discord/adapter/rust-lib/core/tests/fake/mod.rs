@@ -113,17 +113,24 @@ impl Held {
     }
 
     pub fn guild(&self) -> Value {
-        let (threads, channels): (Vec<Value>, Vec<Value>) =
-            self.channels.values().filter(|c| c["guild_id"] == GUILD).cloned().partition(|c| c["type"].as_u64() >= Some(10) && c["type"].as_u64() <= Some(12));
-        let channels: Vec<Value> = channels.into_iter().map(|mut c| {
-            // Discord leaves this out here, and tells next to nothing of channels the bot can't see.
-            c.as_object_mut().unwrap().remove("guild_id");
-            let denied = |o: &Value| o["id"] == GUILD && o["deny"].as_str().unwrap().parse::<u64>().unwrap() & 1 << 10 != 0;
-            if c["permission_overwrites"].as_array().unwrap().iter().any(denied) {
-                (c["name"], c["flags"], c["last_message_id"]) = (json!("___hidden___"), json!(1 << 17), Value::Null);
-            }
-            c
-        }).collect();
+        let (threads, channels): (Vec<Value>, Vec<Value>) = self
+            .channels
+            .values()
+            .filter(|c| c["guild_id"] == GUILD)
+            .cloned()
+            .partition(|c| c["type"].as_u64() >= Some(10) && c["type"].as_u64() <= Some(12));
+        let channels: Vec<Value> = channels
+            .into_iter()
+            .map(|mut c| {
+                // Discord leaves this out here, and tells next to nothing of channels the bot can't see.
+                c.as_object_mut().unwrap().remove("guild_id");
+                let denied = |o: &Value| o["id"] == GUILD && o["deny"].as_str().unwrap().parse::<u64>().unwrap() & 1 << 10 != 0;
+                if c["permission_overwrites"].as_array().unwrap().iter().any(denied) {
+                    (c["name"], c["flags"], c["last_message_id"]) = (json!("___hidden___"), json!(1 << 17), Value::Null);
+                }
+                c
+            })
+            .collect();
         let threads: Vec<Value> = threads.into_iter().filter(|t| t["thread_metadata"]["archived"] != true).collect();
         json!({
             "id": GUILD, "name": "Cat club", "owner_id": ANN, "joined_at": "2020-01-01T00:00:00.000000+00:00",
@@ -278,10 +285,16 @@ impl Fake {
         if method == "POST" && std::mem::take(&mut h.swallow) {
             return None;
         }
-        let limit = h.used_up.take().map(|s| format!("x-ratelimit-remaining: 0\r\nx-ratelimit-reset-after: {s:.3}\r\n")).unwrap_or_default();
+        let limit =
+            h.used_up.take().map(|s| format!("x-ratelimit-remaining: 0\r\nx-ratelimit-reset-after: {s:.3}\r\n")).unwrap_or_default();
         drop(h);
         let text = if status == 204 { String::new() } else { reply.to_string() };
-        write!(c, "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{limit}content-length: {}\r\nconnection: close\r\n\r\n{text}", text.len()).ok()
+        write!(
+            c,
+            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{limit}content-length: {}\r\nconnection: close\r\n\r\n{text}",
+            text.len()
+        )
+        .ok()
     }
 }
 
@@ -332,11 +345,14 @@ fn rest(h: &mut Held, method: &str, path: &str, body: Value, gateway: &str) -> O
             older.sort_by_key(|m| std::cmp::Reverse(m["id"].as_str().unwrap().parse::<u64>().unwrap()));
             older.truncate(limit);
             // Nobody is told the nonce later on.
-            ok(older.iter().map(|m| {
-                let mut m = over_http(h, m);
-                m.as_object_mut().unwrap().remove("nonce");
-                m
-            }).collect())
+            ok(older
+                .iter()
+                .map(|m| {
+                    let mut m = over_http(h, m);
+                    m.as_object_mut().unwrap().remove("nonce");
+                    m
+                })
+                .collect())
         }
         ("POST", ["channels", c, "messages"]) => {
             if !check(&body) || body["nonce"].as_str().is_some_and(|n| n.len() > 25) {
@@ -407,7 +423,9 @@ fn rest(h: &mut Held, method: &str, path: &str, body: Value, gateway: &str) -> O
         }
         ("GET", ["channels", c, "threads", "archived", "public"]) => {
             let all: Vec<Value> = h.archived.get(*c).into_iter().flatten().map(|t| h.channels[t].clone()).collect();
-            let from = arg("before").map_or(0, |b| all.iter().position(|t| t["thread_metadata"]["archive_timestamp"].as_str().unwrap().replace('+', "%2B") == b).unwrap() + 1);
+            let from = arg("before").map_or(0, |b| {
+                all.iter().position(|t| t["thread_metadata"]["archive_timestamp"].as_str().unwrap().replace('+', "%2B") == b).unwrap() + 1
+            });
             let page: Vec<Value> = all[from..].iter().take(3).cloned().collect();
             ok(json!({ "has_more": from + page.len() < all.len(), "threads": page, "members": [] }))
         }

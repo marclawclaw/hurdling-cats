@@ -41,13 +41,17 @@ pub fn render(w: &Window) -> String {
             Some(Sent::Failed { retry }) => out += if *retry { " ! retry" } else { " !" },
             None => {}
         }
-        let can: Vec<_> = m.can.iter().map(|c| match c {
-            Can::Reply => "reply",
-            Can::Edit => "edit",
-            Can::Delete => "delete",
-            Can::React => "react",
-            Can::Thread => "thread",
-        }).collect();
+        let can: Vec<_> = m
+            .can
+            .iter()
+            .map(|c| match c {
+                Can::Reply => "reply",
+                Can::Edit => "edit",
+                Can::Delete => "delete",
+                Can::React => "react",
+                Can::Thread => "thread",
+            })
+            .collect();
         if !can.is_empty() {
             out += &format!("   ({})", can.join(", "));
         }

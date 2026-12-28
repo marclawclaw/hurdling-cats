@@ -1,8 +1,19 @@
 #![allow(dead_code)]
 
 use hurdling_cats_interface::{contract::*, *};
-use hurdling_cats_matrix::{Events, adapter::{Adapter, Login, Method, Settings}};
-use std::{collections::HashMap, path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}, time::Duration};
+use hurdling_cats_matrix::{
+    Events,
+    adapter::{Adapter, Login, Method, Settings},
+};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 /// Counts what was announced.
 #[derive(Default)]
@@ -19,10 +30,18 @@ impl Heard {
 }
 
 impl Events for Heard {
-    fn accounts_changed(&self) { self.add("accounts".into()) }
-    fn conversations_changed(&self, account: &str) { self.add(format!("conversations {account}")) }
-    fn changed(&self, account: &str, conversation: &str) { self.add(format!("{account} {conversation}")) }
-    fn settings_changed(&self) { self.add("settings".into()) }
+    fn accounts_changed(&self) {
+        self.add("accounts".into())
+    }
+    fn conversations_changed(&self, account: &str) {
+        self.add(format!("conversations {account}"))
+    }
+    fn changed(&self, account: &str, conversation: &str) {
+        self.add(format!("{account} {conversation}"))
+    }
+    fn settings_changed(&self) {
+        self.add("settings".into())
+    }
 }
 
 pub fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
@@ -61,8 +80,12 @@ impl Device {
     }
 
     pub fn log_in(name: &str, user: &str) -> Self {
+        Self::log_in_at(name, user, &server())
+    }
+
+    pub fn log_in_at(name: &str, user: &str, server: &str) -> Self {
         let mut d = Self::open(name);
-        d.adapter.discover(&server()).unwrap();
+        d.adapter.discover(server).unwrap();
         assert!(matches!(d.settled().login, Login::Ready { method: Method::Password, .. }), "{:?}", d.adapter.settings());
         d.adapter.login_password(user.into(), "pw".into()).unwrap();
         let s = d.settled();
@@ -136,7 +159,8 @@ pub fn chat(alice: &Device, bob: &Device) -> String {
     if until("the invite", || bob.conversation(&chat)).state == ConversationState::Invited {
         bob.adapter.accept_invite(&bob.me, &chat).unwrap();
     }
-    until("bob to join, encrypted", || bob.conversation(&chat)
-        .filter(|c| c.state == ConversationState::Joined && c.security == "End-to-end encrypted"));
+    until("bob to join, encrypted", || {
+        bob.conversation(&chat).filter(|c| c.state == ConversationState::Joined && c.security == "End-to-end encrypted")
+    });
     chat
 }

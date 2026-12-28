@@ -99,7 +99,13 @@ fn club() -> Fake {
     h.post(&root, ann(), old + 2000, false, json!({ "content": "First!" }));
     let loose = h.id_at(old + 5000);
     thread(&mut h, NEWS, &loose, "Loose", 11);
-    h.post(NEWS, ann(), old + 5001, false, json!({ "type": 18, "content": "Loose", "message_reference": { "channel_id": loose, "guild_id": GUILD } }));
+    h.post(
+        NEWS,
+        ann(),
+        old + 5001,
+        false,
+        json!({ "type": 18, "content": "Loose", "message_reference": { "channel_id": loose, "guild_id": GUILD } }),
+    );
     h.post(&loose, ann(), old + 6000, false, json!({ "content": "in the loose one" }));
     // Four archived posts, which come three at a time, and one that is open.
     for n in 0..5 {
@@ -108,7 +114,8 @@ fn club() -> Fake {
         h.post(&id, ann(), 0, false, json!({ "id": id, "content": format!("What about {n}?") }));
         h.post(&id, bot(), old + HOUR + n, false, json!({ "content": "No" }));
         if n < 4 {
-            h.channels.get_mut(&id).unwrap()["thread_metadata"] = json!({ "archived": true, "locked": n == 0, "archive_timestamp": format!("2026-01-0{}T00:00:00+00:00", 9 - n) });
+            h.channels.get_mut(&id).unwrap()["thread_metadata"] =
+                json!({ "archived": true, "locked": n == 0, "archive_timestamp": format!("2026-01-0{}T00:00:00+00:00", 9 - n) });
             h.archived.entry(FORUM.into()).or_default().push(id);
         }
     }
@@ -159,13 +166,17 @@ impl Provider for Patient<'_> {
         self.0.members(account, conversation)
     }
     fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window> {
-        until("loaded", || Some(self.0.window(account, conversation, before, limit)).filter(|w| !matches!(w, Err(e) if e.code == Code::Unavailable)))
+        until("loaded", || {
+            Some(self.0.window(account, conversation, before, limit)).filter(|w| !matches!(w, Err(e) if e.code == Code::Unavailable))
+        })
     }
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>> {
         let sends = matches!(action, Action::Send { .. });
         let answer = self.0.act(account, conversation, action)?;
         if sends {
-            let queued = || self.0.window(account, conversation, None, 200).map_or(true, |w| w.messages.iter().any(|m| m.sent == Some(Sent::Queued)));
+            let queued = || {
+                self.0.window(account, conversation, None, 200).map_or(true, |w| w.messages.iter().any(|m| m.sent == Some(Sent::Queued)))
+            };
             until("sent", || (!queued()).then_some(()));
         }
         Ok(answer)
@@ -255,7 +266,8 @@ fn spaces_follow_the_servers_order_and_permissions() {
     let (a, _) = signed_in(&fake, &dir);
     let s = a.spaces(BOT).unwrap().remove(0);
     assert_eq!(s.name, "Cat club");
-    let sections: Vec<(Option<&str>, Vec<&str>)> = s.sections.iter().map(|s| (s.name.as_deref(), s.conversations.iter().map(String::as_str).collect())).collect();
+    let sections: Vec<(Option<&str>, Vec<&str>)> =
+        s.sections.iter().map(|s| (s.name.as_deref(), s.conversations.iter().map(String::as_str).collect())).collect();
     assert_eq!(sections, [(None, vec![MUTE, GENERAL]), (Some("Cats"), vec![FORUM, NEWS])]);
     assert!(matches!(row(&a, MUTE).state, ConversationState::ReadOnly(_)));
     assert!(all(&a, MUTE).messages.iter().all(|m| m.can.is_empty()));
@@ -263,7 +275,8 @@ fn spaces_follow_the_servers_order_and_permissions() {
     assert_eq!(a.window(BOT, SECRET, None, 5).unwrap_err().code, Code::NotFound);
 
     // The bot's role is let in and may delete, then may no longer read history.
-    let role = |allow: u64, deny: u64| json!([{ "id": "700000000000000001", "type": 0, "allow": allow.to_string(), "deny": deny.to_string() }]);
+    let role =
+        |allow: u64, deny: u64| json!([{ "id": "700000000000000001", "type": 0, "allow": allow.to_string(), "deny": deny.to_string() }]);
     {
         let mut h = fake.held();
         h.channel(SECRET, 0, "secret", json!({ "permission_overwrites": role(1 << 13, 0) }));
@@ -318,7 +331,9 @@ fn unread_mentions_and_the_read_position_survive_a_restart() {
     let (a, _) = open(&fake, &dir);
     online(&a);
     until("counted again", || (row(&a, GENERAL).unread == 2).then_some(()));
-    until("the direct chat again", || a.conversations(BOT).unwrap().iter().any(|c| c.id == dm && c.unread == 1 && c.name == "Ann").then_some(()));
+    until("the direct chat again", || {
+        a.conversations(BOT).unwrap().iter().any(|c| c.id == dm && c.unread == 1 && c.name == "Ann").then_some(())
+    });
     let w = all(&a, GENERAL);
     assert_eq!(w.read_to, Some(one));
     assert!(w.messages.iter().any(|m| m.key == two));
@@ -363,7 +378,11 @@ fn a_lost_connection_is_resumed_or_read_again() {
     };
     until("identified again", || (fake.held().identified == 2).then_some(()));
     let w = until("read again", || Some(all(&a, GENERAL)).filter(|w| texts(w).contains(&"after all that".into())));
-    let w = if texts(&w).contains(&"edited in silence".into()) { w } else { until("replaced", || Some(all(&a, GENERAL)).filter(|w| texts(w).contains(&"edited in silence".into()))) };
+    let w = if texts(&w).contains(&"edited in silence".into()) {
+        w
+    } else {
+        until("replaced", || Some(all(&a, GENERAL)).filter(|w| texts(w).contains(&"edited in silence".into())))
+    };
     assert!(w.messages.iter().all(|m| m.key != gone));
     assert_eq!(state(&a), Some(AccountState::Online));
 }
@@ -405,7 +424,9 @@ fn threads_hang_from_their_messages() {
     h.messages.get_mut(GENERAL).unwrap().retain(|m| m["id"] != root.as_str());
     h.event("MESSAGE_DELETE", json!({ "id": root, "channel_id": GENERAL }));
     drop(h);
-    until("deleted", || all(&a, GENERAL).messages.iter().any(|m| m.key == root && m.body == Body::Deleted && m.thread.is_some()).then_some(()));
+    until("deleted", || {
+        all(&a, GENERAL).messages.iter().any(|m| m.key == root && m.body == Body::Deleted && m.thread.is_some()).then_some(())
+    });
     fake.cut(false);
     until("a thread by itself", || texts(&all(&a, GENERAL)).contains(&"* Thread: Shall we meet?".into()).then_some(()));
 }
@@ -448,7 +469,8 @@ fn limits_are_waited_out() {
     until("both", || Some(all(&a, GENERAL)).filter(|w| w.messages.iter().all(|m| m.sent != Some(Sent::Queued))));
     assert!(texts(&all(&a, GENERAL)).ends_with(&["patience".into(), "second".into()]));
     let h = fake.held();
-    let times: Vec<Instant> = h.requests.iter().filter(|(_, r, _)| r.starts_with(&format!("POST /channels/{GENERAL}"))).map(|r| r.0).collect();
+    let times: Vec<Instant> =
+        h.requests.iter().filter(|(_, r, _)| r.starts_with(&format!("POST /channels/{GENERAL}"))).map(|r| r.0).collect();
     assert!(times.len() == 3 && times[1] - times[0] >= Duration::from_millis(3400), "{times:?}");
 }
 
@@ -503,7 +525,10 @@ fn reactions_and_replies() {
     until("asked", || (fake.held().asked("PUT") == 2).then_some(()));
     assert_eq!(fake.held().asked(&format!("PUT /channels/{GENERAL}/messages/{id}/reactions/cat%3A55/@me")), 1);
     // Its echo changes nothing, and someone else's does.
-    fake.held().event("MESSAGE_REACTION_ADD", json!({ "user_id": ANN, "channel_id": GENERAL, "message_id": id, "emoji": { "id": null, "name": "👍" } }));
+    fake.held().event(
+        "MESSAGE_REACTION_ADD",
+        json!({ "user_id": ANN, "channel_id": GENERAL, "message_id": id, "emoji": { "id": null, "name": "👍" } }),
+    );
     until("theirs", || (count("👍") == Some((3, true))).then_some(()));
     assert_eq!(count(":cat:"), Some((3, true)));
     let odd = a.act(BOT, GENERAL, Action::React { key: id.clone(), emoji: ":dog:".into(), on: true });
@@ -717,7 +742,12 @@ fn many_channels_are_listed_quickly() {
         let mut h = fake.held();
         for n in 0..5000u64 {
             h.channel(&(830000000000000000 + n).to_string(), 0, "one of many", json!({ "parent_id": CATS }));
-            h.channel(&(840000000000000000 + n).to_string(), 11, "a thread", json!({ "parent_id": (830000000000000000 + n).to_string(), "thread_metadata": {} }));
+            h.channel(
+                &(840000000000000000 + n).to_string(),
+                11,
+                "a thread",
+                json!({ "parent_id": (830000000000000000 + n).to_string(), "thread_metadata": {} }),
+            );
         }
     }
     let (a, _) = signed_in(&fake, &dir);
