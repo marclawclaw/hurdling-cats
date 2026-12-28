@@ -63,7 +63,18 @@ impl HurdlingCatsMatrixModule for Matrix {
     }
 
     fn conversations(&self, account: String) -> String {
-        self.answer(HUB, |a| a.conversations(&account))
+        self.answer(HUB, |a| {
+            a.hub_reads();
+            a.conversations(&account)
+        })
+    }
+
+    fn spaces(&self, account: String) -> String {
+        self.answer(HUB, |a| a.spaces(&account))
+    }
+
+    fn threads(&self, account: String, conversation: String) -> String {
+        self.answer(HUB, |a| a.threads(&account, &conversation))
     }
 
     fn members(&self, account: String, conversation: String) -> String {
@@ -117,6 +128,26 @@ impl HurdlingCatsMatrixModule for Matrix {
 
     fn recover(&self, recovery_key: String) -> String {
         self.answer(SETTINGS, |a| a.recover(recovery_key))
+    }
+
+    fn verify(&self) -> String {
+        self.answer(SETTINGS, |a| a.verify())
+    }
+
+    fn verify_match(&self, same: bool) -> String {
+        self.answer(SETTINGS, |a| a.verify_match(same))
+    }
+
+    fn verify_cancel(&self) -> String {
+        self.answer(SETTINGS, |a| a.verify_cancel())
+    }
+
+    fn set_receipts(&self, on: bool) -> String {
+        self.answer(SETTINGS, |a| a.set_receipts(on))
+    }
+
+    fn create_room(&self, name: String, invite: String) -> String {
+        self.answer(SETTINGS, |a| a.create_room(name, invite))
     }
 
     fn log_out(&self, force: bool) -> String {

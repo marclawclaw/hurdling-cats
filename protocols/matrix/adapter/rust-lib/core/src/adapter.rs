@@ -3,7 +3,7 @@
 //! On disk, `account.json` names the account and the directory that holds everything else of it:
 //! `session` and `store/`, both encrypted, and `key` when there is no keyring to keep it in.
 
-use crate::{Events, interface::{contract::*, *}, secrets::{self, Key, KeyIn}, session::{Link, Session}};
+use crate::{Events, interface::{contract::*, *}, secrets::{self, Key, KeyIn}, session::{Link, Session}, verify::Verification};
 use matrix_sdk::{
     Client,
     authentication::{
@@ -17,14 +17,16 @@ use matrix_sdk::{
     cross_process_lock::CrossProcessLockConfig,
     encryption::{BackupDownloadStrategy, EncryptionSettings, recovery::{RecoveryError, RecoveryState}, secret_storage::SecretStorageError},
     reqwest::Url,
-    ruma::{UserId, api::{client::session::get_login_types::v3::LoginType, error::ErrorKind}, serde::Raw},
+    ruma::{UserId, api::{client::{room::create_room, session::get_login_types::v3::LoginType}, error::ErrorKind},
+        events::{InitialStateEvent, room::encryption::RoomEncryptionEventContent}, serde::Raw},
     sliding_sync::{Version as SlidingSyncVersion, VersionBuilder},
     store::RoomLoadSettings,
+    ThreadingSupport,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     fs, path::{Path, PathBuf}, sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{runtime::Runtime, sync::watch, time::timeout};
 
@@ -32,6 +34,8 @@ pub const SETTINGS_APP: &str = "hurdling_cats_matrix_ui";
 const APP: &str = "Hurdling Cats";
 const HOME_PAGE: &str = "https://github.com/marclawclaw/hurdling-cats";
 const SERVER: Duration = Duration::from_secs(60);
+/// The hub reads the list of a connected adapter at least twice in this time.
+const HUB_READS: Duration = Duration::from_secs(75);
 
 pub struct Adapter {
     inner: Arc<Inner>,
@@ -50,10 +54,12 @@ struct Inner {
 struct State {
     phase: Phase,
     login: Login,
-    /// One thing at a time: a login, a recovery, or a logout.
+    /// One thing at a time: a login, a recovery, a logout, or a new room.
     busy: Option<Busy>,
     error: Option<String>,
     keyring: Option<bool>,
+    /// When the hub last read the chats.
+    hub_read: Option<Instant>,
 }
 
 enum Phase {
@@ -72,6 +78,13 @@ struct Known {
     /// Names the account's directory, and its key in the keyring.
     id: String,
     key_in: KeyIn,
+    /// Whether others are told what we have read.
+    #[serde(default = "yes")]
+    receipts: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// The encrypted `session` file.
@@ -96,6 +109,7 @@ pub enum Busy {
     LoggingIn,
     Recovering,
     LoggingOut,
+    CreatingRoom,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -126,6 +140,8 @@ pub struct Settings {
     pub error: Option<String>,
     /// Where the account's key is, or would be. `None` until known.
     pub key_in: Option<KeyIn>,
+    /// Whether Hurdling Cats shows this account.
+    pub in_hub: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -141,6 +157,11 @@ pub struct LoggedIn {
     pub verified: Option<bool>,
     /// Whether old message keys can be fetched with a recovery key.
     pub recovery: Option<Recovery>,
+    /// The name others see this device under.
+    pub device_name: Option<String>,
+    pub verification: Option<Verification>,
+    /// Whether others are told what we have read.
+    pub receipts: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -177,7 +198,7 @@ impl Adapter {
             events,
             state: Mutex::new(State {
                 phase: known.clone().map_or(Phase::Empty, Phase::Opening),
-                login: Login::Server, busy: None, error: None, keyring: None,
+                login: Login::Server, busy: None, error: None, keyring: None, hub_read: None,
             }),
             cancel: watch::Sender::new(()),
         });
@@ -242,6 +263,7 @@ impl Adapter {
         let shut = |a: &Known, account_state| LoggedIn {
             id: a.user.clone(), name: None, state: account_state, open: false,
             homeserver: None, device: None, method: None, verified: None, recovery: None,
+            device_name: None, verification: None, receipts: a.receipts,
         };
         let (account, key_in) = match &state.phase {
             Phase::Empty => (None, state.keyring.map(|k| if k { KeyIn::Keyring } else { KeyIn::File })),
@@ -264,10 +286,14 @@ impl Adapter {
                         RecoveryState::Incomplete => Recovery::Needed,
                         RecoveryState::Enabled => Recovery::Done,
                     }),
+                    device_name: s.device_name(),
+                    verification: s.verification(),
+                    receipts: s.receipts(),
                 }), Some(a.key_in))
             }
         };
-        Settings { account, login: state.login.clone(), busy: state.busy, error: state.error.clone(), key_in }
+        let in_hub = state.hub_read.is_some_and(|at| at.elapsed() < HUB_READS);
+        Settings { account, login: state.login.clone(), busy: state.busy, error: state.error.clone(), key_in, in_hub }
     }
 
     /// Finds the server of a Matrix id, or one named by itself, and how it lets people log in.
@@ -367,6 +393,63 @@ impl Adapter {
         })
     }
 
+    /// The hub read our chats, so it is connected.
+    pub fn hub_reads(&self) {
+        self.inner.state.lock().unwrap().hub_read = Some(Instant::now());
+    }
+
+    /// Verifies this device by emoji, or another one that asks for it.
+    pub fn verify(&self) -> Result<()> {
+        self.present()?.verify()
+    }
+
+    pub fn verify_match(&self, same: bool) -> Result<()> {
+        self.present()?.verify_match(same)
+    }
+
+    pub fn verify_cancel(&self) -> Result<()> {
+        self.present()?.verify_cancel();
+        Ok(())
+    }
+
+    /// Whether others are told what we have read. Our own devices always are.
+    pub fn set_receipts(&self, on: bool) -> Result<()> {
+        {
+            let mut state = self.inner.state.lock().unwrap();
+            let Phase::In(account, session) = &mut state.phase else {
+                return Err(Error::new(Code::NotPossible, "No account is open."));
+            };
+            let account = { account.receipts = on; account.clone() };
+            session.set_receipts(on);
+            self.inner.mark(&account).map_err(|e| Error::new(Code::Failed, format!("This couldn't be saved: {e}")))?;
+        }
+        self.inner.events.settings_changed();
+        Ok(())
+    }
+
+    /// Makes an encrypted room and invites people to it, named by their addresses.
+    pub fn create_room(&self, name: String, invite: String) -> Result<()> {
+        let session = self.present()?;
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return Err(Error::new(Code::Invalid, "The room needs a name."));
+        }
+        let people = invite.split([' ', ',', '\n']).filter(|p| !p.is_empty())
+            .map(|p| UserId::parse(p).map_err(|_| Error::new(Code::Invalid, format!("{p} isn't a Matrix address: it looks like @user:server."))))
+            .collect::<Result<Vec<_>>>()?;
+        self.start(Busy::CreatingRoom, async move {
+            let mut request = create_room::v3::Request::new();
+            request.name = Some(name);
+            request.invite = people;
+            request.preset = Some(create_room::v3::RoomPreset::PrivateChat);
+            request.initial_state = vec![InitialStateEvent::with_empty_state_key(RoomEncryptionEventContent::with_recommended_defaults()).to_raw_any()];
+            match timeout(SERVER, session.client.create_room(request)).await {
+                Ok(done) => done.map(drop).map_err(server_error),
+                Err(_) => Err("The server didn't answer. The room may have been made: look in your chats first.".into()),
+            }
+        })
+    }
+
     /// Ends the session on the server and removes everything of the account from this device. With `force`, removes it
     /// even if the server can't be told.
     pub fn log_out(&self, force: bool) -> Result<()> {
@@ -401,8 +484,12 @@ impl Adapter {
         })
     }
 
-    /// Tries again to open an account that couldn't be opened.
+    /// Tries again to open an account that couldn't be opened, or to reach its server.
     pub fn retry(&self) -> Result<()> {
+        if let Ok(session) = self.present() {
+            session.reconnect();
+            return Ok(());
+        }
         let account = {
             let mut state = self.inner.state.lock().unwrap();
             let Phase::Shut(account, _) = &state.phase else {
@@ -469,6 +556,14 @@ impl Provider for Adapter {
         Ok(self.session(account)?.conversations())
     }
 
+    fn spaces(&self, account: &str) -> Result<Vec<Space>> {
+        Ok(self.session(account)?.spaces())
+    }
+
+    fn threads(&self, account: &str, conversation: &str) -> Result<Vec<Message>> {
+        self.session(account)?.threads(conversation)
+    }
+
     fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
         self.session(account)?.members(conversation)
     }
@@ -527,7 +622,7 @@ impl Inner {
                 SavedSession::Password(s) => client.matrix_auth().restore_session(s, RoomLoadSettings::default()).await,
                 SavedSession::Oauth(s) => client.oauth().restore_session(s, RoomLoadSettings::default()).await,
             }.map_err(text)?;
-            Session::start(client, self.events.clone()).await
+            Session::start(client, self.events.clone(), account.receipts).await
         }.await;
         self.state.lock().unwrap().phase = match opened {
             Ok(session) => Phase::In(account.clone(), session),
@@ -554,10 +649,9 @@ impl Inner {
                 keep_session(&client, &dir, key)?;
                 save(&client, &dir, &key)?;
                 let user = client.user_id().ok_or("The server didn't say who logged in.")?.to_string();
-                let account = Known { user, id: id.clone(), key_in: place };
-                let session = Session::start(client.clone(), self.events.clone()).await?;
-                let marker = serde_json::to_vec(&account).map_err(text)?;
-                secrets::write_private(&self.dir.join("account.json"), &marker).map_err(text)?;
+                let account = Known { user, id: id.clone(), key_in: place, receipts: true };
+                let session = Session::start(client.clone(), self.events.clone(), account.receipts).await?;
+                self.mark(&account)?;
                 Ok::<_, String>((account, session))
             }.await;
             if finish.is_err() {
@@ -586,6 +680,11 @@ impl Inner {
         }
     }
 
+    fn mark(&self, account: &Known) -> Told<()> {
+        let marker = serde_json::to_vec(account).map_err(text)?;
+        secrets::write_private(&self.dir.join("account.json"), &marker).map_err(text)
+    }
+
     fn announce(&self, account: &str) {
         self.events.accounts_changed();
         self.events.conversations_changed(account);
@@ -600,6 +699,8 @@ async fn client(dir: &Path, key: &Key, homeserver: &str, sync: VersionBuilder) -
         .sliding_sync_version_builder(sync)
         .cross_process_store_config(CrossProcessLockConfig::SingleProcess)
         .handle_refresh_tokens()
+        // Keeps threads apart from the rest of their room, and counts what is unread in each.
+        .with_threading_support(ThreadingSupport::Enabled { with_subscriptions: false })
         .with_encryption_settings(EncryptionSettings {
             // Only makes keys for an account that has none.
             auto_enable_cross_signing: true,

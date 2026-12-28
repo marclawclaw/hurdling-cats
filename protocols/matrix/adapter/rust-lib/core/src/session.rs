@@ -1,39 +1,62 @@
 //! A logged-in account: its sync, its list of conversations, and the timelines someone has opened.
 //! Everything the provider's calls answer is held here in memory; tasks keep it up to date.
 
-use crate::{Events, interface::{contract::*, *}, translate::{self, Keys, Rights}};
+use crate::{
+    Events, interface::{contract::*, *}, spaces::{self, Joinable, Spaces}, translate::{self, Keys, Rights},
+    verify::Current,
+};
 use eyeball_im::Vector;
 use futures_util::{StreamExt as _, stream};
 use matrix_sdk::{
-    Client, EncryptionState, Room, RoomMemberships, RoomState, SessionChange,
+    Client, EncryptionState, Room, RoomDisplayName, RoomMemberships, RoomState, SessionChange,
+    deserialized_responses::MemberEvent,
     encryption::VerificationState,
-    room::Receipts,
     ruma::{
-        OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, RoomOrAliasId, UserId, MatrixToUri,
+        EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, RoomOrAliasId, UserId, MatrixToUri,
+        api::client::{device::get_device, receipt::create_receipt::v3::ReceiptType},
         events::{
-            MessageLikeEventType,
-            room::{member::MembershipState, message::{AddMentions, ForwardThread, ReplacementMetadata, ReplyMetadata, RoomMessageEventContent}},
+            MessageLikeEventType, SyncStateEvent,
+            receipt::ReceiptThread,
+            relation::Thread as InThread,
+            room::{
+                member::MembershipState,
+                message::{AddMentions, ForwardThread, Relation, ReplacementMetadata, ReplyMetadata, RoomMessageEventContent},
+            },
         },
         matrix_uri::MatrixId,
     },
 };
+use matrix_sdk_base::serde_helpers::extract_thread_root;
 use matrix_sdk_ui::{
     room_list_service, sync_service::{self, SyncService},
-    timeline::{EventSendState, EventTimelineItem, LatestEventValue, RoomExt as _, SendTarget, Timeline, TimelineDetails, TimelineItem},
+    timeline::{
+        EventSendState, EventTimelineItem, LatestEventValue, RoomExt as _, SendTarget, Timeline, TimelineDetails, TimelineFocus, TimelineItem,
+        TimelineItemContent,
+    },
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::{runtime::Handle, sync::{OnceCell, broadcast::error::RecvError, watch}, task::AbortHandle, time::{sleep, timeout}};
+use tokio::{runtime::Handle, sync::{Notify, OnceCell, broadcast::error::RecvError, watch}, task::AbortHandle, time::{sleep, timeout}};
 
 /// How long a call may take that needs only this device's own disk.
 const LOCAL: Duration = Duration::from_secs(2);
 /// For the three calls that wait for the server. The hub gives up after a minute.
-const REMOTE: Duration = Duration::from_secs(55);
+pub(crate) const REMOTE: Duration = Duration::from_secs(55);
 const RETRY: Duration = Duration::from_secs(10);
 const PAGE: u16 = 50;
+/// How often the server is asked again what is in our spaces.
+const SPACES_AGE: Duration = Duration::from_secs(60 * 60);
+/// How many threads, and how far back, `threads` looks for by itself.
+const THREADS: usize = 10;
+const BACK: usize = 500;
+const UNREAD_THREADS: &[u8] = b"hurdling-cats.unread-threads";
+
+pub const ENCRYPTED: &str = "End-to-end encrypted";
+const NOT_ENCRYPTED: &str = "Not encrypted: the servers can read it";
+pub const UNKNOWN: &str = "Not known yet whether this is encrypted";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Link {
@@ -47,18 +70,57 @@ pub enum Link {
 pub struct Session {
     pub client: Client,
     sync: SyncService,
-    me: OwnedUserId,
+    pub(crate) me: OwnedUserId,
     id: String,
     name: Mutex<Option<String>>,
-    events: Arc<dyn Events>,
+    pub(crate) events: Arc<dyn Events>,
     rt: Handle,
     link: Mutex<Link>,
     rows: Mutex<HashMap<OwnedRoomId, Row>>,
-    chats: Mutex<HashMap<OwnedRoomId, Arc<OnceCell<Arc<Chat>>>>>,
+    chats: Mutex<HashMap<At, Arc<OnceCell<Arc<Chat>>>>>,
+    /// The threads that are known in each room, by the message they hang from.
+    threads: Mutex<HashMap<OwnedRoomId, HashMap<OwnedEventId, ThreadRow>>>,
+    spaces: Mutex<Spaces>,
+    /// Joined spaces the server has to be asked about.
+    unasked: Mutex<HashSet<OwnedRoomId>>,
+    ask: Notify,
     /// The message each `Send` request made. Held while sending, so a repeated request waits for the first.
-    requests: tokio::sync::Mutex<HashMap<(OwnedRoomId, String), String>>,
-    read: Mutex<HashMap<OwnedRoomId, Read>>,
+    requests: tokio::sync::Mutex<HashMap<(At, String), String>>,
+    read: Mutex<HashMap<At, Read>>,
+    /// What `marked_unread` is to become, until the server has it.
+    marks: Mutex<HashMap<OwnedRoomId, bool>>,
+    /// Held while telling the server, so that the last mark set is the last told.
+    telling: tokio::sync::Mutex<()>,
+    receipts: AtomicBool,
+    device_name: Mutex<Option<String>>,
+    pub(crate) verification: Mutex<Option<Current>>,
     tasks: Mutex<Vec<AbortHandle>>,
+}
+
+/// What a conversation's id names: a room, or a thread in one.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct At {
+    room: OwnedRoomId,
+    root: Option<OwnedEventId>,
+}
+
+impl At {
+    fn parse(conversation: &str) -> Option<Self> {
+        let (room, root) = match conversation.split_once("/$") {
+            Some((room, _)) => (room, Some(EventId::parse(&conversation[room.len() + 1..]).ok()?)),
+            None => (conversation, None),
+        };
+        Some(At { room: RoomId::parse(room).ok()?, root })
+    }
+}
+
+impl std::fmt::Display for At {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match &self.root {
+            Some(root) => write!(f, "{}/{root}", self.room),
+            None => f.write_str(self.room.as_str()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -67,15 +129,21 @@ struct Row {
     rights: Rights,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ThreadRow {
+    unread: u32,
+    mentions: u32,
+    read_to: Option<OwnedEventId>,
+}
+
 /// How far the person has read, until the server's own count catches up.
 struct Read {
     event: OwnedEventId,
-    timestamp_ms: u64,
-    left: u32,
     told_server: bool,
 }
 
 struct Chat {
+    at: At,
     timeline: Timeline,
     view: Mutex<View>,
     moved: watch::Sender<()>,
@@ -87,15 +155,44 @@ struct Chat {
 struct View {
     items: Vector<Arc<TimelineItem>>,
     keys: Keys,
+    /// The message a thread hangs from. The SDK has it as the thread's first; the contract leaves it out.
+    root: Option<OwnedEventId>,
+    /// A thread that had no replies when it was opened.
+    new: bool,
 }
 
 impl View {
     fn at_start(&self) -> bool {
-        self.items.iter().take(3).any(|i| i.is_timeline_start())
+        match &self.root {
+            Some(root) => self.items.iter().any(|i| i.as_event().is_some_and(|e| e.event_id() == Some(root))) || self.new && self.rows().next().is_none(),
+            None => self.items.iter().take(3).any(|i| i.is_timeline_start()),
+        }
+    }
+
+    /// The messages, with their places in `items`.
+    fn rows(&self) -> impl DoubleEndedIterator<Item = (usize, &EventTimelineItem)> {
+        self.items.iter().enumerate().filter_map(|(i, item)| Some((i, item.as_event()?)))
+            .filter(|(_, e)| self.root.is_none() || e.event_id() != self.root.as_deref())
     }
 
     fn position(&self, key: &str) -> Option<usize> {
-        self.items.iter().rposition(|i| i.as_event().is_some_and(|e| self.keys.of(e) == key))
+        self.rows().rev().find(|(_, e)| self.keys.of(e) == key).map(|(i, _)| i)
+    }
+
+    fn position_of(&self, event: &EventId) -> Option<usize> {
+        self.rows().rev().find(|(_, e)| e.event_id() == Some(event)).map(|(i, _)| i)
+    }
+
+    /// Messages from others after this one. `None` if it isn't held.
+    fn after(&self, event: &EventId) -> Option<u32> {
+        let mut count = 0;
+        for (_, e) in self.rows().rev() {
+            if e.event_id() == Some(event) {
+                return Some(count);
+            }
+            count += u32::from(!e.is_own() && matches!(e.content(), TimelineItemContent::MsgLike(_)) && !e.content().is_redacted());
+        }
+        None
     }
 
     fn get(&self, key: &str) -> Result<Arc<TimelineItem>> {
@@ -119,7 +216,7 @@ fn failed(e: impl std::fmt::Display) -> Error {
     Error::new(Code::Failed, e.to_string())
 }
 
-fn impossible(what: &str) -> Error {
+pub(crate) fn impossible(what: &str) -> Error {
     Error::new(Code::NotPossible, what)
 }
 
@@ -133,18 +230,29 @@ fn now_ms() -> u64 {
 
 impl Session {
     /// Starts syncing an account whose client is logged in. Needs no network.
-    pub async fn start(client: Client, events: Arc<dyn Events>) -> std::result::Result<Arc<Self>, String> {
+    pub async fn start(client: Client, events: Arc<dyn Events>, receipts: bool) -> std::result::Result<Arc<Self>, String> {
         let me = client.user_id().ok_or("not logged in")?.to_owned();
         let sync = SyncService::builder(client.clone()).with_offline_mode().build().await.map_err(|e| e.to_string())?;
         let s = Arc::new(Self {
             sync, id: me.to_string(), me, name: Mutex::default(), events, rt: Handle::current(),
             link: Mutex::new(Link::Connecting), rows: Mutex::default(), chats: Mutex::default(),
-            requests: Default::default(), read: Mutex::default(), tasks: Mutex::default(), client,
+            threads: Mutex::default(), spaces: Mutex::default(), unasked: Mutex::default(), ask: Notify::new(),
+            requests: Default::default(), read: Mutex::default(), marks: Mutex::default(), telling: Default::default(),
+            receipts: receipts.into(), device_name: Mutex::default(), verification: Mutex::default(), tasks: Mutex::default(), client,
         });
+        s.hear_verification_requests();
         // Subscribed before the first reading, so nothing falls between them.
         let (rooms, sessions) = (s.client.room_info_notable_update_receiver(), s.client.subscribe_to_session_changes());
+        let (updates, cache) = (s.client.subscribe_to_all_room_updates(), s.client.event_cache().map(|c| c.subscribe_to_room_generic_updates()));
+        s.recall_threads().await;
         s.refresh_all(0).await;
+        s.refresh_spaces().await;
         s.spawn(s.clone().watch_rooms(rooms));
+        s.spawn(s.clone().watch_spaces(updates.resubscribe()));
+        s.spawn(s.clone().ask_about_spaces());
+        if let Some(cache) = cache {
+            s.spawn(s.clone().watch_threads(updates, cache));
+        }
         s.spawn(s.clone().watch_session(sessions));
         s.spawn(s.clone().watch_link());
         s.spawn(s.clone().watch_send_errors());
@@ -162,7 +270,7 @@ impl Session {
         self.sync.stop().await;
     }
 
-    fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) {
+    pub(crate) fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) {
         let mut tasks = self.tasks.lock().unwrap();
         tasks.retain(|t| !t.is_finished());
         tasks.push(self.rt.spawn(work).abort_handle());
@@ -190,26 +298,109 @@ impl Session {
             Link::Offline => AccountState::Offline("The server can't be reached.".into()),
             Link::Connecting => AccountState::Connecting,
             Link::Online if self.verified() == Some(false) =>
-                AccountState::Attention("This device isn't verified: enter your recovery key.".into()),
+                AccountState::Attention("This device isn't verified. Verify it in the Matrix app, with another device or your recovery key.".into()),
             Link::Online => AccountState::Online,
         };
         Account { id: self.id.clone(), address: self.id.clone(), name: self.name.lock().unwrap().clone(), state }
     }
 
     pub fn conversations(&self) -> Vec<Conversation> {
-        let rows = self.rows.lock().unwrap();
-        let read = self.read.lock().unwrap();
-        rows.iter().map(|(id, row)| {
-            let mut c = row.conversation.clone();
-            if let Some(read) = read.get(id).filter(|r| c.activity_ms <= r.timestamp_ms) {
-                c.unread = c.unread.min(read.left);
+        let outline = self.spaces.lock().unwrap().outline.clone();
+        let marks = self.marks.lock().unwrap().clone();
+        let rows: Vec<_> = self.rows.lock().unwrap().iter().map(|(id, row)| (id.clone(), row.conversation.clone())).collect();
+        let listed: HashSet<OwnedRoomId> = rows.iter().map(|(id, _)| id.clone()).collect();
+        let joined = rows.into_iter().map(|(id, mut c)| {
+            let threads: Vec<_> = self.threads.lock().unwrap().get(&id).into_iter().flatten().map(|(root, t)| (root.clone(), t.clone())).collect();
+            let threads: Vec<_> = threads.into_iter()
+                .map(|(root, t)| self.still_unread(&At { room: id.clone(), root: Some(root) }, t.unread, t.mentions))
+                .filter(|(unread, _)| *unread > 0).collect();
+            if c.kind == Kind::Group && outline.rooms.contains(&c.id) {
+                c.kind = Kind::Channel;
             }
+            (c.unread, c.mentions) = self.still_unread(&At { room: id.clone(), root: None }, c.unread, c.mentions);
+            c.unread_threads = threads.len() as u32;
+            c.mentions = if c.kind == Kind::Direct { c.unread + threads.iter().map(|t| t.0).sum::<u32>() } else { c.mentions + threads.iter().map(|t| t.1).sum::<u32>() };
+            c.marked_unread = marks.get(&id).copied().unwrap_or(c.marked_unread);
             c
-        }).collect()
+        }).collect::<Vec<_>>();
+        let joinable = outline.joinable.into_iter().filter(|(id, _)| !listed.contains(id)).map(|(_, j)| j.conversation);
+        joined.into_iter().chain(joinable).collect()
+    }
+
+    /// The SDK's counts, less what has been read here since.
+    fn still_unread(&self, at: &At, unread: u32, mentions: u32) -> (u32, u32) {
+        let Some(event) = self.read.lock().unwrap().get(at).map(|r| r.event.clone()) else { return (unread, mentions) };
+        let left = self.held(at).and_then(|chat| chat.view.lock().unwrap().after(&event)).unwrap_or(u32::MAX);
+        (unread.min(left), mentions.min(left))
+    }
+
+    pub fn spaces(&self) -> Vec<Space> {
+        let listed: HashSet<String> = self.conversations().into_iter().map(|c| c.id).collect();
+        let mut spaces = self.spaces.lock().unwrap().outline.spaces.clone();
+        for section in spaces.iter_mut().flat_map(|s| &mut s.sections) {
+            section.conversations.retain(|id| listed.contains(id));
+        }
+        spaces.iter_mut().for_each(|s| s.sections.retain(|s| !s.conversations.is_empty()));
+        spaces
+    }
+
+    pub fn threads(self: &Arc<Self>, conversation: &str) -> Result<Vec<Message>> {
+        if self.joinable(conversation).is_some() {
+            return Ok(vec![]);
+        }
+        let (at, room, row) = self.find(conversation)?;
+        if at.root.is_some() || matches!(room.state(), RoomState::Invited) {
+            return Ok(vec![]);
+        }
+        let chat = self.chat(&at, &room)?;
+        let unread: Vec<_> = self.threads.lock().unwrap().get(&at.room).into_iter().flatten()
+            .filter(|(_, t)| t.unread > 0).map(|(root, _)| root.clone()).collect();
+        let (mut found, more) = {
+            let view = chat.view.lock().unwrap();
+            let rows = view.rows().count();
+            let found = self.messages(&at, &view, 0..view.items.len(), row.rights, true);
+            let hidden = unread.iter().any(|root| view.position_of(root).is_none());
+            let more = !view.at_start() && (hidden || found.len() < THREADS && rows < BACK);
+            (found, more)
+        };
+        if more {
+            self.load_older(&chat);
+        }
+        found.sort_by_key(|m| std::cmp::Reverse(m.thread.as_ref().map(|t| t.activity_ms)));
+        found.truncate(MAX_THREADS);
+        Ok(found)
+    }
+
+    /// The messages in `range`, or only those with threads.
+    fn messages(&self, at: &At, view: &View, range: std::ops::Range<usize>, rights: Rights, threads_only: bool) -> Vec<Message> {
+        let thread = |ev: &EventTimelineItem| {
+            let root = ev.event_id().filter(|_| at.root.is_none())?;
+            let summary = ev.content().thread_summary();
+            let at = At { room: at.room.clone(), root: Some(root.to_owned()) };
+            let row = self.threads.lock().unwrap().get(&at.room).and_then(|t| t.get(root).cloned()).unwrap_or_default();
+            // Replies just sent are in the thread's own timeline before they are in the summary.
+            let (held, newest) = self.held(&at).map(|chat| {
+                let view = chat.view.lock().unwrap();
+                let replies = || view.rows().filter(|(_, e)| !e.content().is_redacted());
+                (replies().count() as u32, replies().next_back().map(|(_, e)| u64::from(e.timestamp().0)))
+            }).unwrap_or_default();
+            let count = summary.as_ref().map_or(0, |s| s.num_replies).max(held);
+            let latest = summary.and_then(|s| match s.latest_event { TimelineDetails::Ready(e) => Some(u64::from(e.timestamp.0)), _ => None });
+            (count > 0).then(|| Thread {
+                conversation: at.to_string(),
+                count,
+                unread: self.still_unread(&at, row.unread, 0).0,
+                activity_ms: latest.max(newest).unwrap_or_else(|| ev.timestamp().0.into()),
+            })
+        };
+        translate::messages(view.items.iter(), range, &view.keys, &self.me, rights, threads_only, &thread)
     }
 
     pub fn members(&self, conversation: &str) -> Result<Vec<Sender>> {
-        let (room, _) = self.room(conversation)?;
+        if self.joinable(conversation).is_some() {
+            return Ok(vec![]);
+        }
+        let (_, room, _) = self.find(conversation)?;
         let members = self.local(async { room.members_no_sync(RoomMemberships::ACTIVE).await.map_err(failed) })?;
         if !room.are_members_synced() && room.state() == RoomState::Joined {
             let s = self.events.clone();
@@ -222,51 +413,89 @@ impl Session {
         }
         Ok(members.iter().map(|m| Sender {
             address: m.user_id().to_string(),
-            name: m.display_name().map(Into::into),
+            name: translate::real_name(m.display_name(), m.user_id()),
             me: m.user_id() == self.me,
         }).collect())
     }
 
     pub fn window(self: &Arc<Self>, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window> {
-        let (room, row) = self.room(conversation)?;
-        if room.state() != RoomState::Joined {
-            return match before {
-                Some(_) => Err(Error::new(Code::NotFound, "no such message")),
-                None => Ok(Window { messages: vec![], older: Older::Start }),
-            };
+        let nothing = || match before {
+            Some(_) => Err(Error::new(Code::NotFound, "no such message")),
+            None => Ok(Window { messages: vec![], older: Older::Start, read_to: None }),
+        };
+        if self.joinable(conversation).is_some() {
+            return nothing();
         }
-        let chat = self.chat(&room)?;
+        let (at, room, row) = self.find(conversation)?;
+        if room.state() == RoomState::Invited {
+            return nothing();
+        }
+        let chat = self.chat(&at, &room)?;
+        let receipt = self.rt.block_on(async { timeout(LOCAL, chat.timeline.latest_user_read_receipt_timeline_event_id(&self.me)).await }).ok().flatten();
         let limit = limit.clamp(1, MAX_WINDOW) as usize;
         let view = chat.view.lock().unwrap();
         let end = match before {
             Some(key) => view.position(key).ok_or_else(|| Error::new(Code::NotFound, "no such message"))?,
             None => view.items.len(),
         };
-        let held: Vec<usize> = (0..end).filter(|&i| view.items[i].as_event().is_some()).collect();
+        let held: Vec<usize> = view.rows().map(|(i, _)| i).filter(|i| *i < end).collect();
         let first = held.len().saturating_sub(limit);
         let at_start = view.at_start();
-        if first < limit && !at_start {
-            self.load_older(&room, &chat);
+        // The server doesn't let everyone who has left read what came before.
+        let gone = room.state() != RoomState::Joined && chat.starved.load(Ordering::SeqCst);
+        if first < limit && !at_start && !gone {
+            self.load_older(&chat);
         }
-        if held.is_empty() && !at_start {
+        if held.is_empty() && !at_start && !gone {
             return Err(Error::new(Code::Unavailable, "Older messages are still loading."));
         }
         let range = held.get(first).copied().unwrap_or(end)..end;
+        let read_to = self.read_to(&at, &room, &view, receipt).filter(|i| range.contains(i))
+            .and_then(|i| view.items[i].as_event()).map(|e| view.keys.of(e));
         Ok(Window {
-            messages: translate::messages(view.items.iter(), range, &view.keys, &self.me, row.rights),
-            older: if first > 0 || !at_start { Older::More } else { Older::Start },
+            messages: self.messages(&at, &view, range, row.rights, false),
+            older: match first > 0 || !at_start {
+                true if first == 0 && gone => Older::Gone,
+                true => Older::More,
+                false => Older::Start,
+            },
+            read_to,
         })
     }
 
+    /// Where the newest message that was read is: the latest place anyone knows of.
+    fn read_to(&self, at: &At, room: &Room, view: &View, receipt: Option<OwnedEventId>) -> Option<usize> {
+        let here = self.read.lock().unwrap().get(at).map(|r| r.event.clone());
+        let counted = match &at.root {
+            Some(root) => self.threads.lock().unwrap().get(&at.room).and_then(|t| t.get(root)?.read_to.clone()),
+            None => room.read_receipts().latest_active.map(|r| r.event_id),
+        };
+        let read = [here, receipt, counted].into_iter().flatten().filter_map(|e| view.position_of(&e)).max()?;
+        // What we said right after it needs no reading.
+        Some(view.rows().skip_while(|(i, _)| *i <= read).take_while(|(_, e)| e.is_own()).last().map_or(read, |(i, _)| i))
+    }
+
     pub fn act(self: &Arc<Self>, conversation: &str, action: Action) -> Result<Option<String>> {
-        let (room, row) = self.room(conversation)?;
-        if room.state() != RoomState::Joined {
-            return Err(match action {
-                Action::Send { .. } => impossible("Accept the invite first."),
-                _ => Error::new(Code::NotFound, "no such message"),
-            });
+        let closed = |action| Err(match action {
+            Action::Send { .. } => impossible("You aren't in this conversation."),
+            Action::MarkUnread { .. } => impossible("Only conversations you are in can be marked."),
+            _ => Error::new(Code::NotFound, "no such message"),
+        });
+        if self.joinable(conversation).is_some() {
+            return closed(action);
         }
-        let chat = self.chat(&room)?;
+        let (at, room, row) = self.find(conversation)?;
+        if room.state() == RoomState::Invited {
+            return closed(action);
+        }
+        if let Action::MarkUnread { on } = action {
+            if at.root.is_some() || room.state() != RoomState::Joined {
+                return Err(impossible("Matrix can only mark whole rooms you are in."));
+            }
+            self.mark(&room, on);
+            return Ok(None);
+        }
+        let chat = self.chat(&at, &room)?;
         let find = |key: &str| chat.view.lock().unwrap().get(key);
         let allowed = |item: &TimelineItem, can: Can| {
             let ev = item.as_event().expect("found by its key");
@@ -278,10 +507,10 @@ impl Session {
                     return Err(Error::new(Code::Invalid, "The message is empty."));
                 }
                 let reply_to = reply_to.map(|key| find(&key)).transpose()?;
-                let at = (room.room_id().to_owned(), request);
+                let asked = (at.clone(), request);
                 return self.local(async {
                     let mut requests = self.requests.lock().await;
-                    if let Some(key) = requests.get(&at) {
+                    if let Some(key) = requests.get(&asked) {
                         return Ok(Some(key.clone()));
                     }
                     if !row.rights.write {
@@ -290,12 +519,18 @@ impl Session {
                     let mut content = RoomMessageEventContent::text_plain(text);
                     if let Some(item) = &reply_to {
                         let ev = allowed(item, Can::Reply)?;
-                        let thread = ev.content().thread_root().map(matrix_sdk::ruma::events::relation::Thread::without_fallback);
                         let id = ev.event_id().expect("only sent messages offer a reply");
-                        content = content.make_reply_to(ReplyMetadata::new(id, ev.sender(), thread.as_ref()), ForwardThread::Yes, AddMentions::Yes);
+                        content = content.make_reply_to(ReplyMetadata::new(id, ev.sender(), None), ForwardThread::No, AddMentions::Yes);
+                        if let Some(root) = at.root.clone().or_else(|| ev.content().thread_root()) {
+                            content.relates_to = Some(Relation::Thread(InThread::reply(root, id.to_owned())));
+                        }
+                    } else if let Some(root) = &at.root {
+                        // Clients without threads show this as a reply to the newest one.
+                        let newest = chat.view.lock().unwrap().rows().filter_map(|(_, e)| e.event_id()).next_back().unwrap_or(root).to_owned();
+                        content.relates_to = Some(Relation::Thread(InThread::plain(root.clone(), newest)));
                     }
                     let key = chat.timeline.send(content.into()).await.map_err(failed)?.transaction_id().to_string();
-                    requests.insert(at, key.clone());
+                    requests.insert(asked, key.clone());
                     drop(requests);
                     chat.until(|v| v.position(&key).is_some()).await;
                     Ok(Some(key))
@@ -354,7 +589,13 @@ impl Session {
                     }, |v| v.get(&key).is_ok_and(|i| i.as_event().is_some_and(|e| mine(e, &self.me, &emoji) == on)))?;
                 }
             }
-            Action::MarkRead { key } => self.mark_read(&room, &chat, &key)?,
+            Action::MarkRead { key } => self.mark_read(&at, &room, &chat, &key)?,
+            Action::MarkUnread { .. } => unreachable!("answered above"),
+            Action::Thread { key } => {
+                let ev = allowed(&*find(&key)?, Can::Thread)?;
+                let root = ev.event_id().expect("only sent messages offer a thread");
+                return Ok(Some(At { room: at.room, root: Some(root.to_owned()) }.to_string()));
+            }
         }
         Ok(None)
     }
@@ -407,55 +648,113 @@ impl Session {
     }
 
     pub fn accept_invite(&self, conversation: &str) -> Result<()> {
-        let (room, _) = self.room(conversation)?;
-        if room.state() != RoomState::Invited {
-            return Err(impossible("There is no invite here."));
+        if let Some(open) = self.joinable(conversation) {
+            let id = RoomId::parse(conversation).map_err(|_| no_conversation())?;
+            self.remote(async { self.client.join_room_by_id_or_alias((&*id).into(), &open.via).await.map_err(failed) })?;
+        } else {
+            let (at, room, _) = self.find(conversation)?;
+            if at.root.is_some() || room.state() != RoomState::Invited {
+                return Err(impossible("There is no invite here."));
+            }
+            self.remote(async { room.join().await.map_err(failed) })?;
         }
-        self.remote(async { room.join().await.map_err(failed) })?;
         self.refresh_now(conversation);
         Ok(())
     }
 
     pub fn leave(&self, conversation: &str) -> Result<()> {
-        let (room, _) = self.room(conversation)?;
-        self.remote(async { room.leave().await.map_err(failed) })?;
-        self.chats.lock().unwrap().remove(room.room_id());
+        if self.joinable(conversation).is_some() {
+            return Err(impossible("You haven't joined this."));
+        }
+        let (at, room, _) = self.find(conversation)?;
+        if at.root.is_some() {
+            return Err(impossible("A thread can't be left on its own."));
+        }
+        self.remote(async {
+            match room.state() {
+                RoomState::Left | RoomState::Banned => room.forget().await.map_err(failed),
+                _ => room.leave().await.map_err(failed),
+            }
+        })?;
+        self.forget(&at.room);
         self.refresh_now(conversation);
         Ok(())
     }
 
-    fn room(&self, conversation: &str) -> Result<(Room, Row)> {
-        let id = RoomId::parse(conversation).map_err(|_| no_conversation())?;
-        let row = self.rows.lock().unwrap().get(&id).cloned().ok_or_else(no_conversation)?;
-        Ok((self.client.get_room(&id).ok_or_else(no_conversation)?, row))
+    /// Drops what is held here of a room that was left.
+    fn forget(&self, room: &RoomId) {
+        self.chats.lock().unwrap().retain(|at, _| at.room != room);
+        self.read.lock().unwrap().retain(|at, _| at.room != room);
+        self.threads.lock().unwrap().remove(room);
+        self.marks.lock().unwrap().remove(room);
     }
 
-    /// The room's timeline, kept from its first use on.
-    fn chat(self: &Arc<Self>, room: &Room) -> Result<Arc<Chat>> {
-        let cell = self.chats.lock().unwrap().entry(room.room_id().to_owned()).or_default().clone();
+    fn find(&self, conversation: &str) -> Result<(At, Room, Row)> {
+        let at = At::parse(conversation).ok_or_else(no_conversation)?;
+        let mut row = self.rows.lock().unwrap().get(&at.room).cloned().ok_or_else(no_conversation)?;
+        let room = self.client.get_room(&at.room).ok_or_else(no_conversation)?;
+        row.rights.threads = at.root.is_none();
+        if at.root.is_some() && room.state() == RoomState::Invited {
+            return Err(no_conversation());
+        }
+        Ok((at, room, row))
+    }
+
+    /// The room, if it is one that we could join from a space.
+    fn joinable(&self, conversation: &str) -> Option<Joinable> {
+        let id = RoomId::parse(conversation).ok()?;
+        if self.rows.lock().unwrap().contains_key(&id) {
+            return None;
+        }
+        self.spaces.lock().unwrap().outline.joinable.get(&id).cloned()
+    }
+
+    fn held(&self, at: &At) -> Option<Arc<Chat>> {
+        self.chats.lock().unwrap().get(at)?.get().cloned()
+    }
+
+    fn changed(&self, at: &At) {
+        self.events.changed(&self.id, &at.to_string());
+        if at.root.is_some() {
+            self.events.changed(&self.id, at.room.as_str());
+        }
+    }
+
+    /// The timeline of a room or thread, kept from its first use on.
+    fn chat(self: &Arc<Self>, at: &At, room: &Room) -> Result<Arc<Chat>> {
+        let cell = self.chats.lock().unwrap().entry(at.clone()).or_default().clone();
         if let Some(chat) = cell.get() {
             return Ok(chat.clone());
         }
-        let (s, room) = (self.clone(), room.clone());
+        let (s, at, room) = (self.clone(), at.clone(), room.clone());
         // On its own, so that it finishes even if this call can't wait for it.
         let opening = self.rt.spawn(async move {
-            let chat = cell.get_or_try_init(|| s.open(&room)).await.cloned();
-            s.events.changed(&s.id, room.room_id().as_str());
+            let chat = cell.get_or_try_init(|| s.open(&at, &room)).await.cloned();
+            s.events.changed(&s.id, &at.to_string());
             chat
         });
         self.local(async { opening.await.map_err(failed)? })
     }
 
-    async fn open(self: &Arc<Self>, room: &Room) -> Result<Arc<Chat>> {
-        let timeline = room.timeline().await.map_err(failed)?;
+    async fn open(self: &Arc<Self>, at: &At, room: &Room) -> Result<Arc<Chat>> {
+        let focus = match &at.root {
+            Some(root) => TimelineFocus::Thread { thread_id: root.clone() },
+            None => TimelineFocus::Live { hide_threaded_events: true },
+        };
+        // Before the thread is opened, which makes the SDK think it knows it.
+        let new = at.root.as_ref().is_some_and(|root| self.held(&At { room: at.room.clone(), root: None }).is_some_and(|parent| {
+            let view = parent.view.lock().unwrap();
+            view.position_of(root).and_then(|i| view.items[i].as_event()).is_some_and(|e| e.content().thread_summary().is_none_or(|s| s.num_replies == 0))
+        }));
+        let timeline = room.timeline_builder().with_focus(focus).build().await.map_err(failed)?;
         let (items, mut changes) = timeline.subscribe().await;
         let mut keys = Keys::default();
         items.iter().for_each(|i| keys.learn(i));
         let chat = Arc::new(Chat {
-            timeline, view: Mutex::new(View { items, keys }), moved: watch::Sender::new(()),
+            at: at.clone(), timeline, view: Mutex::new(View { items, keys, root: at.root.clone(), new }), moved: watch::Sender::new(()),
             loading: false.into(), starved: false.into(),
         });
-        let (s, watched, id) = (self.clone(), chat.clone(), room.room_id().to_owned());
+        let (s, watched) = (self.clone(), chat.clone());
         self.spawn(async move {
             s.complete_quotes(&watched);
             s.take_back_refused(&watched);
@@ -475,13 +774,17 @@ impl Session {
                 watched.moved.send_replace(());
                 s.complete_quotes(&watched);
                 s.take_back_refused(&watched);
-                s.events.changed(&s.id, id.as_str());
+                s.changed(&watched.at);
             }
         });
+        if at.root.is_some() {
+            // Its room is open already, or is about to be.
+            return Ok(chat);
+        }
         let (s, watched, room) = (self.clone(), chat.clone(), room.clone());
         self.spawn(async move {
             // A subscribed room syncs whole, not just its newest message.
-            let open: Vec<_> = s.chats.lock().unwrap().keys().cloned().collect();
+            let open: Vec<_> = s.chats.lock().unwrap().keys().filter(|at| at.root.is_none()).map(|at| at.room.clone()).collect();
             s.sync.room_list_service().set_room_subscriptions(&open.iter().map(|id| &**id).collect::<Vec<_>>()).await;
             if !room.are_members_synced() {
                 watched.timeline.fetch_members().await;
@@ -535,11 +838,11 @@ impl Session {
         }
     }
 
-    fn load_older(self: &Arc<Self>, room: &Room, chat: &Arc<Chat>) {
+    fn load_older(self: &Arc<Self>, chat: &Arc<Chat>) {
         if chat.loading.swap(true, Ordering::SeqCst) {
             return;
         }
-        let (s, chat, id) = (self.clone(), chat.clone(), room.room_id().to_owned());
+        let (s, chat) = (self.clone(), chat.clone());
         self.spawn(async move {
             let count = async || chat.timeline.items().await.iter().filter(|i| i.as_event().is_some()).count();
             let before = count().await;
@@ -553,45 +856,90 @@ impl Session {
             };
             chat.starved.store(!arrived, Ordering::SeqCst);
             chat.loading.store(false, Ordering::SeqCst);
-            if arrived {
-                s.events.changed(&s.id, id.as_str());
+            // Those who have left are told that there is nothing more.
+            if arrived || s.client.get_room(&chat.at.room).is_none_or(|r| r.state() != RoomState::Joined) {
+                s.events.changed(&s.id, &chat.at.to_string());
             }
         });
     }
 
-    fn mark_read(self: &Arc<Self>, room: &Room, chat: &Chat, key: &str) -> Result<()> {
-        let read = {
+    fn mark_read(self: &Arc<Self>, at: &At, room: &Room, chat: &Chat, key: &str) -> Result<()> {
+        let event = {
             let view = chat.view.lock().unwrap();
-            let at = view.position(key).ok_or_else(|| Error::new(Code::NotFound, "no such message"))?;
+            let last = view.position(key).ok_or_else(|| Error::new(Code::NotFound, "no such message"))?;
             // The message itself may still be on its way out.
-            let Some(ev) = view.items.iter().take(at + 1).rev().filter_map(|i| i.as_event()).find(|e| e.event_id().is_some()) else { return Ok(()) };
-            let later = view.items.iter().skip(at + 1).filter_map(|i| i.as_event());
-            Read {
-                event: ev.event_id().expect("just checked").to_owned(),
-                timestamp_ms: view.items.iter().filter_map(|i| i.as_event()).map(|e| e.timestamp().0.into()).max().unwrap_or(0),
-                left: later.filter(|e| !e.is_own() && e.content().is_message()).count() as u32,
-                told_server: false,
-            }
+            view.rows().rev().skip_while(|(i, _)| *i > last).find_map(|(_, e)| e.event_id()).map(ToOwned::to_owned)
         };
-        self.read.lock().unwrap().insert(room.room_id().to_owned(), read);
+        if let Some(event) = event {
+            self.read.lock().unwrap().insert(at.clone(), Read { event, told_server: false });
+        }
+        if at.root.is_none() && room.state() == RoomState::Joined && self.marks.lock().unwrap().get(&at.room).copied().unwrap_or(room.is_marked_unread()) {
+            self.mark(room, false);
+        }
         self.events.conversations_changed(&self.id);
-        let (s, room) = (self.clone(), room.clone());
-        self.spawn(async move { s.tell_read(&room).await });
+        if at.root.is_some() {
+            self.events.changed(&self.id, at.room.as_str());
+        }
+        let (s, at, room) = (self.clone(), at.clone(), room.clone());
+        self.spawn(async move { s.tell_read(&at, &room).await });
         Ok(())
     }
 
-    async fn tell_read(&self, room: &Room) {
-        let pending = |s: &Self| s.read.lock().unwrap().get(room.room_id()).filter(|r| !r.told_server).map(|r| r.event.clone());
-        let Some(event) = pending(self) else { return };
-        let receipts = Receipts::new().fully_read_marker(event.clone()).public_read_receipt(event.clone());
-        if room.send_multiple_receipts(receipts).await.is_ok() {
-            if room.is_marked_unread() {
-                let _ = room.set_unread_flag(false).await;
-            }
-            if let Some(read) = self.read.lock().unwrap().get_mut(room.room_id()).filter(|r| r.event == event) {
-                read.told_server = true;
+    async fn tell_read(&self, at: &At, room: &Room) {
+        let Some(event) = self.read.lock().unwrap().get(at).filter(|r| !r.told_server).map(|r| r.event.clone()) else { return };
+        // Others never see a private one, but our own devices do.
+        let receipt = if self.receipts.load(Ordering::SeqCst) { ReceiptType::Read } else { ReceiptType::ReadPrivate };
+        let thread = at.root.clone().map_or(ReceiptThread::Main, ReceiptThread::Thread);
+        let mut told = room.send_single_receipt(receipt, thread, event.clone()).await.is_ok();
+        if at.root.is_none() {
+            told &= room.send_single_receipt(ReceiptType::FullyRead, ReceiptThread::Unthreaded, event.clone()).await.is_ok();
+        }
+        if told && let Some(read) = self.read.lock().unwrap().get_mut(at).filter(|r| r.event == event) {
+            read.told_server = true;
+        }
+    }
+
+    fn mark(self: &Arc<Self>, room: &Room, on: bool) {
+        self.marks.lock().unwrap().insert(room.room_id().to_owned(), on);
+        self.events.conversations_changed(&self.id);
+        let (s, room) = (self.clone(), room.clone());
+        self.spawn(async move { s.tell_mark(&room).await });
+    }
+
+    async fn tell_mark(&self, room: &Room) {
+        let _one = self.telling.lock().await;
+        let Some(on) = self.marks.lock().unwrap().get(room.room_id()).copied() else { return };
+        // From here on another client's change counts again. Sync brings our own within moments.
+        if room.set_unread_flag(on).await.is_ok() {
+            let _ = timeout(LOCAL, async {
+                while room.is_marked_unread() != on {
+                    sleep(Duration::from_millis(50)).await;
+                }
+            }).await;
+            self.refresh(room.room_id(), now_ms()).await;
+            let mut marks = self.marks.lock().unwrap();
+            if marks.get(room.room_id()) == Some(&on) {
+                marks.remove(room.room_id());
             }
         }
+    }
+
+    pub fn receipts(&self) -> bool {
+        self.receipts.load(Ordering::SeqCst)
+    }
+
+    pub fn set_receipts(&self, on: bool) {
+        self.receipts.store(on, Ordering::SeqCst);
+    }
+
+    pub fn device_name(&self) -> Option<String> {
+        self.device_name.lock().unwrap().clone()
+    }
+
+    /// Tries to reach the server now rather than later.
+    pub fn reconnect(self: &Arc<Self>) {
+        let s = self.clone();
+        self.spawn(async move { s.sync.start().await });
     }
 
     /// Starts `work` and waits until the timeline shows its effect. Work that can't finish yet goes on by itself.
@@ -650,10 +998,166 @@ impl Session {
         }
     }
 
+    /// Reads the joined spaces again, and has the server asked about those that changed.
+    async fn refresh_spaces(&self) {
+        let joined = spaces::read(&self.client).await;
+        let (changed, news) = {
+            let mut spaces = self.spaces.lock().unwrap();
+            let before = spaces.outline.clone();
+            (spaces.set_joined(&self.client, joined), spaces.outline != before)
+        };
+        if !changed.is_empty() {
+            self.unasked.lock().unwrap().extend(changed);
+            self.ask.notify_one();
+        }
+        if news {
+            self.events.conversations_changed(&self.id);
+        }
+    }
+
+    async fn watch_spaces(self: Arc<Self>, mut updates: tokio::sync::broadcast::Receiver<matrix_sdk::sync::RoomUpdates>) {
+        loop {
+            let spaces = match updates.recv().await {
+                Ok(update) => {
+                    let known = self.spaces.lock().unwrap().joined();
+                    update.iter_all_room_ids().any(|id| known.contains(id) || self.client.get_room(id).is_some_and(|r| r.is_space()))
+                }
+                Err(RecvError::Lagged(_)) => true,
+                Err(RecvError::Closed) => return,
+            };
+            if spaces {
+                self.refresh_spaces().await;
+            }
+        }
+    }
+
+    /// Asks the server what else is in the joined spaces, one at a time.
+    async fn ask_about_spaces(self: Arc<Self>) {
+        loop {
+            if timeout(SPACES_AGE, self.ask.notified()).await.is_err() {
+                let all = self.spaces.lock().unwrap().joined();
+                self.unasked.lock().unwrap().extend(all);
+            }
+            // Someone arranging a space changes it many times.
+            sleep(Duration::from_millis(500)).await;
+            while self.link() == Link::Online {
+                let Some(id) = self.unasked.lock().unwrap().iter().next().cloned() else { break };
+                self.unasked.lock().unwrap().remove(&id);
+                match timeout(REMOTE, spaces::ask(&self.client, &id)).await {
+                    Ok(Ok(rooms)) => {
+                        let news = {
+                            let mut spaces = self.spaces.lock().unwrap();
+                            let before = spaces.outline.clone();
+                            spaces.set_found(&self.client, id, rooms);
+                            spaces.outline != before
+                        };
+                        if news {
+                            self.events.conversations_changed(&self.id);
+                        }
+                    }
+                    // It won't answer otherwise before long.
+                    Ok(Err(e)) if e.client_api_error_kind().is_some() => {}
+                    // Asked again once back online.
+                    _ => {
+                        self.unasked.lock().unwrap().insert(id);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Follows which threads have unread replies.
+    async fn watch_threads(
+        self: Arc<Self>, mut updates: tokio::sync::broadcast::Receiver<matrix_sdk::sync::RoomUpdates>,
+        mut cache: tokio::sync::broadcast::Receiver<matrix_sdk::event_cache::RoomEventCacheGenericUpdate>,
+    ) {
+        for room in self.client.joined_rooms() {
+            self.refresh_threads(room.room_id()).await;
+        }
+        loop {
+            let mut rooms = HashSet::new();
+            let mut lost = false;
+            let mut wait = Duration::MAX;
+            loop {
+                tokio::select! {
+                    update = updates.recv() => match update {
+                        // The SDK announces new messages, but not that threads were read elsewhere.
+                        Ok(update) => rooms.extend(update.joined.into_iter().filter(|(_, u)| !u.ephemeral.is_empty()).map(|(id, _)| id)),
+                        Err(RecvError::Lagged(_)) => lost = true,
+                        Err(RecvError::Closed) => return,
+                    },
+                    update = cache.recv() => match update {
+                        Ok(update) => { rooms.insert(update.room_id); }
+                        Err(RecvError::Lagged(_)) => lost = true,
+                        Err(RecvError::Closed) => return,
+                    },
+                    // The SDK counts after it announces.
+                    () = sleep(wait) => break,
+                }
+                if wait == Duration::MAX && (lost || !rooms.is_empty()) {
+                    wait = Duration::from_millis(300);
+                }
+            }
+            if lost {
+                rooms.extend(self.client.joined_rooms().iter().map(|r| r.room_id().to_owned()));
+            }
+            for id in rooms {
+                self.refresh_threads(&id).await;
+            }
+        }
+    }
+
+    async fn refresh_threads(&self, id: &RoomId) {
+        let Some(cache) = self.client.event_cache() else { return };
+        let Ok((room, _handles)) = cache.room(id).await else { return };
+        let known = self.threads.lock().unwrap().get(id).cloned().unwrap_or_default();
+        let mut roots: HashSet<OwnedEventId> = known.keys().cloned().collect();
+        roots.extend(room.events().await.unwrap_or_default().iter().filter_map(|e| extract_thread_root(e.raw())));
+        let mut threads = HashMap::new();
+        for root in roots {
+            let Ok(Some(info)) = cache.thread_info(id, &root).await else { continue };
+            let count = |n: u64| n.try_into().unwrap_or(u32::MAX);
+            threads.insert(root, ThreadRow {
+                // The message it hangs from may be counted too.
+                unread: count(info.read_receipts.num_unread).min(info.number_of_replies),
+                mentions: count(info.read_receipts.num_mentions).min(info.number_of_replies),
+                read_to: info.read_receipts.latest_active.map(|r| r.event_id),
+            });
+        }
+        let changed: Vec<_> = threads.iter().filter(|(root, t)| known.get(*root) != Some(t)).map(|(root, _)| root.clone()).collect();
+        if changed.is_empty() {
+            return;
+        }
+        self.threads.lock().unwrap().insert(id.to_owned(), threads);
+        for root in changed {
+            self.events.changed(&self.id, &At { room: id.to_owned(), root: Some(root) }.to_string());
+        }
+        self.events.changed(&self.id, id.as_str());
+        self.events.conversations_changed(&self.id);
+        self.remember_threads().await;
+    }
+
+    /// The SDK can't list the threads it knows, so those with unread replies are noted in its store, for the next start.
+    async fn remember_threads(&self) {
+        let unread: HashMap<OwnedRoomId, Vec<OwnedEventId>> = self.threads.lock().unwrap().iter()
+            .map(|(id, threads)| (id.clone(), threads.iter().filter(|(_, t)| t.unread > 0).map(|(root, _)| root.clone()).collect::<Vec<_>>()))
+            .filter(|(_, roots)| !roots.is_empty()).collect();
+        if let Ok(json) = serde_json::to_vec(&unread) {
+            let _ = self.client.state_store().set_custom_value(UNREAD_THREADS, json).await;
+        }
+    }
+
+    async fn recall_threads(&self) {
+        let Ok(Some(json)) = self.client.state_store().get_custom_value(UNREAD_THREADS).await else { return };
+        let unread: HashMap<OwnedRoomId, Vec<OwnedEventId>> = serde_json::from_slice(&json).unwrap_or_default();
+        *self.threads.lock().unwrap() = unread.into_iter().map(|(id, roots)| (id, roots.into_iter().map(|r| (r, ThreadRow::default())).collect())).collect();
+    }
+
     /// Reads one room's row again. Answers whether it changed.
     async fn refresh(&self, id: &RoomId, first_seen: u64) -> bool {
         let row = match self.client.get_room(id) {
-            Some(room) if matches!(room.state(), RoomState::Joined | RoomState::Invited) && !room.is_space() => {
+            Some(room) if self.listed(&room).await => {
                 let known = self.rows.lock().unwrap().get(id).map(|r| r.conversation.activity_ms);
                 Some(self.row(&room, known.unwrap_or(first_seen)).await)
             }
@@ -667,57 +1171,86 @@ impl Session {
         before != row
     }
 
+    /// Joined rooms, invites, and rooms someone else put us out of. A joined space is in `spaces`.
+    async fn listed(&self, room: &Room) -> bool {
+        match room.state() {
+            RoomState::Joined => !room.is_space(),
+            RoomState::Invited => true,
+            RoomState::Knocked => false,
+            RoomState::Left | RoomState::Banned => !room.is_space() && put_out(room, &self.me).await.is_some(),
+        }
+    }
+
     async fn row(&self, room: &Room, otherwise: u64) -> Row {
         let direct = room.is_direct().await.unwrap_or(false);
+        let peer = if direct { peer(room, &self.me).await } else { None };
         let (activity, preview) = match room.latest_event().await {
             LatestEventValue::Remote { timestamp, sender, is_own, profile, content } => {
-                let who = if is_own { Some("You".into()) } else if direct { None } else { Some(translate::name(&profile).unwrap_or_else(|| sender.to_string())) };
+                let who = if is_own { Some("You".into()) } else if direct { None } else { Some(translate::name(&profile, &sender).unwrap_or_else(|| sender.to_string())) };
                 (Some(timestamp), translate::preview(&content).map(|p| who.map_or(p.clone(), |w| format!("{w}: {p}"))))
             }
             LatestEventValue::Local { timestamp, content, .. } => (Some(timestamp), translate::preview(&content).map(|p| format!("You: {p}"))),
             LatestEventValue::RemoteInvite { inviter, inviter_profile } =>
-                (None, inviter.map(|i| format!("Invited by {}", translate::name(&inviter_profile).map_or(i.to_string(), |n| format!("{n} ({i})"))))),
+                (None, inviter.map(|i| format!("Invited by {}", translate::name(&inviter_profile, &i).map_or(i.to_string(), |n| format!("{n} ({i})"))))),
             LatestEventValue::None => (None, None),
         };
         let invited = room.state() == RoomState::Invited;
         let levels = room.power_levels().await.ok();
         let may_write = levels.as_ref().is_none_or(|l| l.user_can_send_message(&self.me, MessageLikeEventType::RoomMessage));
+        let joined = room.state() == RoomState::Joined;
         let state = if invited {
             ConversationState::Invited
+        } else if !joined {
+            ConversationState::Ended(put_out(room, &self.me).await.unwrap_or_default())
         } else if room.is_tombstoned() {
-            ConversationState::ReadOnly("This room has moved to another one.".into())
+            ConversationState::Ended("This room has moved to another one.".into())
         } else if !may_write {
             ConversationState::ReadOnly("You aren't allowed to write here.".into())
         } else {
             ConversationState::Joined
         };
         let security = match room.encryption_state() {
-            EncryptionState::Encrypted => "End-to-end encrypted",
-            EncryptionState::NotEncrypted => "Not encrypted: the servers can read it",
-            EncryptionState::Unknown => "Not known yet whether this is encrypted",
+            _ if room.is_space() => "A space: it holds rooms, not messages",
+            EncryptionState::Encrypted => ENCRYPTED,
+            EncryptionState::NotEncrypted => NOT_ENCRYPTED,
+            EncryptionState::Unknown => UNKNOWN,
         };
-        let unread = room.num_unread_messages().max(room.unread_notification_counts().notification_count).max(room.is_marked_unread().into());
+        // The server's own counts would include threads, and can't tell what is said in encrypted rooms.
+        let count = |n: u64| if invited { 1 } else if joined { n.try_into().unwrap_or(u32::MAX) } else { 0 };
         Row {
             conversation: Conversation {
                 id: room.room_id().to_string(),
-                name: room.display_name().await.map(|n| n.to_string()).unwrap_or_default(),
-                direct,
+                name: match room.display_name().await {
+                    Ok(RoomDisplayName::Named(name) | RoomDisplayName::Aliased(name)) => name,
+                    // A direct chat is called what the other person is.
+                    _ if direct => peer.as_ref().and_then(|p| p.1.clone()).unwrap_or_default(),
+                    // Made of its members' names, as the specification says.
+                    Ok(RoomDisplayName::Calculated(name)) => name,
+                    _ => String::new(),
+                },
+                // `conversations` knows about spaces.
+                kind: if direct { Kind::Direct } else if room.is_public() == Some(true) { Kind::Channel } else { Kind::Group },
+                peer: peer.map(|p| p.0.to_string()),
                 security: security.into(),
-                unread: if invited { 1 } else { unread.try_into().unwrap_or(u32::MAX) },
+                unread: count(room.num_unread_messages()),
+                mentions: count(room.num_unread_mentions()),
+                unread_threads: 0,
+                marked_unread: joined && room.is_marked_unread(),
                 activity_ms: activity.map_or(if invited && otherwise == 0 { now_ms() } else { otherwise }, |t| t.0.into()),
                 preview,
                 state,
             },
             rights: Rights {
-                write: !invited && !room.is_tombstoned() && may_write,
+                write: joined && !room.is_tombstoned() && may_write,
                 delete_others: levels.is_some_and(|l| l.user_can_redact_event_of_other(&self.me)),
+                threads: true,
             },
         }
     }
 
     async fn watch_rooms(self: Arc<Self>, mut updates: tokio::sync::broadcast::Receiver<matrix_sdk_base::RoomInfoNotableUpdate>) {
         loop {
-            let mut ids = std::collections::HashSet::new();
+            let mut ids = HashSet::new();
             let mut lost = false;
             // One sync response updates many rooms.
             let mut next = updates.recv().await;
@@ -817,17 +1350,29 @@ impl Session {
             *self.name.lock().unwrap() = Some(name);
             self.events.accounts_changed();
         }
-        let chats: Vec<_> = self.chats.lock().unwrap().iter().filter_map(|(id, c)| Some((id.clone(), c.get()?.clone()))).collect();
-        for (id, chat) in chats {
-            let Some(room) = self.client.get_room(&id) else { continue };
+        if self.device_name.lock().unwrap().is_none() && let Some(id) = self.client.device_id()
+            && let Ok(device) = self.client.send(get_device::v3::Request::new(id.to_owned())).await
+        {
+            *self.device_name.lock().unwrap() = device.device.display_name;
+            self.events.settings_changed();
+        }
+        self.ask.notify_one();
+        let chats: Vec<_> = self.chats.lock().unwrap().values().filter_map(|c| c.get().cloned()).collect();
+        for chat in chats {
             self.complete_quotes(&chat);
             if chat.starved.load(Ordering::SeqCst) {
-                self.load_older(&room, &chat);
+                self.load_older(&chat);
             }
         }
-        let unread: Vec<_> = self.read.lock().unwrap().keys().cloned().collect();
-        for room in unread.iter().filter_map(|id| self.client.get_room(id)) {
-            self.tell_read(&room).await;
+        let read: Vec<_> = self.read.lock().unwrap().keys().cloned().collect();
+        for at in read {
+            if let Some(room) = self.client.get_room(&at.room) {
+                self.tell_read(&at, &room).await;
+            }
+        }
+        let marks: Vec<_> = self.marks.lock().unwrap().keys().cloned().collect();
+        for room in marks.iter().filter_map(|id| self.client.get_room(id)) {
+            self.tell_mark(&room).await;
         }
     }
 
@@ -867,4 +1412,39 @@ impl Session {
 async fn invited_by(room: &Room, user: &UserId) -> bool {
     room.is_direct().await.unwrap_or(false)
         && room.invite_details().await.is_ok_and(|i| i.inviter_id == user)
+}
+
+/// The other person in a direct chat, and their name.
+async fn peer(room: &Room, me: &UserId) -> Option<(OwnedUserId, Option<String>)> {
+    let id = match room.state() {
+        RoomState::Invited => room.invite_details().await.ok()?.inviter_id,
+        _ => {
+            let targets = room.direct_targets();
+            let mut others = targets.iter().filter_map(|t| t.as_user_id()).filter(|u| *u != me);
+            // With several people there is no other one.
+            let first = others.next()?.to_owned();
+            if others.next().is_some() {
+                return None;
+            }
+            first
+        }
+    };
+    let member = room.get_member_no_sync(&id).await.ok().flatten();
+    let name = member.and_then(|m| translate::real_name(m.display_name(), &id));
+    Some((id, name))
+}
+
+/// Why we are no longer in a room we had joined, if that was someone else's doing.
+async fn put_out(room: &Room, me: &UserId) -> Option<String> {
+    let member = room.get_member_no_sync(me).await.ok().flatten()?;
+    let MemberEvent::Sync(SyncStateEvent::Original(event)) = &**member.event() else { return None };
+    // An invite that was withdrawn leaves nothing to show.
+    let was_in = event.unsigned.prev_content.as_ref().is_some_and(|p| p.membership == MembershipState::Join);
+    if event.sender == me || !was_in {
+        return None;
+    }
+    Some(match event.content.membership {
+        MembershipState::Ban => "You were banned from this room.".into(),
+        _ => "You were removed from this room.".into(),
+    })
 }

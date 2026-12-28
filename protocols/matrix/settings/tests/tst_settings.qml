@@ -47,13 +47,14 @@ TestCase {
     Component { id: apps; Main {} }
 
     function none(login, more) {
-        return Object.assign({ account: null, login: login || { step: "server" }, busy: null, error: null, key_in: "keyring" }, more)
+        return Object.assign({ account: null, login: login || { step: "server" }, busy: null, error: null, key_in: "keyring", in_hub: false }, more)
     }
 
     function some(account, more) {
         return none(null, Object.assign({ account: Object.assign({
             id: "@me:example.org", name: null, state: { type: "online" }, open: true, homeserver: "https://example.org/",
-            device: "DEV", method: "password", verified: true, recovery: "done" }, account) }, more))
+            device: "DEV", method: "password", verified: true, recovery: "done",
+            device_name: "Hurdling Cats", verification: null, receipts: true }, account) }, more))
     }
 
     function start(settings) {
@@ -127,6 +128,79 @@ TestCase {
         compare(shown("recoveryKey").text, "")
     }
 
+    function test_emoji_verification() {
+        start(some({ verified: false, recovery: "none" }))
+        press("verify")
+        compare(bridge.calls.pop(), ["verify"])
+        bridge.now(some({ verified: false, verification: { step: "waiting" } }))
+        verify(!shown("verify"))
+        press("cancelVerification")
+        compare(bridge.calls.pop(), ["verify_cancel"])
+        bridge.now(some({ verified: false, verification: { step: "asked", device: "Element\u202e (ABC)" } }))
+        verify(shown("verification").message.startsWith("Element  (ABC)"))
+        press("acceptVerification")
+        compare(bridge.calls.pop(), ["verify"])
+        verify(!shown("match"))
+        bridge.now(comparing())
+        compare(shown("emoji").children.filter(c => c.modelData).map(c => c.children[1].text).join(), "Cat,Cat,Cat,Cat,Cat,Cat,Cat")
+        press("match")
+        compare(bridge.calls.pop(), ["verify_match", true])
+        press("noMatch")
+        compare(bridge.calls.pop(), ["verify_match", false])
+        bridge.now(some({ verified: false, verification: { step: "failed", why: "It took too long." } }))
+        compare(shown("verification").message, "It took too long.")
+        // A verified device can still be asked to verify a new one.
+        bridge.now(some({ verification: { step: "asked", device: "New" } }))
+        verify(shown("acceptVerification"))
+        bridge.now(some())
+        verify(!shown("verification"))
+        verify(!shown("verify"))
+    }
+
+    function comparing() {
+        return some({ verified: false, verification: { step: "compare", emoji: Array(7).fill({ symbol: "🐱", name: "Cat" }) } })
+    }
+
+    function test_receipts_show_what_the_adapter_says() {
+        start(some())
+        const receipts = shown("receipts")
+        verify(receipts.checked)
+        bridge.refusal = "This couldn't be saved."
+        receipts.toggle()
+        receipts.toggled()
+        compare(bridge.calls.pop(), ["set_receipts", false])
+        verify(receipts.checked)
+        bridge.now(some({ receipts: false }))
+        verify(!receipts.checked)
+    }
+
+    function test_a_new_room_keeps_what_was_typed_when_refused() {
+        start(some())
+        verify(!shown("createRoom").enabled)
+        shown("roomName").text = "Vet visits"
+        shown("invite").text = "bob"
+        bridge.refusal = "bob isn't a Matrix address."
+        press("createRoom")
+        compare(shown("invite").text, "bob")
+        compare(shown("error").message, "bob isn't a Matrix address.")
+        bridge.refusal = null
+        shown("invite").text = "@bob:example.org"
+        press("createRoom")
+        compare(bridge.calls.pop(), ["create_room", "Vet visits", "@bob:example.org"])
+        compare(shown("roomName").text, "")
+        compare(shown("error"), null)
+    }
+
+    function test_offline_can_be_tried_now() {
+        start(some())
+        compare(shown("id").text, "@me:example.org")
+        verify(!shown("tryNow"))
+        bridge.now(some({ state: { type: "offline", value: "The server can't be reached." } }))
+        compare(shown("state").text, "The server can't be reached.")
+        press("tryNow")
+        compare(bridge.calls.pop(), ["retry"])
+    }
+
     function test_a_key_in_a_file_is_said() {
         start(some({}, { key_in: "file" }))
         verify(shown("keyInFile"))
@@ -162,6 +236,9 @@ TestCase {
         compare(bridge.requests[0].params, { module: "hurdling_cats_matrix_module" })
         bridge.requests[0].done({ ok: false, error: "cancelled" })
         compare(shown("connected").text, "Not connected: you cancelled.")
+        bridge.now(some({}, { in_hub: true }))
+        verify(!shown("register"))
+        compare(shown("connected").text, "Connected")
     }
 
     function test_a_request_for_an_account_is_answered_once_logged_in() {
@@ -204,7 +281,8 @@ TestCase {
         for (const s of [none(), none({ step: "ready", homeserver: "https://example.org/", method: "password", user: "" }),
                          none({ step: "ready", homeserver: "https://example.org/", method: "oauth", user: "" }),
                          none({ step: "approve", homeserver: "h", url: "https://example.org/" + "x".repeat(200), code: "AB", expires_ms: 0 }),
-                         some({ verified: false, recovery: "needed" }, { key_in: "file" })]) {
+                         some({ verified: false, recovery: "needed" }, { key_in: "file" }), comparing(),
+                         some({ verified: false, device_name: "x".repeat(80), verification: { step: "asked", device: "Element on a phone (ABCDEFGHIJ)" } })]) {
             bridge.now(s)
             waitForRendering(app)
             wide(app)

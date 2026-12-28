@@ -37,10 +37,15 @@ impl Keys {
 pub struct Rights {
     pub write: bool,
     pub delete_others: bool,
+    /// Whether messages here can have threads: those in a thread can't.
+    pub threads: bool,
 }
 
-/// The messages among `items[range]`.
-pub fn messages<'a, I>(items: I, range: std::ops::Range<usize>, keys: &Keys, me: &UserId, rights: Rights) -> Vec<Message>
+/// The messages among `items[range]`, or only those that `thread` finds one for.
+pub fn messages<'a, I>(
+    items: I, range: std::ops::Range<usize>, keys: &Keys, me: &UserId, rights: Rights, threads_only: bool,
+    thread: &dyn Fn(&EventTimelineItem) -> Option<Thread>,
+) -> Vec<Message>
 where
     I: DoubleEndedIterator<Item = &'a Arc<TimelineItem>> + ExactSizeIterator + Clone,
 {
@@ -57,13 +62,19 @@ where
         if !range.contains(&i) {
             continue;
         }
+        let thread = thread(ev);
+        if threads_only && thread.is_none() {
+            continue;
+        }
         let (body, edited) = body(ev.content());
         let reply_to = ev.content().in_reply_to().map(|r| {
             let (sender, preview) = match &r.event {
                 TimelineDetails::Ready(e) => (Some(e.sender.to_string()), preview(&e.content)),
                 _ => (None, None),
             };
-            let held = items.clone().any(|i| i.as_event().and_then(|e| e.event_id()) == Some(&*r.event_id));
+            let held = items.clone().filter_map(|i| i.as_event())
+                // What a thread hangs from isn't in it.
+                .any(|e| e.event_id() == Some(&*r.event_id) && (rights.threads || e.content().thread_root().is_some()));
             Quote { key: held.then(|| keys.of_event(&r.event_id)), sender, preview }
         });
         let reactions = ev.reactions().iter()
@@ -71,7 +82,7 @@ where
             .collect();
         messages.push(Message {
             key: keys.of(ev),
-            sender: Sender { address: ev.sender().to_string(), name: name(ev.sender_profile()), me: ev.is_own() },
+            sender: Sender { address: ev.sender().to_string(), name: name(ev.sender_profile(), ev.sender()), me: ev.is_own() },
             timestamp_ms: ev.timestamp().0.into(),
             body,
             reply_to,
@@ -84,6 +95,7 @@ where
                 Some(EventSendState::Sent { .. }) | None if seen => Sent::Delivered,
                 Some(EventSendState::Sent { .. }) | None => Sent::Accepted,
             }),
+            thread,
             can: can(ev, rights),
         });
     }
@@ -100,6 +112,9 @@ pub fn can(ev: &EventTimelineItem, rights: Rights) -> Vec<Can> {
     let sent = ev.event_id().is_some();
     if sent && ev.can_be_replied_to() {
         can.push(Can::Reply);
+        if rights.threads {
+            can.push(Can::Thread);
+        }
     }
     if sent {
         can.push(Can::React);
@@ -117,11 +132,16 @@ fn is_emote(ev: &EventTimelineItem) -> bool {
     ev.content().as_message().is_some_and(|m| matches!(m.msgtype(), MessageType::Emote(_)))
 }
 
-pub fn name(profile: &TimelineDetails<Profile>) -> Option<String> {
+pub fn name(profile: &TimelineDetails<Profile>, of: &UserId) -> Option<String> {
     match profile {
-        TimelineDetails::Ready(p) => p.display_name.clone(),
+        TimelineDetails::Ready(p) => real_name(p.display_name.as_deref(), of),
         _ => None,
     }
+}
+
+/// Some servers give those without a name their address as one.
+pub fn real_name(name: Option<&str>, of: &UserId) -> Option<String> {
+    name.filter(|n| !n.trim().is_empty() && *n != of).map(Into::into)
 }
 
 fn body(content: &TimelineItemContent) -> (Body, bool) {

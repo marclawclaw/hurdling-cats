@@ -102,7 +102,8 @@ Rectangle {
     Timer {
         interval: 3000
         repeat: true
-        running: root.screen === "starting" || root.busy
+        // Until Hurdling Cats has read our chats too, which we aren't told of.
+        running: root.screen === "starting" || root.busy || (root.connected !== "" && !root.settings.in_hub)
         onTriggered: root.refresh()
     }
 
@@ -355,43 +356,51 @@ Rectangle {
         }
     }
 
+    component Heading: LogosText {
+        Layout.fillWidth: true
+        Layout.topMargin: Theme.spacing.medium
+        font.weight: Theme.typography.weightBold
+        Accessible.role: Accessible.Heading
+    }
+
+    component Note: LogosText {
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        color: Theme.palette.textSecondary
+    }
+
+    component Fact: LogosFormField {
+        property alias text: value.text
+        LogosText {
+            id: value
+            wrapMode: Text.Wrap
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+
     Component {
         id: present
         LogosFormLayout {
             id: form
             readonly property var account: root.account || ({ state: {} })
+            readonly property var verification: account.verification || ({ step: "" })
+            readonly property bool locked: account.verified === false || account.recovery === "needed"
             property bool leaving: false
 
-            component Fact: LogosFormField {
-                property alias text: value.text
-                LogosText {
-                    id: value
-                    wrapMode: Text.Wrap
-                    verticalAlignment: Text.AlignVCenter
+            Heading { text: "Account" }
+            LogosFormField {
+                label: "Your address"
+                help: "Give it to people who should be able to write to you."
+                LogosCopyableText {
+                    objectName: "id"
+                    text: root.clean(form.account.id)
                 }
             }
-
-            rightActions: [
-                LogosButton {
-                    objectName: "register"
-                    text: "Add to Hurdling Cats"
-                    variant: LogosButton.Variant.Primary
-                    onClicked: root.register()
-                }
-            ]
-            leftActions: [
-                LogosButton {
-                    objectName: "logOut"
-                    visible: !form.leaving
-                    enabled: !root.busy
-                    text: "Log out…"
-                    onClicked: form.leaving = true
-                }
-            ]
-
             Fact {
-                label: "Account"
-                text: root.clean(form.account.id)
+                objectName: "name"
+                visible: text !== ""
+                label: "Your name"
+                text: root.clean(form.account.name)
             }
             Fact {
                 objectName: "state"
@@ -399,13 +408,37 @@ Rectangle {
                 text: ({ online: "Connected", connecting: "Connecting…" })[form.account.state.type]
                       || root.clean(form.account.state.value)
             }
-            Fact {
-                label: "Server"
-                text: root.clean(form.account.homeserver)
+            Row {
+                visible: form.account.state.type === "offline"
+                LogosButton {
+                    objectName: "tryNow"
+                    text: "Try now"
+                    onClicked: root.act("retry")
+                }
             }
+
+            Heading { text: "Hurdling Cats" }
+            Row {
+                visible: !root.settings || !root.settings.in_hub
+                LogosButton {
+                    objectName: "register"
+                    text: "Add to Hurdling Cats"
+                    variant: LogosButton.Variant.Primary
+                    onClicked: root.register()
+                }
+            }
+            Note {
+                objectName: "connected"
+                visible: text !== ""
+                text: root.settings && root.settings.in_hub ? "Connected" : root.connected
+            }
+
+            Heading { text: "Security" }
             Fact {
+                objectName: "device"
                 label: "This device"
-                text: root.clean(form.account.device) + ", logged in with " + (form.account.method === "oauth" ? "a browser" : "a password")
+                text: (root.clean(form.account.device_name) || "No name") + " (" + root.clean(form.account.device) + "), logged in with "
+                      + (form.account.method === "oauth" ? "a browser" : "a password")
             }
             Fact {
                 objectName: "verified"
@@ -416,35 +449,98 @@ Rectangle {
             }
 
             LogosNotice {
-                objectName: "recoverySection"
+                objectName: "verification"
                 Layout.fillWidth: true
-                shown: form.account.verified === false || form.account.recovery === "needed"
-                severity: LogosNotice.Warning
-                title: "Enter your recovery key"
-                message: form.account.recovery === "none"
-                    ? "Your account has no recovery key. Set one up in another Matrix app you are logged in to, such as Element, then enter it here."
-                    : "It verifies this device and fetches the keys of your old messages. It is not kept."
+                shown: form.verification.step !== ""
+                severity: form.verification.step === "failed" ? LogosNotice.Error : LogosNotice.Info
+                title: ({
+                    asked: "Another device asks to verify", waiting: "Waiting for the other device", compare: "Do both devices show these emoji?",
+                    matched: "Waiting for the other device", failed: "Not verified"
+                })[form.verification.step] || ""
+                message: ({
+                    asked: root.clean(form.verification.device) + " is logged in to your account. Go on only if you started this there.",
+                    waiting: "Accept it in the other Matrix app you are logged in to.",
+                    compare: "The same ones, in the same order. If they differ, someone may be interfering.",
+                    matched: "Say that they match on the other device too.",
+                    failed: root.clean(form.verification.why)
+                })[form.verification.step] || ""
+                actions: [
+                    LogosButton {
+                        objectName: "acceptVerification"
+                        visible: form.verification.step === "asked"
+                        text: "Go on"
+                        variant: LogosButton.Variant.Primary
+                        onClicked: root.act("verify")
+                    },
+                    LogosButton {
+                        objectName: "match"
+                        visible: form.verification.step === "compare"
+                        text: "They match"
+                        variant: LogosButton.Variant.Primary
+                        onClicked: root.act("verify_match", [true])
+                    },
+                    LogosButton {
+                        objectName: "noMatch"
+                        visible: form.verification.step === "compare"
+                        text: "They don't match"
+                        onClicked: root.act("verify_match", [false])
+                    },
+                    LogosButton {
+                        objectName: "cancelVerification"
+                        visible: form.verification.step !== "compare"
+                        text: form.verification.step === "failed" ? "Close" : "Cancel"
+                        onClicked: root.act("verify_cancel")
+                    }
+                ]
+            }
+            Flow {
+                objectName: "emoji"
+                Layout.fillWidth: true
+                visible: form.verification.step === "compare"
+                spacing: Theme.spacing.large
+                Repeater {
+                    model: form.verification.emoji || []
+                    ColumnLayout {
+                        required property var modelData
+                        LogosText {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: modelData.symbol
+                            font.pixelSize: 2 * Theme.typography.titleText
+                        }
+                        LogosText {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: modelData.name
+                        }
+                    }
+                }
+            }
+            Row {
+                visible: form.account.verified === false && form.verification.step === ""
+                LogosButton {
+                    objectName: "verify"
+                    enabled: form.account.state.type !== "offline"
+                    text: "Verify with another device"
+                    onClicked: root.act("verify")
+                }
             }
             LogosFormField {
-                visible: form.account.verified === false || form.account.recovery === "needed"
+                visible: form.locked
                 label: "Recovery key"
+                help: form.account.recovery === "none"
+                    ? "Your account has none. You can set one up in another Matrix app you are logged in to, such as Element, then enter it here."
+                    : "It verifies this device and fetches the keys of your old messages. It is not kept."
                 LogosTextField {
                     id: recoveryKey
                     objectName: "recoveryKey"
                     echoMode: TextInput.Password
                 }
             }
-            RowLayout {
-                visible: form.account.verified === false || form.account.recovery === "needed"
-                Item {
-                    visible: form.labelsBeside
-                    Layout.fillWidth: true
-                }
+            Row {
+                visible: form.locked
                 LogosButton {
                     objectName: "recover"
-                    Layout.fillWidth: !form.labelsBeside
                     enabled: !root.busy && recoveryKey.text.trim() !== ""
-                    text: "Verify this device"
+                    text: "Use recovery key"
                     onClicked: {
                         var typed = recoveryKey.text
                         recoveryKey.text = ""
@@ -452,7 +548,82 @@ Rectangle {
                     }
                 }
             }
+            Note {
+                objectName: "keyInKeyring"
+                visible: root.settings !== null && root.settings.key_in === "keyring"
+                text: "Your login and messages are encrypted on this computer, with the key in the system keyring."
+            }
 
+            Heading { text: "Privacy" }
+            LogosSwitch {
+                objectName: "receipts"
+                text: "Send read receipts"
+                checked: form.account.receipts === true
+                onToggled: {
+                    root.act("set_receipts", [checked])
+                    // What the adapter says counts, not what was clicked.
+                    checked = Qt.binding(() => form.account.receipts === true)
+                }
+            }
+            Note { text: "When off, nobody is told what you have read. Your other devices still are." }
+
+            Heading { text: "Network" }
+            Fact {
+                objectName: "homeserver"
+                label: "Homeserver"
+                text: root.clean(form.account.homeserver)
+            }
+
+            Heading { text: "Groups" }
+            LogosFormField {
+                label: "New room"
+                help: "Encrypted and by invitation only. Your server and everyone in it see the name."
+                LogosTextField {
+                    id: roomName
+                    objectName: "roomName"
+                }
+            }
+            LogosFormField {
+                label: "Invite"
+                help: "Matrix addresses, with spaces between them. You can leave this empty."
+                LogosTextField {
+                    id: invite
+                    objectName: "invite"
+                    placeholderText: "@friend:example.org"
+                }
+            }
+            Row {
+                LogosButton {
+                    objectName: "createRoom"
+                    enabled: !root.busy && roomName.text.trim() !== ""
+                    text: "Create room"
+                    onClicked: {
+                        root.refused = ""
+                        root.ask("create_room", [roomName.text, invite.text], function () {
+                            roomName.text = ""
+                            invite.text = ""
+                            root.refresh()
+                        })
+                    }
+                }
+            }
+
+            Heading { text: "Good to know" }
+            Note {
+                objectName: "limits"
+                text: "Pictures and files show as their names only. There is room for one Matrix account here."
+            }
+
+            Heading { text: "Leave" }
+            Row {
+                visible: !form.leaving
+                LogosButton {
+                    objectName: "logOut"
+                    enabled: !root.busy
+                    text: "Log out…"
+                    onClicked: form.leaving = true
+                }
+            }
             LogosNotice {
                 objectName: "logOutSection"
                 Layout.fillWidth: true
@@ -467,22 +638,6 @@ Rectangle {
                     LogosButton { objectName: "forceLogOut"; text: "Remove anyway"; enabled: !root.busy; onClicked: root.act("log_out", [true]) },
                     LogosButton { text: "Stay"; onClicked: form.leaving = false }
                 ]
-            }
-
-            LogosText {
-                objectName: "keyInKeyring"
-                visible: root.settings !== null && root.settings.key_in === "keyring"
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                color: Theme.palette.textSecondary
-                text: "Your login and messages are encrypted on this computer, with the key in the system keyring."
-            }
-            LogosText {
-                objectName: "connected"
-                visible: text !== ""
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                text: root.connected
             }
         }
     }

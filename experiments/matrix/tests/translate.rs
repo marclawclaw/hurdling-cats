@@ -13,7 +13,7 @@ use matrix_sdk::ruma::UserId;
 use matrix_sdk_ui::timeline::{RoomExt as _, TimelineItem};
 use std::{sync::Arc, time::Duration};
 
-const RIGHTS: Rights = Rights { write: true, delete_others: false };
+const RIGHTS: Rights = Rights { write: true, delete_others: false, threads: true };
 
 /// The timeline as the adapter follows it: every change seen, none skipped.
 struct Followed<S> {
@@ -26,8 +26,8 @@ impl<S: Stream<Item = Vec<VectorDiff<Arc<TimelineItem>>>> + Unpin> Followed<S> {
     async fn until(&mut self, me: &UserId, ok: impl Fn(&Window) -> bool) -> Window {
         loop {
             self.items.iter().for_each(|i| self.keys.learn(i));
-            let messages = translate::messages(self.items.iter(), 0..self.items.len(), &self.keys, me, RIGHTS);
-            let w = Window { messages, older: Older::More };
+            let messages = translate::messages(self.items.iter(), 0..self.items.len(), &self.keys, me, RIGHTS, false, &|_| None);
+            let w = Window { messages, older: Older::More, read_to: None };
             check::window(&w).unwrap();
             if ok(&w) {
                 return w;

@@ -5,11 +5,16 @@ mod common;
 
 use common::*;
 use hurdling_cats_interface::{contract::*, *};
-use hurdling_cats_matrix::{adapter::{Login, Method, Recovery}, secrets::{self, KeyIn}};
+use hurdling_cats_matrix::{adapter::{Login, Method, Recovery}, verify::Verification, secrets::{self, KeyIn}};
 use futures_util::{StreamExt as _, stream};
 use matrix_sdk::{
     Client, config::SyncSettings, encryption::EncryptionSettings,
-    ruma::{TransactionId, serde::Raw, user_id, api::client::{message::send_message_event, room::create_room, session::logout_all}, events::room::message::RoomMessageEventContent},
+    Room,
+    ruma::{
+        OwnedRoomId, RoomId, TransactionId, serde::Raw, user_id,
+        api::client::{message::send_message_event, room::{Visibility, create_room}, session::logout_all},
+        events::room::message::RoomMessageEventContent,
+    },
 };
 use std::time::{Duration, Instant};
 
@@ -19,7 +24,7 @@ fn an_encrypted_chat_survives_a_restart() {
     let (alice, bob) = (Device::log_in("chat-alice", "alice"), Device::log_in("chat-bob", "bob"));
     let chat = chat(&alice, &bob);
     let c = alice.conversation(&chat).unwrap();
-    assert!(c.direct, "{c:?}");
+    assert_eq!((c.kind, c.peer.as_ref()), (Kind::Direct, Some(&bob.me)), "{c:?}");
 
     let hello = alice.send(&chat, "hello bob");
     let seen = bob.see_text(&chat, "hello bob");
@@ -80,6 +85,8 @@ impl Provider for Settled<'_> {
     fn info(&self) -> Result<Info> { self.0.adapter.info() }
     fn accounts(&self) -> Result<Vec<Account>> { self.0.adapter.accounts() }
     fn conversations(&self, a: &str) -> Result<Vec<Conversation>> { self.0.adapter.conversations(a) }
+    fn spaces(&self, a: &str) -> Result<Vec<Space>> { self.0.adapter.spaces(a) }
+    fn threads(&self, a: &str, c: &str) -> Result<Vec<Message>> { self.0.adapter.threads(a, c) }
     fn members(&self, a: &str, c: &str) -> Result<Vec<Sender>> { self.0.adapter.members(a, c) }
     fn window(&self, a: &str, c: &str, before: Option<&str>, limit: u32) -> Result<Window> { self.0.adapter.window(a, c, before, limit) }
     fn act(&self, a: &str, c: &str, action: Action) -> Result<Option<String>> {
@@ -132,6 +139,12 @@ fn the_adapter_keeps_the_contract() {
     let p = Settled(&alice);
     conformance::reading(&p).unwrap();
     conformance::sending(&p, &alice.me, &chat).unwrap();
+    // A thread is a conversation too, once it has begun.
+    bob.send(&chat, "something to talk about");
+    let root = alice.see_text(&chat, "something to talk about").key;
+    let thread = alice.act(&chat, Action::Thread { key: root }).unwrap();
+    conformance::send_once(&p, &alice.me, &thread).unwrap();
+    conformance::can_matches_act(&p, &alice.me, &thread).unwrap();
     conformance::reading(&p).unwrap();
 }
 
@@ -145,7 +158,13 @@ fn server_process(signal: &str) {
 #[ignore = "needs HOMESERVER"]
 fn no_call_waits_for_a_stuck_server() {
     let (alice, bob) = (Device::log_in("stuck-alice", "alice"), Device::log_in("stuck-bob", "bob"));
-    let chat = chat(&alice, &bob);
+    // Not their usual chat: it has messages this device can't read, for each of which the SDK asks the server
+    // whether there is a key backup before it opens the timeline.
+    alice.adapter.create_room("stuck".into(), bob.me.clone()).unwrap();
+    let find = |d: &Device| d.adapter.conversations(&d.me).unwrap().into_iter().find(|c| c.name == "stuck");
+    let chat = until("the invite", || find(&bob)).id;
+    bob.adapter.accept_invite(&bob.me, &chat).unwrap();
+    until("bob to be in", || alice.adapter.members(&alice.me, &chat).ok()?.iter().any(|m| m.address == bob.me).then_some(()));
     bob.send(&chat, "before");
     let first = alice.see_text(&chat, "before");
     // The rest of the history, so that nothing is being fetched when the server stops.
@@ -420,4 +439,301 @@ fn a_message_the_server_refuses_and_a_room_that_may_only_be_read() {
     let send = Action::Send { text: "me too".into(), reply_to: None, request: "x".into() };
     assert_eq!(bob.adapter.act(&bob.me, &news, send).unwrap_err().code, Code::NotPossible);
     conformance::closed_offer_nothing(&bob.adapter).unwrap();
+}
+
+#[test]
+#[ignore = "needs HOMESERVER"]
+fn threads_are_conversations_of_their_own() {
+    let (alice, bob) = (Device::log_in("thread-alice", "alice"), Device::log_in("thread-bob", "bob"));
+    let bob2 = Device::log_in("thread-bob-2", "bob");
+    let chat = chat(&alice, &bob);
+    alice.send(&chat, "who feeds the cats?");
+    let root = bob.see_text(&chat, "who feeds the cats?");
+    bob.act(&chat, Action::MarkRead { key: root.key.clone() });
+    let thread = bob.act(&chat, Action::Thread { key: root.key.clone() }).unwrap();
+    assert!(bob.window(&thread).messages.is_empty());
+    assert!(bob.window(&chat).messages.iter().all(|m| m.thread.is_none()), "asking for a thread started one");
+    bob.send(&thread, "I do");
+
+    let same = |m: &Message| m.thread.as_ref().is_some_and(|t| t.conversation == thread && t.count == 1 && t.unread == 1);
+    let on = alice.see(&chat, "the thread", same);
+    assert!(says(&on, "who feeds the cats?"));
+    let reply = alice.see_text(&thread, "I do");
+    assert!(alice.window(&chat).messages.iter().all(|m| !says(m, "I do")), "the chat shows what is in its thread");
+    assert!(!reply.can.contains(&Can::Thread) && reply.can.contains(&Can::Reply));
+    assert!(alice.heard.count(&format!("{} {thread}", alice.me)) > 0, "alice was never told of the thread");
+    let c = until("the unread thread", || alice.conversation(&chat).filter(|c| c.unread_threads == 1));
+    assert_eq!((c.unread, c.mentions), (0, 1), "{c:?}");
+
+    // It outlives the adapter, whatever was opened before.
+    drop(alice);
+    let alice = Device::open("thread-alice");
+    until("the unread thread again", || alice.conversation(&chat).filter(|c| c.unread_threads == 1));
+    let listed = alice.adapter.threads(&alice.me, &chat).unwrap();
+    assert_eq!(listed.iter().filter_map(|m| m.thread.as_ref()).map(|t| &t.conversation).collect::<Vec<_>>(), [&thread]);
+    assert!(alice.window(&thread).read_to.is_none());
+    let reply = alice.see_text(&thread, "I do");
+    alice.act(&thread, Action::MarkRead { key: reply.key.clone() });
+    assert_eq!(alice.conversation(&chat).unwrap().unread_threads, 0);
+    assert_eq!(alice.window(&thread).read_to, Some(reply.key.clone()));
+    bob.see(&thread, "that alice read it", |m| m.sent == Some(Sent::Delivered));
+
+    alice.act(&thread, Action::Send { text: "thank you".into(), reply_to: Some(reply.key.clone()), request: "r".into() });
+    let answer = bob.see_text(&thread, "thank you");
+    assert!(answer.reply_to.is_some_and(|q| q.key.is_some()), "a reply in a thread lost what it replies to");
+    for d in [&bob, &bob2] {
+        until("both of bob's devices to have it unread", || d.conversation(&chat).filter(|c| c.unread_threads == 1));
+    }
+    bob.act(&thread, Action::MarkRead { key: answer.key });
+    until("bob's other device to know he read it", || bob2.conversation(&chat).filter(|c| c.unread_threads == 0));
+
+    for i in 0..70 {
+        alice.send(&thread, &format!("cat {i}"));
+    }
+    bob.see_text(&thread, "cat 69");
+    let new = Device::log_in("thread-bob-3", "bob");
+    until("the chat", || new.conversation(&chat));
+    assert_eq!(read_all(&new, &thread), 72);
+    let new_root = new.see(&chat, "the whole thread", |m| m.thread.as_ref().is_some_and(|t| t.conversation == thread && t.count == 72));
+    assert_eq!(new_root.key, root.key);
+    assert_eq!(new.adapter.leave(&new.me, &thread).unwrap_err().code, Code::NotPossible);
+    assert_eq!(new.adapter.members(&new.me, &thread).unwrap().len(), 2);
+}
+
+/// A room of dave's, who runs a plain client.
+async fn make(dave: &Client, name: &str, space: bool, more: serde_json::Value) -> OwnedRoomId {
+    let mut request = create_room::v3::Request::new();
+    request.name = Some(name.into());
+    if space {
+        request.creation_content = Some(Raw::from_json_string(r#"{"type":"m.space"}"#.into()).unwrap());
+    }
+    if more["public"] == true {
+        request.visibility = Visibility::Public;
+        request.preset = Some(create_room::v3::RoomPreset::PublicChat);
+    }
+    if let Some(space) = more["for"].as_str() {
+        let rule = serde_json::json!({"type": "m.room.join_rules", "state_key": "",
+            "content": {"join_rule": "restricted", "allow": [{"type": "m.room_membership", "room_id": space}]}});
+        request.initial_state = vec![Raw::from_json_string(rule.to_string()).unwrap()];
+    }
+    if more["alice"] == true {
+        request.invite = vec![user_id!("@alice:localhost").to_owned()];
+    }
+    dave.send(request).await.unwrap().room_id
+}
+
+async fn state(client: &Client, room: &RoomId, kind: &str, key: &str, content: serde_json::Value) {
+    let url = format!("{}/_matrix/client/v3/rooms/{room}/state/{kind}/{key}", server()).replace('!', "%21");
+    let sent = matrix_sdk::reqwest::Client::new().put(url).bearer_auth(client.access_token().unwrap()).body(content.to_string()).send().await.unwrap();
+    assert!(sent.status().is_success(), "{}", sent.text().await.unwrap());
+}
+
+async fn child(client: &Client, space: &RoomId, room: &RoomId, order: Option<&str>) {
+    let mut content = serde_json::json!({"via": ["localhost"]});
+    if let Some(order) = order {
+        content["order"] = order.into();
+    }
+    state(client, space, "m.space.child", room.as_str(), content).await;
+}
+
+#[test]
+#[ignore = "needs HOMESERVER"]
+fn spaces_hold_what_is_joined_and_what_could_be() {
+    use serde_json::json;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let alice = Device::log_in("space-alice", "alice");
+    let dave = rt.block_on(log_in_plainly("dave"));
+    let (club, projects, rooms) = rt.block_on(async {
+        let club = make(&dave, "Cat club", true, json!({"alice": true})).await;
+        let projects = make(&dave, "Projects", true, json!({"public": true})).await;
+        let general = make(&dave, "general", false, json!({"alice": true})).await;
+        let lobby = make(&dave, "lobby", false, json!({"public": true})).await;
+        let members = make(&dave, "members", false, json!({"for": club})).await;
+        let secret = make(&dave, "secret", false, json!({})).await;
+        let kittens = make(&dave, "kittens", false, json!({"public": true})).await;
+        // Without an order they come last, by when they were added.
+        child(&dave, &club, &members, None).await;
+        child(&dave, &club, &secret, Some("0")).await;
+        child(&dave, &club, &lobby, Some("b")).await;
+        child(&dave, &club, &general, Some("a")).await;
+        child(&dave, &club, &projects, Some("c")).await;
+        child(&dave, &projects, &kittens, None).await;
+        // Spaces may contain each other.
+        child(&dave, &projects, &club, None).await;
+        (club.to_string(), projects.to_string(), [general, lobby, members, secret, kittens].map(|r| r.to_string()))
+    });
+    let [general, lobby, members, secret, kittens] = rooms;
+
+    let invite = until("the invite to the space", || alice.conversation(&club));
+    assert_eq!((invite.state, invite.name.as_str(), invite.unread), (ConversationState::Invited, "Cat club", 1));
+    assert!(alice.adapter.spaces(&alice.me).unwrap().is_empty());
+    until("the invite", || alice.conversation(&general));
+    alice.adapter.accept_invite(&alice.me, &general).unwrap();
+    assert_eq!(alice.conversation(&general).unwrap().kind, Kind::Group);
+    alice.adapter.accept_invite(&alice.me, &club).unwrap();
+    assert!(alice.conversation(&club).is_none(), "a joined space is listed as a conversation");
+
+    let sections = |alice: &Device| {
+        let space = alice.adapter.spaces(&alice.me).ok()?.into_iter().find(|s| s.id == club)?;
+        assert_eq!(space.name, "Cat club");
+        Some(space.sections.into_iter().map(|s| (s.name, s.conversations)).collect::<Vec<_>>())
+    };
+    let expected = vec![(None, vec![general.clone(), lobby.clone(), members.clone()]), (Some("Projects".to_owned()), vec![kittens.clone()])];
+    until("the space with all that is open to alice", || sections(&alice).filter(|s| *s == expected));
+    assert_eq!(alice.conversation(&general).unwrap().kind, Kind::Channel);
+    assert!(alice.conversation(&secret).is_none() && alice.conversation(&projects).is_none());
+    for open in [&lobby, &members, &kittens] {
+        assert_eq!(alice.conversation(open).unwrap().state, ConversationState::Joinable);
+        assert!(alice.window(open).messages.is_empty());
+    }
+    assert_eq!(alice.conversation(&lobby).unwrap().name, "lobby");
+    let send = Action::Send { text: "hi".into(), reply_to: None, request: "x".into() };
+    assert_eq!(alice.adapter.act(&alice.me, &lobby, send).unwrap_err().code, Code::NotPossible);
+    for c in alice.adapter.conversations(&alice.me).unwrap() {
+        read_all(&alice, &c.id);
+    }
+    conformance::reading(&Settled(&alice)).unwrap();
+
+    for open in [&members, &kittens] {
+        alice.adapter.accept_invite(&alice.me, open).unwrap();
+        assert_eq!(alice.conversation(open).unwrap().state, ConversationState::Joined);
+    }
+    assert_eq!(sections(&alice).unwrap(), expected, "joining moved something");
+    alice.send(&kittens, "six weeks old");
+    alice.adapter.leave(&alice.me, &kittens).unwrap();
+    until("the room to be open again", || alice.conversation(&kittens).filter(|c| c.state == ConversationState::Joinable));
+
+    let late = rt.block_on(async {
+        let late = make(&dave, "late", false, json!({"public": true})).await;
+        child(&dave, &RoomId::parse(&club).unwrap(), &late, Some("aa")).await;
+        late.to_string()
+    });
+    until("a room added later", || sections(&alice).filter(|s| s[0].1 == [general.clone(), late.clone(), lobby.clone(), members.clone()]));
+    drop(alice);
+    let alice = Device::open("space-alice");
+    until("the space after a restart", || sections(&alice).filter(|s| s.len() == 2 && s[0].1.len() == 4));
+}
+
+#[test]
+#[ignore = "needs HOMESERVER"]
+fn marks_and_private_receipts_reach_our_other_devices_only() {
+    let (alice, bob) = (Device::log_in("mark-alice", "alice"), Device::log_in("mark-bob", "bob"));
+    let chat = chat(&alice, &bob);
+    let element = tokio::runtime::Runtime::new().unwrap();
+    let client = element.block_on(log_in_plainly("alice"));
+    let once = || element.block_on(client.sync_once(SyncSettings::new().timeout(Duration::from_secs(1)))).unwrap();
+    once();
+    let room: Room = client.get_room(&RoomId::parse(&chat).unwrap()).unwrap();
+
+    alice.act(&chat, Action::MarkUnread { on: true });
+    assert!(alice.conversation(&chat).unwrap().marked_unread);
+    until("the other client to know", || { once(); room.is_marked_unread().then_some(()) });
+    element.block_on(room.set_unread_flag(false)).unwrap();
+    until("the other client's change", || alice.conversation(&chat).filter(|c| !c.marked_unread));
+    until("the other client to have its own change back", || { once(); (!room.is_marked_unread()).then_some(()) });
+    element.block_on(room.set_unread_flag(true)).unwrap();
+    until("the other client's mark", || alice.conversation(&chat).filter(|c| c.marked_unread));
+
+    alice.adapter.set_receipts(false).unwrap();
+    let key = bob.send(&chat, "did you see this?");
+    let seen = alice.see_text(&chat, "did you see this?");
+    until("it to be unread", || alice.conversation(&chat).filter(|c| c.unread > 0));
+    let w = alice.window(&chat);
+    assert!(w.read_to.as_ref() != Some(&seen.key));
+    alice.act(&chat, Action::MarkRead { key: seen.key.clone() });
+    let c = alice.conversation(&chat).unwrap();
+    assert_eq!((c.unread, c.mentions, c.marked_unread), (0, 0, false));
+    assert_eq!(alice.window(&chat).read_to, Some(seen.key.clone()));
+    until("the other client to know it is read", || { once(); (!room.is_marked_unread()).then_some(()) });
+    drop(alice);
+    let alice = Device::open("mark-alice");
+    assert!(!until("the account", || alice.adapter.settings().account.filter(|a| a.open)).receipts);
+    until("it to be read after a restart", || alice.conversation(&chat).filter(|c| c.unread == 0));
+    assert_eq!(bob.window(&chat).messages.iter().find(|m| m.key == key).unwrap().sent, Some(Sent::Accepted), "bob was told");
+    alice.adapter.set_receipts(true).unwrap();
+    let key = bob.send(&chat, "and this?");
+    let seen = alice.see_text(&chat, "and this?");
+    alice.act(&chat, Action::MarkRead { key: seen.key });
+    bob.see(&chat, "that alice read it", |m| m.key == key && m.sent == Some(Sent::Delivered));
+}
+
+#[test]
+#[ignore = "needs HOMESERVER"]
+fn two_devices_verify_each_other_by_emoji() {
+    let step = |d: &Device| d.adapter.settings().account.and_then(|a| a.verification);
+    let compare = |d: &Device| until("the emoji", || match step(d) {
+        Some(Verification::Compare { emoji }) => Some(emoji),
+        _ => None,
+    });
+    let verified = |d: &Device| d.adapter.settings().account.unwrap().verified;
+    let old = Device::log_in("sas-1", "frank");
+    until("the first device to be verified", || (verified(&old) == Some(true)).then_some(()));
+    let new = Device::log_in("sas-2", "frank");
+    until("the second not to be", || (verified(&new) == Some(false)).then_some(()));
+    assert!(matches!(new.state(), AccountState::Attention(_)));
+    assert_eq!(new.adapter.settings().account.unwrap().device_name.as_deref(), Some("Hurdling Cats"));
+
+    // Cancelled, then not matching: nothing is verified.
+    new.adapter.verify().unwrap();
+    until("the old device to be asked", || matches!(step(&old), Some(Verification::Asked { .. })).then_some(()));
+    new.adapter.verify_cancel().unwrap();
+    until("the old device to hear it was cancelled", || (!matches!(step(&old), Some(Verification::Asked { .. }))).then_some(()));
+    new.adapter.verify().unwrap();
+    until("the old device to be asked again", || matches!(step(&old), Some(Verification::Asked { .. })).then_some(()));
+    old.adapter.verify().unwrap();
+    assert_eq!(compare(&old), compare(&new));
+    new.adapter.verify_match(false).unwrap();
+    for d in [&old, &new] {
+        until("the failure", || matches!(step(d), Some(Verification::Failed { .. })).then_some(()));
+    }
+    assert_eq!(verified(&new), Some(false));
+
+    // Asked by the other side this time.
+    old.adapter.verify().unwrap();
+    until("the new device to be asked", || matches!(step(&new), Some(Verification::Asked { .. })).then_some(()));
+    new.adapter.verify().unwrap();
+    assert_eq!(compare(&old), compare(&new));
+    assert_eq!(compare(&new).len(), 7);
+    new.adapter.verify_match(true).unwrap();
+    until("the new device to wait", || (step(&new) == Some(Verification::Matched)).then_some(()));
+    assert_eq!(verified(&new), Some(false));
+    old.adapter.verify_match(true).unwrap();
+    until("the new device to be verified", || (new.state() == AccountState::Online).then_some(()));
+    for d in [&old, &new] {
+        until("nothing to be left", || step(d).is_none().then_some(()));
+    }
+}
+
+#[test]
+#[ignore = "needs HOMESERVER"]
+fn a_new_room_and_being_put_out_of_it() {
+    let (alice, bob) = (Device::log_in("room-alice", "alice"), Device::log_in("room-bob", "bob"));
+    assert_eq!(alice.adapter.create_room("Vet visits".into(), "bob".into()).unwrap_err().code, Code::Invalid);
+    alice.adapter.create_room("Vet visits".into(), format!("{}, @carol:localhost", bob.me)).unwrap();
+    assert_eq!(alice.settled().error, None);
+    let find = |d: &Device| d.adapter.conversations(&d.me).unwrap().into_iter().find(|c| c.name == "Vet visits");
+    let room = until("the room", || find(&alice).filter(|c| c.security == "End-to-end encrypted" && c.kind == Kind::Group));
+    until("the invite", || find(&bob).filter(|c| c.state == ConversationState::Invited));
+    bob.adapter.accept_invite(&bob.me, &room.id).unwrap();
+    until("bob to be in", || alice.adapter.members(&alice.me, &room.id).unwrap().iter().any(|m| m.address == bob.me).then_some(()));
+    alice.send(&room.id, "tuesday at nine");
+    bob.see_text(&room.id, "tuesday at nine");
+
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let client = log_in_plainly("alice").await;
+        client.sync_once(SyncSettings::new()).await.unwrap();
+        client.get_room(&RoomId::parse(&room.id).unwrap()).unwrap().kick_user(user_id!("@bob:localhost"), None).await.unwrap();
+    });
+    let ended = |bob: &Device| until("the room to have ended", || bob.conversation(&room.id).filter(|c| matches!(c.state, ConversationState::Ended(_))));
+    ended(&bob);
+    let kept = bob.see_text(&room.id, "tuesday at nine");
+    assert_eq!(kept.can, []);
+    conformance::closed_offer_nothing(&bob.adapter).unwrap();
+    drop(bob);
+    let bob = Device::open("room-bob");
+    ended(&bob);
+    bob.see_text(&room.id, "tuesday at nine");
+    bob.online();
+    bob.adapter.leave(&bob.me, &room.id).unwrap();
+    assert!(bob.conversation(&room.id).is_none());
 }

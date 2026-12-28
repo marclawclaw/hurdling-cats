@@ -59,6 +59,10 @@ for call in "accounts" "conversations json:\"@alice:localhost\"" "settings" "log
   # shellcheck disable=SC2086
   [[ $(call alice call $A $call | code) == not_allowed ]] || fail "logosctl may call $call"
 done
+for call in "spaces json:\"@alice:localhost\"" "verify" "create_room x json:\"\""; do
+  # shellcheck disable=SC2086
+  [[ $(call alice call $A $call | code) == not_allowed ]] || fail "logosctl may call $call"
+done
 for method in accounts provider_info; do
   [[ $(set_up alice $method | code) == not_allowed ]] || fail "the settings app may call $method"
 done
@@ -73,6 +77,26 @@ ok bob accept_invite "$(place bob "$room")" >/dev/null
 until_true "encrypted" "any(.[]; .place.conversation == \"$room\" and .conversation.state.type == \"joined\" and .conversation.security == \"End-to-end encrypted\")" ask bob conversations
 say alice "hello from the marmalade cat"; reads bob "hello from the marmalade cat"
 say bob "hello from the tortoiseshell"; reads alice "hello from the tortoiseshell"
+
+echo "-- a thread, and a space"
+key=$(ok alice window "$(place alice "$room")" '""' 50 | jq -r 'first(.messages[] | select(.body.value.plain? | tostring | startswith("hello from the marm"))).key')
+thread=$(ok alice act "$(place alice "$room")" "$(jq -nc --arg k "$key" '{type: "thread", key: $k} | tojson')" | jq -r .)
+ok alice act "$(place alice "$thread")" "$(message "a marmalade aside")" >/dev/null
+until_true "bob sees the thread" "any(.messages[]; .thread.conversation == \"$thread\" and .thread.count == 1)" ask bob window "$(place bob "$room")" '""' 50
+until_true "bob reads it" 'any(.messages[]; .body.value.plain? == "a marmalade aside")' ask bob window "$(place bob "$thread")" '""' 50
+until_true "bob finds it" "map(.thread.conversation) == [\"$thread\"]" ask bob threads "$(place bob "$room")"
+# Someone with another client makes a space.
+matrix() { curl -sf -X "$1" "$HOMESERVER/_matrix/client/v3/$2" -H "authorization: Bearer ${token:-}" -d "$3"; }
+token=$(matrix POST login '{"type":"m.login.password","identifier":{"type":"m.id.user","user":"dave"},"password":"pw"}' | jq -r .access_token)
+space=$(matrix POST createRoom '{"name":"Cat club","creation_content":{"type":"m.space"},"invite":["@bob:localhost"]}' | jq -r .room_id)
+lobby=$(matrix POST createRoom '{"name":"lobby","preset":"public_chat"}' | jq -r .room_id)
+matrix PUT "rooms/${space/!/%21}/state/m.space.child/${lobby/!/%21}" '{"via":["localhost"]}' >/dev/null
+until_true "bob is invited to the space" "any(.[]; .place.conversation == \"$space\" and .conversation.state.type == \"invited\")" ask bob conversations
+ok bob accept_invite "$(place bob "$space")" >/dev/null
+until_true "bob sees what he could join" "any(.[]; .place.conversation == \"$lobby\" and .conversation.state.type == \"joinable\")" ask bob conversations
+until_true "bob has the space" "any(.[]; .space.name == \"Cat club\" and .space.sections[0].conversations == [\"$lobby\"])" ask bob spaces
+ok bob accept_invite "$(place bob "$lobby")" >/dev/null
+until_true "bob is in" "any(.[]; .place.conversation == \"$lobby\" and .conversation.state.type == \"joined\" and .conversation.kind == \"channel\")" ask bob conversations
 
 echo "-- restart"
 ctl bob daemon stop >/dev/null

@@ -4,7 +4,9 @@
 pub mod adapter;
 pub mod secrets;
 pub mod session;
+mod spaces;
 pub mod translate;
+pub mod verify;
 
 pub use hurdling_cats_interface as interface;
 

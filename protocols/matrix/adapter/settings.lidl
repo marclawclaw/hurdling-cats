@@ -5,6 +5,12 @@
   method login_oauth() -> tstr
   method cancel_login() -> tstr
   method recover(recovery_key: tstr) -> tstr
+  ; Emoji verification: starts it or accepts one that is asked for, says whether the emoji match, ends it.
+  method verify() -> tstr
+  method verify_match(same: bool) -> tstr
+  method verify_cancel() -> tstr
+  method set_receipts(on: bool) -> tstr
+  method create_room(name: tstr, invite: tstr) -> tstr
   method log_out(force: bool) -> tstr
   method retry() -> tstr
   event settings_changed()
