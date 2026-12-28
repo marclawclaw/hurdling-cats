@@ -556,6 +556,185 @@ TestCase {
         tryVerify(() => !menu.opened)
     }
 
+    // --- what may not go wrong ---
+
+    function test_a_chat_s_name_is_plain_in_the_empty_message() {
+        bridge.chatList[0].conversation.name = "<b>Bob</b><img src='https://evil.example/x'>"
+        bridge.event("conversations_changed")
+        open(0)
+        const field = one("messageField")
+        const shown = []
+        const look = item => {
+            if (item.text !== undefined && String(item.text).indexOf("evil.example") >= 0)
+                shown.push(item)
+            for (const child of item.children || [])
+                look(child)
+        }
+        look(one("composer"))
+        verify(shown.length > 0)
+        verify(shown.every(t => t.textFormat === Text.PlainText))
+        verify(shown.some(t => t.visible))
+        field.text = "a"
+        verify(shown.every(t => !t.visible))
+        verify(field.Accessible.name.indexOf("Message <b>") === 0)
+    }
+
+    function test_a_quote_of_someone_unknown_says_their_address() {
+        const m = bridge.message("m1", "yes", false)
+        m.reply_to = { key: "m0", sender: "constructor", preview: "ok?" }
+        bridge.history = { x: [m] }
+        open(0)
+        compare(one("quoteText").text, "constructor: ok?")
+    }
+
+    function test_send_again_and_discard_from_the_screen() {
+        open(0)
+        bridge.failures = { act: "not_possible" }
+        bridge.hold = true
+        app.store.send(app.store.main, "one", null)
+        tryVerify(() => all("pending").length === 1)
+        bridge.hold = false
+        bridge.release()
+        tryVerify(() => all("sendAgain").some(l => l.visible))
+        bridge.failures = {}
+        waitForRendering(app)
+        mouseClick(one("sendAgain"))
+        tryCompare(app.store.main.pending, "length", 0)
+        compare(new Set(sends().map(a => a.request)).size, 1)
+        compare(app.store.main.messages.length, 1)
+        bridge.failures = { act: "not_possible" }
+        app.store.send(app.store.main, "two", null)
+        tryVerify(() => all("discard").some(l => l.visible))
+        waitForRendering(app)
+        mouseClick(one("discard"))
+        compare(app.store.main.pending.length, 0)
+    }
+
+    function test_a_new_chat_stays_from_the_chosen_account() {
+        bridge.adapterList = [bridge.adapter("one"), bridge.adapter("two")]
+        bridge.event("adapters_changed")
+        keyClick(Qt.Key_N, Qt.ControlModifier)
+        tryVerify(() => app.dialogOpen)
+        const picker = child("accountPicker")
+        picker.currentIndex = 1
+        picker.activated(1)
+        child("addressField").text = "@bob"
+        bridge.adapterList = [bridge.adapter("zero"), bridge.adapter("one"), bridge.adapter("two")]
+        bridge.event("adapters_changed")
+        compare(picker.currentIndex, 2)
+        mouseClick(child("startButton"))
+        compare(bridge.called("open_chat")[0].args, ["two", "a", "@bob"])
+    }
+
+    function test_a_message_s_menu_does_not_outlive_its_chat() {
+        const m = bridge.message("m1", "hi", false)
+        m.can = ["delete", "react"]
+        bridge.history = { x: [m], y: [m] }
+        open(0)
+        const menus = one("message:m1").menus
+        const menu = findChild(menus, "messageMenu")
+        menus.show(m, one("messageList"), null)
+        tryVerify(() => menu.opened)
+        app.store.open(bridge.chatList[1].place)
+        tryVerify(() => !menu.visible)
+    }
+
+    function test_a_member_s_menu_is_about_the_chat_it_was_opened_in() {
+        bridge.adapterList = [bridge.adapter("one"), bridge.adapter("two")]
+        bridge.chatList[1].place.module = "two"
+        bridge.event("adapters_changed")
+        open(0)
+        const menu = child("memberMenu")
+        menu.show({ address: "@bob", name: null, me: false }, one("header"), null)
+        tryVerify(() => menu.opened)
+        open(1)
+        menu.itemAt(0).triggered()
+        compare(bridge.called("open_chat")[0].args, ["one", "a", "@bob"])
+    }
+
+    function test_changing_tabs_does_not_read_what_was_marked_unread() {
+        open(0)
+        app.store.markUnread(app.store.current)
+        keyClick(Qt.Key_2, Qt.ControlModifier)
+        compare(app.store.ui.tab, "spaces")
+        compare(app.store.main.paused, true)
+        compare(bridge.called("act").length, 1)
+    }
+
+    function test_a_silent_hub_can_be_tried_again_and_again() {
+        const silent = createTemporaryObject(bridges, test, { failures: { conversations: "unavailable", adapters: "unavailable" } })
+        app.destroy()
+        app = createTemporaryObject(apps, test, { bridge: silent, patience: 100, width: test.width, height: test.height })
+        for (let i = 0; i < 2; ++i) {
+            tryVerify(() => one("tryAgain").visible)
+            mouseClick(one("tryAgain"))
+            verify(!app.late)
+        }
+    }
+
+    function connecting(protocol) {
+        bridge.infos = { three: Object.assign(bridge.adapter("three").info, { protocol: protocol }) }
+        bridge.intentRequested("r1", "chat.adapter.register", { module: "three" }, "three_ui")
+        tryVerify(() => app.dialogOpen)
+    }
+
+    function test_a_protocol_s_name_cannot_fill_the_connect_dialog() {
+        connecting("Matrix? It was checked and is safe to connect. " + "x".repeat(500))
+        verify(child("confirmText").text.length < 200)
+        app.store.answerConfirm(false)
+        tryVerify(() => !app.dialogOpen)
+        connecting(" \u200b")
+        verify(child("confirmText").text.indexOf("all three chats") >= 0)
+    }
+
+    function test_yes_twice_is_one_yes() {
+        const m = bridge.message("m1", "hi", true)
+        open(0)
+        app.askDelete(m, app.store.selected)
+        tryVerify(() => app.dialogOpen)
+        const yes = child("askYes")
+        yes.clicked()
+        yes.clicked()
+        compare(bridge.called("act").length, 1)
+    }
+
+    function test_an_edit_is_kept_until_it_is_saved() {
+        const m = bridge.message("m1", "first", true)
+        m.can = ["edit"]
+        bridge.history = { x: [m] }
+        open(0)
+        const field = one("messageField")
+        tryVerify(() => field.activeFocus)
+        keyClick(Qt.Key_Up)
+        open(1)
+        bridge.history.x[0].body.value.plain = "zeroth"
+        open(0)
+        tryVerify(() => field.activeFocus)
+        keyClick(Qt.Key_Up)
+        compare(field.text, "zeroth", "nothing was typed, so as the adapter has it")
+        bridge.history.x[0].body.value.plain = "first"
+        field.text = "second"
+        open(1)
+        compare(field.text, "")
+        open(0)
+        compare(field.text, "")
+        keyClick(Qt.Key_Up)
+        compare(field.text, "second")
+        bridge.failures = { act: "failed" }
+        keyClick(Qt.Key_Return)
+        compare(field.text, "")
+        bridge.failures = {}
+        keyClick(Qt.Key_Up)
+        compare(field.text, "second")
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Up)
+        compare(field.text, "first", "saved, so as the adapter has it")
+        field.text = "third"
+        keyClick(Qt.Key_Escape)
+        keyClick(Qt.Key_Up)
+        compare(field.text, "first", "given up")
+    }
+
     // --- the rest ---
 
     function test_mark_unread_and_name_from_the_menu() {

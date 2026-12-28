@@ -275,7 +275,7 @@ Item {
             textColor: Theme.palette.error
             text: "A reply in a thread was not sent"
             action: "Open"
-            onActivated: root.store.openThread(root.store.lostReplies[0].parent)
+            onActivated: root.store.openLost(root.store.lostReplies[0])
         }
 
         LogosNotice {

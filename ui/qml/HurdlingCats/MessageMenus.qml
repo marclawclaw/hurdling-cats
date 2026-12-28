@@ -47,6 +47,15 @@ Item {
         clipboard.text = ""
     }
 
+    // The message is not in the next chat, where its key may name another.
+    Connections {
+        target: root.timeline
+        function onKeyChanged() {
+            menu.close()
+            emojis.close()
+        }
+    }
+
     TextEdit { id: clipboard; visible: false; textFormat: TextEdit.PlainText }
 
     LogosMenu {

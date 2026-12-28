@@ -22,6 +22,7 @@ Rectangle {
     readonly property bool usable: ready && store.adapters.length > 0
     // The hub has had long enough to answer.
     property bool late: false
+    property int patience: 10000
 
     implicitWidth: 1100
     implicitHeight: 720
@@ -41,7 +42,10 @@ Rectangle {
     function goTo(tab) {
         closeSettings()
         store.setUi({ tab: tab })
-        store.open(narrow ? null : store.selected)
+        if (narrow)
+            store.open(null)
+        else if (store.selected)
+            store.writing()
     }
 
     // A search or a tab is on the list's page, which a narrow window may not be showing.
@@ -96,7 +100,7 @@ Rectangle {
         }
     }
 
-    Timer { running: !root.ready; interval: 10000; onTriggered: root.late = true }
+    Timer { running: !root.ready && !root.late; interval: root.patience; onTriggered: root.late = true }
 
     // Basecamp 0.4.2 activates a shortcut twice on every other press. Wrap what may not run twice.
     property bool pressed: false
@@ -292,9 +296,11 @@ Rectangle {
         id: memberMenu
         objectName: "memberMenu"
         property var member: null
+        property var place: null
 
         function show(of, item, at) {
             member = of
+            place = store.selected
             if (at)
                 popup(item, at.x, at.y)
             else
@@ -303,14 +309,15 @@ Rectangle {
 
         LogosMenuItem {
             text: "Message"
-            onTriggered: store.message(store.selected.module, store.selected.account, memberMenu.member.address, null)
+            onTriggered: store.message(memberMenu.place.module, memberMenu.place.account, memberMenu.member.address, null)
         }
         LogosMenuItem {
             objectName: "nameMember"
             text: "Name this person…"
             onTriggered: {
                 var m = memberMenu.member
-                renameDialog.askPerson(store, store.selected.module, m, store.names[Logic.nameKey(store.selected.module, m.address)])
+                var module = memberMenu.place.module
+                renameDialog.askPerson(store, module, m, store.names[Logic.nameKey(module, m.address)])
             }
         }
         LogosMenuItem {

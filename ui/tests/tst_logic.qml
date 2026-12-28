@@ -100,6 +100,38 @@ TestCase {
         compare(Logic.person({ address: "@me", name: "x", me: true }, "m", names).name, "You")
     }
 
+    function test_invisible_names_are_no_names() {
+        compare(Logic.clean("a\u200fb\u200e\u061c"), "ab")
+        for (const blank of ["  ", "\u200b", "\u3164 \u2060"]) {
+            compare(Logic.title(chat("x", { name: blank, peer: "@bob" })), "@bob")
+            compare(Logic.person({ address: "@bob", name: blank, me: false }, "m", {}), { name: "@bob", address: "" })
+        }
+        compare(Logic.named("👩‍🚀 "), "👩‍🚀")
+    }
+
+    function test_nobody_else_is_you() {
+        for (const name of ["You", " you", "Y\u200bou"])
+            compare(Logic.person({ address: "@eve", name: name, me: false }, "m", {}).name, "@eve")
+    }
+
+    function test_a_chat_named_like_a_property_is_listed() {
+        for (const name of ["constructor", "__proto__", "toString"]) {
+            const rows = Logic.chatRows(made([chat("x", { name: name }), chat("y", { name: name })]), options())
+            compare(rows.map(r => r.title), [name, name])
+        }
+    }
+
+    function test_an_ended_chat_with_something_for_us_stays_in_sight() {
+        const old = more => chat("g", Object.assign({ kind: "group", state: { type: "ended", value: "" } }, more))
+        const types = (c, o) => Logic.chatRows(made([c]), Object.assign(options(), o)).map(r => r.type)
+        compare(types(old({})), ["earlier"])
+        compare(types(old({ mentions: 1 })), ["chat"])
+        compare(types(old({ unread_threads: 1 })), ["chat"])
+        const failed = {}
+        failed[Logic.key(old({}).place)] = true
+        compare(types(old({}), { failed: failed }), ["chat"])
+    }
+
     // --- badges ---
 
     function test_badges_data() {

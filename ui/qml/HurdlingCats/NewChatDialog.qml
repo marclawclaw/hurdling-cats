@@ -17,7 +17,9 @@ LogosDialog {
                      protocol: Logic.clean(a.info.protocol), app: a.info.settings_app }
         }))
     }, [])
-    readonly property var from: accounts[picker.currentIndex] || null
+    // The key of the account to write from. The picker's index means another one when accounts come and go.
+    property string chosen: ""
+    readonly property var from: accounts.find(function (a) { return a.key === chosen }) || null
     property bool busy: false
     property string error: ""
     // Marks the request whose answer still matters.
@@ -29,7 +31,8 @@ LogosDialog {
         name.text = ""
         error = ""
         var last = accounts.findIndex(function (a) { return a.key === store.ui.from })
-        picker.currentIndex = Math.max(0, last)
+        chosen = accounts.length ? accounts[Math.max(0, last)].key : ""
+        picker.follow()
         open()
         address.textInput.forceActiveFocus()
     }
@@ -77,8 +80,13 @@ LogosDialog {
             id: picker
             objectName: "accountPicker"
             Layout.fillWidth: true
-            visible: root.accounts.length > 1
+            visible: root.accounts.length > 1 || root.accounts.length > 0 && !root.from
             model: root.accounts
+            function follow() {
+                currentIndex = root.accounts.findIndex(function (a) { return a.key === root.chosen })
+            }
+            onModelChanged: follow()
+            onActivated: function (index) { root.chosen = root.accounts[index].key }
             textRole: "label"
             enabled: !root.busy
         }
@@ -157,7 +165,7 @@ LogosDialog {
             text: "Start chat"
             compact: true
             variant: LogosButton.Variant.Primary
-            enabled: !root.busy && address.text.trim() !== ""
+            enabled: !root.busy && !!root.from && address.text.trim() !== ""
             onClicked: root.start()
         }
     ]

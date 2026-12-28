@@ -13,7 +13,8 @@ LogosDialog {
     required property var store
     readonly property var asked: store.confirm
     readonly property bool refused: !!asked && asked.refusal !== ""
-    readonly property string protocol: asked ? Logic.clean(asked.info.protocol) : ""
+    // The adapter chose it, so it may not be nothing or a text of its own.
+    readonly property string protocol: asked ? Logic.named(asked.info.protocol).slice(0, 40) || Logic.clean(asked.module) : ""
 
     signal connected()
 

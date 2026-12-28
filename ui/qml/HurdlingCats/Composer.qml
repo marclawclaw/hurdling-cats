@@ -44,13 +44,21 @@ ColumnLayout {
         focusField()
     }
 
+    // What was typed over a message that is not saved yet, or could not be, is there again.
     function edit(message) {
         _save()
+        var kept = store.edits[_editKey(message.key)]
         replyTo = null
         editing = message.key
-        field.text = message.body.value.plain
+        field.text = kept !== undefined ? kept : message.body.value.plain
+        if (kept === undefined)
+            delete store.edits[_editKey(message.key)]
         field.cursorPosition = field.length
         focusField()
+    }
+
+    function _editKey(k) {
+        return JSON.stringify([shownKey, k])
     }
 
     function stopEditing() {
@@ -62,6 +70,7 @@ ColumnLayout {
 
     function cancel() {
         if (editing !== "") {
+            delete store.edits[_editKey(editing)]
             stopEditing()
         } else {
             replyTo = null
@@ -74,7 +83,8 @@ ColumnLayout {
         if (value === "" || !enabled)
             return
         if (editing !== "") {
-            store.act(timeline.place, { type: "edit", key: editing, text: value }, "Couldn't edit")
+            var k = _editKey(editing), edits = store.edits
+            store.act(timeline.place, { type: "edit", key: editing, text: value }, "Couldn't edit", function () { delete edits[k] })
             stopEditing()
         } else {
             var to = replyTo ? replyTo.key : null
@@ -93,8 +103,12 @@ ColumnLayout {
     }
 
     function _save() {
-        if (shownKey === "" || editing !== "")
+        if (shownKey === "")
             return
+        if (editing !== "") {
+            store.edits[_editKey(editing)] = field.text
+            return
+        }
         if (field.text === "" && !replyTo)
             delete store.drafts[shownKey]
         else
@@ -172,11 +186,21 @@ ColumnLayout {
             LogosTextArea {
                 id: field
                 objectName: "messageField"
-                placeholderText: root.purpose + (root.speaker && !root.compact ? " as " + root.speaker : "")
                 verticalAlignment: TextEdit.AlignVCenter
                 textFormat: TextEdit.PlainText
                 Accessible.name: root.purpose
                 onTextChanged: root._save()
+                // Not its placeholderText, which would show a chat's name as rich text.
+                LogosText {
+                    x: field.leftPadding
+                    width: field.width - field.leftPadding - field.rightPadding
+                    height: field.height
+                    verticalAlignment: Text.AlignVCenter
+                    visible: field.length === 0 && field.preeditText === ""
+                    elide: Text.ElideRight
+                    color: field.placeholderTextColor
+                    text: root.purpose + (root.speaker && !root.compact ? " as " + root.speaker : "")
+                }
                 Keys.onPressed: function (event) {
                     var enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
                     if (enter && !(event.modifiers & Qt.ShiftModifier)

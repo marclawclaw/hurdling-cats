@@ -32,9 +32,13 @@ LogosWarningDialog {
             text: root.action
             compact: true
             variant: LogosButton.Variant.Primary
+            // Once, though it can be pressed again while the dialog goes away.
             onClicked: {
+                var act = root.done
+                root.done = null
                 root.close()
-                root.done()
+                if (act)
+                    act()
             }
         }
     ]

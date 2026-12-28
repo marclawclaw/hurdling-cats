@@ -13,9 +13,19 @@ function compatible(version) {
 // what is around it. It is still only ever shown as plain text.
 function clean(text, multiline) {
     var s = String(text === undefined || text === null ? "" : text)
+    // The marks for direction belong in long text of some languages, and only confuse in a line of ours.
     if (!multiline)
-        s = s.replace(/[\r\n\t\u2028\u2029]+/g, " ")
+        s = s.replace(/[\r\n\t\u2028\u2029]+/g, " ").replace(/[\u061c\u200e\u200f]/g, "")
     return s.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "")
+}
+
+// Spaces, and characters that show nothing.
+var BLANK = /[\s\u00ad\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200d\u2060-\u2064\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0]/g
+
+// A name as it is shown, "" for one that nobody could see.
+function named(text) {
+    var s = clean(text).trim()
+    return s.replace(BLANK, "") ? s : ""
 }
 
 var MAX_SHOWN = 20000
@@ -75,12 +85,12 @@ function names(people) {
 
 function title(listed) {
     var c = listed.conversation
-    return clean(listed.mark && listed.mark.name || c.name) || (c.peer ? short(c.peer) : "")
+    return named(listed.mark && listed.mark.name) || named(c.name) || (c.peer ? short(c.peer) : "")
            || (c.kind === "direct" ? "Unnamed chat" : c.kind === "group" ? "Unnamed group" : "Unnamed channel")
 }
 
 function spaceTitle(listed) {
-    return clean(listed.mark && listed.mark.name || listed.space.name) || "Unnamed space"
+    return named(listed.mark && listed.mark.name) || named(listed.space.name) || "Unnamed space"
 }
 
 // What to call a sender or member. `address` is what to show beside a name that they chose themselves,
@@ -88,13 +98,16 @@ function spaceTitle(listed) {
 function person(sender, module, names) {
     if (sender.me)
         return { name: "You", address: "" }
-    var given = clean(names[nameKey(module, sender.address)])
-    var own = clean(sender.name)
+    var given = named(names[nameKey(module, sender.address)])
+    var own = named(sender.name)
+    // That word is ours.
+    if (own.replace(BLANK, "").toLowerCase() === "you")
+        own = ""
     return { name: given || own || short(sender.address), address: !given && own ? short(sender.address) : "" }
 }
 
 function accountName(account) {
-    return account ? clean(account.name) || short(account.address) : ""
+    return account ? named(account.name) || short(account.address) : ""
 }
 
 // The protocol as rows show it: nothing while there is only one, and with the account if it has several.
@@ -242,7 +255,8 @@ function chatRow(x, l, o) {
 
 // Rows of the same title get what tells them apart.
 function tellApart(x, rows) {
-    var same = {}
+    // Without the properties of an object, which are names people can choose too.
+    var same = Object.create(null)
     rows.forEach(function (r) { if (r.type === "chat") same[r.title] = (same[r.title] || []).concat([r]) })
     Object.keys(same).forEach(function (t) {
         if (same[t].length < 2)
@@ -281,11 +295,12 @@ function chatRows(x, o) {
     x.conversations.forEach(function (l) {
         if (!inChats(x, l) || !passes(l, o.filter, o.selected))
             return
-        var fresh = l.conversation.unread > 0 || l.conversation.marked_unread
+        var c = l.conversation
+        var fresh = c.unread > 0 || c.mentions > 0 || c.unread_threads > 0 || c.marked_unread || o.failed[key(l.place)]
         var gone = x.replaced[key(l.place)]
         if (isInvited(l))
             top.push(l)
-        else if (isEnded(l) && !fresh && (gone || l.conversation.kind !== "direct" && !l.mark.pinned))
+        else if (isEnded(l) && !fresh && (gone || c.kind !== "direct" && !l.mark.pinned))
             old.push(l)
         else
             (l.mark.pinned ? pinned : rest).push(l)

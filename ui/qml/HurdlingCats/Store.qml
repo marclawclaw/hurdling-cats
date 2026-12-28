@@ -62,6 +62,8 @@ Item {
     // By Logic.key(place).
     property var drafts: ({})
     property var outbox: ({})
+    // Edits that were not saved, by [Logic.key(place), message key].
+    property var edits: ({})
 
     // The adapter waiting for the person's yes or no, or a refusal to show.
     property var confirm: null
@@ -76,6 +78,8 @@ Item {
     signal writing()
 
     property int _generation: 0
+    // Counts what was last asked to be in the panel.
+    property int _panelAsked: 0
     property var _busy: ({})
     property var _epochs: ({})
     property var _read: ({})
@@ -90,6 +94,8 @@ Item {
         store: store
         unread: store.current ? store.current.conversation.unread : 0
         markedUnread: !!store.current && store.current.conversation.marked_unread
+        // Reading the same message once more is what takes the mark away.
+        onMarkedUnreadChanged: if (markedUnread && store.selected) delete store._read[Logic.key(store.selected)]
     }
 
     Timeline {
@@ -141,6 +147,8 @@ Item {
             call("adapters", [], function (r) {
                 if (r.ok !== undefined)
                     _setAdapters(r.ok)
+                else
+                    retryLoad.restart()
                 done()
             })
         })
@@ -186,9 +194,9 @@ Item {
                     if (got.conversations !== undefined) {
                         conversations = got.conversations
                         loaded = true
-                    } else {
-                        retryLoad.restart()
                     }
+                    if (!got.conversations || !got.spaces || !got.people)
+                        retryLoad.restart()
                     if (got.spaces)
                         spaces = got.spaces
                     if (got.people)
@@ -326,6 +334,7 @@ Item {
     }
 
     function closePanel() {
+        _panelAsked++
         panel = ""
         threadParent = null
         thread.open(null)
@@ -336,6 +345,7 @@ Item {
             return closePanel()
         if (what !== "thread" && threadParent)
             closePanel()
+        _panelAsked++
         panel = what
         refreshPanel()
     }
@@ -384,20 +394,28 @@ Item {
 
     // Opens the thread on a message of the open chat, which may be one that has none yet.
     function openThread(message) {
-        var generation = _generation
+        var asked = ++_panelAsked
         var chat = selected
-        var show = function (conversation) {
-            panel = "thread"
-            threadParent = message
-            thread.open({ module: chat.module, account: chat.account, conversation: conversation },
-                        message.thread ? message.thread.unread : 0)
-        }
         if (message.thread)
-            return show(message.thread.conversation)
+            return _showThread(message, message.thread.conversation)
         act(chat, { type: "thread", key: message.key }, "Couldn't open a thread", function (conversation) {
-            if (generation === _generation && conversation)
-                show(conversation)
+            // Unless the person closed it or opened something else meanwhile.
+            if (asked === _panelAsked && conversation)
+                _showThread(message, conversation)
         })
+    }
+
+    function _showThread(message, conversation) {
+        panel = "thread"
+        threadParent = message
+        thread.open({ module: selected.module, account: selected.account, conversation: conversation },
+                    message.thread ? message.thread.unread : 0)
+    }
+
+    // The thread as it was when the reply was written. An adapter that restarted may name another now.
+    function openLost(entry) {
+        _panelAsked++
+        _showThread(entry.parent, entry.place.conversation)
     }
 
     // The view calls this again and again while the person can see it.
@@ -529,8 +547,14 @@ Item {
         }))
     }, [])
 
+    // New lists, because a view of the same one would not look again.
     function _outboxTouched() {
-        outbox = Object.assign({}, outbox)
+        var next = {}
+        Object.keys(outbox).forEach(function (k) {
+            if (outbox[k].length)
+                next[k] = outbox[k].slice()
+        })
+        outbox = next
     }
 
     function _remove(entry) {
@@ -548,18 +572,17 @@ Item {
             if (r.ok !== undefined) {
                 entry.state = "sent"
                 entry.key = r.ok
-                if (r.ok)
-                    markReadTo(entry.place, r.ok, function (last) { return last === r.ok })
                 var k = Logic.key(entry.place)
-                if (k === main.key || k === thread.key)
+                if (k === main.key || k === thread.key) {
+                    if (r.ok)
+                        markReadTo(entry.place, r.ok, function (last) { return last === r.ok })
                     refreshPlace(entry.place)
-                else
+                } else
                     _remove(entry)
                 return
             }
             var a = adapter(entry.place.module)
-            // The same request id only protects against a second copy while the adapter runs.
-            var sameRun = (_epochs[entry.place.module] || 0) === entry.epoch && a && a.state === "running"
+            var sameRun = !mayDuplicate(entry) && a && a.state === "running"
             if (r.error.code === "unavailable" && sameRun && entry.attempts < 3) {
                 entry.state = "waiting"
                 entry.due = Date.now() + retryDelay * entry.attempts
@@ -574,11 +597,16 @@ Item {
         })
     }
 
+    // The same request id only protects against a second copy while the adapter runs.
     function mayDuplicate(entry) {
         return (_epochs[entry.place.module] || 0) !== entry.epoch
     }
 
-    function sendAgain(entry) {
+    function sendAgain(shown) {
+        // A view has a copy of it.
+        var entry = (outbox[Logic.key(shown.place)] || []).find(function (e) { return e.request === shown.request })
+        if (!entry || entry.state !== "failed")
+            return
         entry.attempts = 0
         entry.epoch = _epochs[entry.place.module] || 0
         _attempt(entry)
@@ -600,6 +628,8 @@ Item {
 
     function setMark(listed, change) {
         var mark = Object.assign({ pinned: false, muted: false, name: null }, listed.mark, change)
+        // The next change may come before the list was read again.
+        listed.mark = mark
         var saved = function (r) {
             if (r.ok === undefined)
                 _failed("Couldn't save that", r.error)
@@ -673,6 +703,7 @@ Item {
     // A chat with someone in particular, opened when it is there. By place, `waiting` says it is on its way.
     function message(module, accountId, address, from) {
         var k = from ? Logic.key(from) : ""
+        var at = selectedKey
         if (k) {
             waiting[k] = "open_chat"
             waiting = Object.assign({}, waiting)
@@ -684,12 +715,14 @@ Item {
             }
             if (r.ok === undefined)
                 return _failed("Couldn't start a chat", r.error)
-            if (from && drafts[k]) {
-                drafts[Logic.key(r.ok)] = drafts[k]
+            // It may be a chat that was there already, with a draft of its own.
+            var to = Logic.key(r.ok)
+            if (from && to !== k && to !== selectedKey && drafts[k] && !drafts[to]) {
+                drafts[to] = { text: drafts[k].text, replyTo: null }
                 delete drafts[k]
             }
             // Unless the person went elsewhere while it was made.
-            if (!from || k === selectedKey)
+            if (at === selectedKey)
                 open(r.ok)
             else
                 noticed("The new chat is ready.")
@@ -904,7 +937,14 @@ Item {
         running: Object.values(store.outbox).some(function (l) { return l.some(function (e) { return e.state === "waiting" }) })
         onTriggered: Object.values(store.outbox).forEach(function (list) {
             list.filter(function (e) { return e.state === "waiting" && e.due <= Date.now() })
-                .forEach(function (e) { store._attempt(e) })
+                .forEach(function (e) {
+                    if (!store.mayDuplicate(e))
+                        return store._attempt(e)
+                    e.state = "failed"
+                    e.note = "No answer. It may or may not have been sent."
+                    store._outboxTouched()
+                    store.showRows()
+                })
         })
     }
 

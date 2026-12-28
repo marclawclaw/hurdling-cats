@@ -40,6 +40,7 @@ Item {
 
     property int _generation: 0
     property int _unreadThen: 0
+    property string _newestThen: ""
     property string _readTo: ""
     property string _sample: ""
 
@@ -52,6 +53,7 @@ Item {
 
     function open(at, unreadNow) {
         _generation++
+        seekAgain.stop()
         place = at
         messages = []
         rows.clear()
@@ -134,6 +136,10 @@ Item {
         older = olderThan
         error = ""
         _readTo = readTo
+        if (first)
+            _newestThen = list.length ? list[list.length - 1].key : ""
+        else if (farNew)
+            _findFirst("")
         if (first && _unreadThen > 0) {
             if (readTo !== "" || olderThan !== "more")
                 newFrom = Logic.firstNew(list, readTo)
@@ -148,8 +154,21 @@ Item {
             opened()
     }
 
+    // Looks for the first new message in what is loaded, by where reading stopped or else by how many were
+    // new: the newest ones may have been read since.
+    function _findFirst(readTo) {
+        var others = messages.slice(0, indexOf(_newestThen) + 1).filter(function (m) { return !m.sender.me })
+        if (readTo === "" && others.length >= farNew)
+            newFrom = others[others.length - farNew].key
+        else if (readTo !== "" || older !== "more")
+            newFrom = Logic.firstNew(messages, readTo)
+        else
+            return
+        farNew = 0
+    }
+
     function arrange() {
-        var chosen = {}
+        var chosen = Object.create(null)
         messages.forEach(function (m) { if (m.sender.name) chosen[m.sender.address] = m.sender.name })
         senders = chosen
         Logic.sync(rows, Logic.arrange(messages, { now: store.now, newFrom: newFrom }).reverse(),
@@ -173,10 +192,8 @@ Item {
                     messages = r.ok.messages.concat(messages)
                     older = !r.ok.messages.length && r.ok.older === "more" ? "start" : r.ok.older
                     error = ""
-                    if (farNew && (r.ok.read_to || older !== "more")) {
-                        newFrom = Logic.firstNew(messages, r.ok.read_to || "")
-                        farNew = 0
-                    }
+                    if (farNew)
+                        _findFirst(r.ok.read_to || "")
                     arrange()
                 } else if (startOver) {
                     // The adapter started over and the keys are new ones.
@@ -196,7 +213,9 @@ Item {
 
     // Loads back to the first new message.
     function goToFirst() {
-        seeking = true
+        seeking = farNew > 0
+        if (!seeking)
+            return firstNewFound()
         if (store.isBusy(_job()))
             return seekAgain.restart()
         var generation = _generation

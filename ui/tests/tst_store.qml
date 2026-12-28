@@ -427,6 +427,135 @@ TestCase {
         compare(rows().find(r => r.title === "Chat x").line, "Not sent")
     }
 
+    // --- while an answer is on its way ---
+
+    function test_a_repeat_does_not_wait_out_a_restart() {
+        store.open(place(0))
+        bridge.failures = { act: "unavailable" }
+        store.send(store.main, "hi", null)
+        compare(store.main.pending[0].state, "waiting")
+        bridge.adapterList = [bridge.adapter("one", "not_running"), bridge.adapter("two")]
+        bridge.event("adapters_changed")
+        bridge.adapterList = [bridge.adapter("one"), bridge.adapter("two")]
+        bridge.event("adapters_changed")
+        tryCompare(store.main.pending[0], "state", "failed", 2000)
+        verify(store.mayDuplicate(store.main.pending[0]))
+        compare(sends().length, 1)
+    }
+
+    function test_a_late_thread_does_not_take_the_place_of_another() {
+        const other = bridge.message("o", "what?", false)
+        other.thread = { conversation: "t", count: 1, unread: 0, activity_ms: 5 }
+        bridge.history = { x: [question(), other] }
+        store.open(place(0))
+        bridge.hold = true
+        store.openThread(store.main.messages[0])
+        store.openThread(store.main.messages[1])
+        bridge.hold = false
+        bridge.release()
+        compare(store.thread.place.conversation, "t")
+        bridge.hold = true
+        store.openThread(store.main.messages[0])
+        store.closePanel()
+        bridge.hold = false
+        bridge.release()
+        compare(store.panel, "", "closed meanwhile")
+    }
+
+    function test_a_lost_reply_is_reached_where_it_was_written() {
+        bridge.history = { x: [question()] }
+        store.open(place(0))
+        store.openThread(store.main.messages[0])
+        bridge.failures = { act: "unavailable" }
+        store.retryDelay = 1
+        store.send(store.thread, "hm", null)
+        tryVerify(() => store.thread.pending[0].state === "failed")
+        store.closePanel()
+        store.openLost(store.lostReplies[0])
+        compare(store.thread.pending[0].text, "hm")
+        compare(store.threadParent.key, "p")
+    }
+
+    function test_a_new_chat_does_not_open_over_another() {
+        store.open(place(0))
+        bridge.hold = true
+        store.message("one", "a", "@bob", null)
+        store.open(place(1))
+        bridge.hold = false
+        bridge.release()
+        compare(store.selected.conversation, "y")
+    }
+
+    function test_a_draft_moved_to_a_live_chat_replaces_none() {
+        bridge.chatList[0].conversation.peer = "@bob"
+        bridge.event("conversations_changed")
+        const from = JSON.stringify(["one", "a", "x"]), to = JSON.stringify(["one", "a", "with @bob"])
+        store.open(place(0))
+        store.drafts[from] = { text: "old", replyTo: null }
+        store.drafts[to] = { text: "already here", replyTo: null }
+        store.continueChat(store.current)
+        compare(store.drafts[to].text, "already here")
+        compare(store.drafts[from].text, "old")
+        // A quote stays behind: its message is not in the new chat.
+        delete store.drafts[to]
+        store.drafts[from] = { text: "old", replyTo: { key: "x1", sender: "Bob", preview: "" } }
+        store.open(place(0))
+        store.continueChat(store.current)
+        compare(store.drafts[to], { text: "old", replyTo: null })
+    }
+
+    function test_a_send_that_ends_elsewhere_reads_nothing() {
+        store.open(place(0))
+        bridge.hold = true
+        store.send(store.main, "hi", null)
+        store.open(place(1))
+        bridge.hold = false
+        bridge.release()
+        compare(sends().length, 1)
+        compare(marks().length, 0)
+    }
+
+    function test_two_marks_in_a_row_both_stay() {
+        store.open(place(0))
+        bridge.hold = true
+        store.setMark(store.titled, { pinned: true })
+        store.setMark(store.titled, { muted: true })
+        compare(JSON.parse(bridge.called("set_mark")[1].args[1]), { pinned: true, muted: true, name: null })
+    }
+
+    function test_a_mark_set_elsewhere_after_reading_is_read_away_too() {
+        bridge.fill("x", 3)
+        unread(3)
+        store.open(place(0))
+        look("x2", 1000, 3000)
+        compare(marks().length, 1)
+        unread(0)
+        bridge.chatList[0].conversation.marked_unread = true
+        bridge.event("conversations_changed")
+        look("x2", 4000, 9000)
+        compare(marks().length, 2)
+    }
+
+    function test_the_first_new_is_found_after_the_newest_was_read() {
+        bridge.fill("x", 900)
+        unread(500)
+        bridge.readTo = { x: "x399" }
+        store.open(place(0))
+        bridge.readTo = { x: "x899" }
+        store.main.goToFirst()
+        compare(store.main.newFrom, "x400")
+        compare(store.main.farNew, 0)
+        compare(store.main.seeking, false)
+    }
+
+    function test_adapters_are_asked_for_again() {
+        bridge.failures = { adapters: "unavailable" }
+        store = createTemporaryObject(stores, this, { bridge: bridge })
+        verify(!store.adaptersLoaded)
+        bridge.failures = {}
+        tryVerify(() => store.adaptersLoaded, 4000)
+    }
+
     // --- connecting ---
 
     function register(requester, contract) {
