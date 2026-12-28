@@ -7,6 +7,10 @@ description = "What hurdling_cats_matrix_module does, without Logos."
 
 [workspace]
 
+# See ../matrix-sdk/HURDLING-CATS.md.
+[patch.crates-io]
+matrix-sdk = { path = "../matrix-sdk" }
+
 [dependencies]
 eyeball-im = "0.9"
 futures-util = "0.3"

@@ -6,7 +6,11 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 
 [workspace]
-exclude = ["core"]
+exclude = ["core", "matrix-sdk"]
+
+# See matrix-sdk/HURDLING-CATS.md.
+[patch.crates-io]
+matrix-sdk = { path = "matrix-sdk" }
 
 [lib]
 crate-type = ["staticlib"]

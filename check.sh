@@ -121,7 +121,7 @@ changed() {
       check.sh | ci/lib.sh | .github/workflows/ci.yml | interface/*) rust+=" $all_rust" nix+=" $all_nix" ;;
       deny.toml | protocols/*/deny.toml | *.md | */tests/*.qml | */settings/tests/* | ui/tests/*) ;;
       experiments/*) rust+=" $(group_of "$file")" ;;
-      */rust-lib/core/*) rust+=" $(group_of "$file")" nix+=" $(group_of "$file")" ;;
+      */rust-lib/core/* | */rust-lib/matrix-sdk/*) rust+=" $(group_of "$file")" nix+=" $(group_of "$file")" ;;
       hub/* | ui/* | protocols/*) nix+=" $(group_of "$file")" ;;
     esac
   done <<<"$files"
