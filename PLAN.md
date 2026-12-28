@@ -1,8 +1,8 @@
 # Hurdling Cats: plan
 
-A multi-protocol chat app for Basecamp. Status, 2026-12-27: the message model is tried against three
-protocols (see Evidence). The Matrix adapter runs as a Logos
-module, as a spike. The hub and UI don't exist yet.
+A multi-protocol chat app for Basecamp. Status, 2026-12-28: the hub, the chat app and four adapters exist, on
+contract 0.2. Logos Chat works on `logos.dev`, Matrix on local servers; Discord and Signal have only met
+stand-ins for their servers. How the chat app behaves is in [ui/DESIGN.md](ui/DESIGN.md).
 
 ## Goal
 
@@ -132,8 +132,8 @@ any of it across module boundaries.
 | Group | Methods |
 |---|---|
 | Info | `provider_info`: interface version, protocol name, settings app name |
-| Read | `accounts`, `conversations`, `window(conversation, before, limit)`, `members`. Fetching media waits for S3 |
-| Write | `act`: send, retry, edit, delete, react, mark read |
+| Read | `accounts`, `conversations`, `window(conversation, before, limit)`, `members`, `spaces`, `threads`. Fetching media waits for S3 |
+| Write | `act`: send, retry, edit, delete, react, start a thread, mark read or unread |
 | Start | `open_chat(address)`, `accept_invite`, `leave`. Creating and managing groups is the settings app's |
 | Events | `changed(conversation)`, `conversations_changed(account)`, `accounts_changed`. What needs attention is part of an account's state |
 
@@ -142,6 +142,12 @@ any of it across module boundaries.
 - **Callers are checked** with the SDK's `current_caller()`: the hub on the shared contract, the
   protocol's own settings app on the rest. An app with a `"backend": "module"` calls as
   `<app>_backend`, one without as `<app>`.
+- **A thread is a conversation** with its own id, which the list leaves out. It is read, written to and marked
+  like any other. A protocol without threads never offers one.
+- **Marking unread works everywhere.** Where a protocol can't, the hub remembers the mark, in its own file.
+- **A space is a named list of conversations,** in sections. It covers Matrix spaces and Discord servers.
+- **Known gaps:** a joined space can't be left; "read by the other person" can't be told; a failed edit or
+  deletion can't be shown on its message; threads have no name of their own.
 - **Stay at 0.x** until the Logos and Matrix adapters both work in Basecamp.
 
 ## Adapters
@@ -178,11 +184,23 @@ adapter and the real test of the model.
   settings app. Without
   them, encrypted history looks broken on a new login.
 - **First version:** direct chats, rooms, text, replies, edits, reactions, deletions, images.
-  Spaces and threads are carried in the model but shown flat.
+  Images are still to do.
+
+### Discord
+
+- **As a bot only.** Discord forbids programs to use a person's account, and closes accounts for it. So it shows
+  the servers the bot was invited to, not the person's own.
+- Servers are spaces, categories are sections, threads and forum posts are threads.
+
+### Signal
+
+- A linked device, as Signal Desktop is, through presage. No official library exists for this.
+- **AGPL-3.0,** so it stays in its own directory, and out of releases until the owner decides (`NO_RELEASE`).
+- Disappearing messages are honoured: a chat stays read-only until its timer is known.
 
 ### Freenet (River)
 
-Deliberately third. Feasible: `river-core` and `riverctl` are Rust, `riverctl` also builds as a
+Next. Feasible: `river-core` and `riverctl` are Rust, `riverctl` also builds as a
 library, and it talks to a local Freenet node over WebSocket.
 
 - **Conversation ids** must be the room owner's key: contract keys change when River updates its contract.
@@ -218,8 +236,9 @@ Each one ends with something you can run.
 | **M2** | **Done.** UI on the mock adapter | List, thread, send and failed send work in Basecamp; the mock settings app connects its adapter through the confirmation; the other intents reach it |
 | **M3** | **Done**, with a headless second peer instead of a second Basecamp. Logos adapter and settings app | Two Basecamp profiles chat on `logos.dev`; a restart shows old chats as read-only |
 | **M4** | **Works on a local server; next, a real account.** Matrix adapter (sync, text, encryption) and settings app (login, verification by recovery key) | An encrypted room works both ways with Element, including after a restart |
-| **M5** | Matrix images, replies, edits, reactions. Contract 1.0 | Both adapters pass conformance |
-| **M6** | Packaging and first release | A clean Basecamp installs it from a catalogue |
+| **M5** | **Mostly done.** Matrix replies, edits, reactions, threads, spaces. Images and contract 1.0 are left | Every adapter passes conformance |
+| **M5b** | **Written.** Discord and Signal adapters and settings apps | Each holds a conversation with the real service |
+| **M6** | **Pipeline done**, nothing released. Packaging and first release | A clean Basecamp installs it from a catalogue |
 | **M7** | Freenet adapter and settings app | A River room works with **no chat UI change**. That is the test of the design |
 
 M3 and M4 can run in parallel after M1.
@@ -280,8 +299,8 @@ again while that app is open.
 One repository until contract 1.0, because the contract, hub and adapters will change together:
 
 ```
-interface/              common model, check rules; later the LIDL, mock and conformance suite
-experiments/            the S0 translations, to be replaced by the adapters
+interface/              common model, contract, mock and conformance suite
+experiments/            test harnesses that run without Logos
 hub/                    hurdling_cats_module
 protocols/<name>/       adapter module and settings app
 ui/                     hurdling_cats_ui

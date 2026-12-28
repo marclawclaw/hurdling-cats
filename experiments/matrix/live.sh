@@ -10,7 +10,7 @@ export TUWUNEL=${TUWUNEL:-$(tool matrix-tuwunel)/bin/tuwunel}
 export DBUS=${DBUS:-$(tool dbus^out)} GNOME_KEYRING=${GNOME_KEYRING:-$(tool gnome-keyring^out)}
 command -v openssl >/dev/null || PATH=$(tool openssl^bin)/bin:$PATH
 # It starts over a thousand threads otherwise, which containers may refuse.
-export TUWUNEL_DB_POOL_WORKERS=32
+export TUWUNEL_DB_POOL_WORKERS=4
 tests() { cargo test --locked --test "$1" -- --ignored --test-threads=1 "${@:2}"; }
 export -f tests
 cargo test --locked --no-run

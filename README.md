@@ -1,9 +1,17 @@
 # Hurdling Cats
 
-One chat app for many protocols, on Logos Basecamp. A proof of concept: Matrix and Logos Chat work.
+One chat app for many protocols, on Logos Basecamp. Direct chats and private groups of every protocol are in
+one list; Matrix spaces and Discord servers are in another.
+
+| Protocol | State |
+|---|---|
+| Matrix | Works, on local test servers. Not tried yet with a real account |
+| Logos Chat | Works on `logos.dev` |
+| Discord | Written, tested only against a stand-in. **As a bot**, not as you: Discord forbids programs to use a person's account |
+| Signal | Written, tested only against a stand-in. See [its README](protocols/signal/README.md) first; AGPL-3.0 |
 
 - **Try it:** `./dogfood.sh` builds everything with Nix and starts it in a Basecamp of its own. Open
-  Hurdling Cats, press "Add account" and choose the Matrix or Logos Chat settings app.
+  Hurdling Cats, press "Add account" and choose a protocol's settings app.
 - **How it works and what is planned:** [PLAN.md](PLAN.md)
 
 | | |
@@ -18,12 +26,19 @@ One chat app for many protocols, on Logos Basecamp. A proof of concept: Matrix a
 
 - Your login and messages are encrypted on disk. The key goes in the system keyring; without one it lies in
   a file next to them, which protects little, and the settings app says so.
-- Have your recovery key at hand. Emoji verification isn't supported yet, and without the key old
-  encrypted messages stay unreadable.
-- Reading a chat sends read receipts.
+- Verify it with your recovery key, or by comparing emoji with another of your devices. Until then, old
+  encrypted messages stay unreadable. Emoji verification hasn't been tried with Element yet.
+- Reading a chat sends read receipts, unless you make them private in Matrix Settings.
 - Images and files show as their name only. One account at a time.
 - To leave, use "Log out" in Matrix Settings. "Remove anyway" can leave the session open on the server.
 - Module names aren't signed in Basecamp, so any module you install could pose as Hurdling Cats.
+
+## Before you use Discord
+
+- Make an application with a bot at https://discord.com/developers, turn on its Message Content Intent, and paste
+  the bot's token in Discord Settings. The invite link there adds the bot to a server that you manage.
+- You see what the bot sees: the servers it is in and direct messages to it, not your own.
+- "Disconnect" deletes the token here. Only "Reset Token" on Discord's page makes it useless elsewhere.
 
 ## Before you use Logos Chat
 
