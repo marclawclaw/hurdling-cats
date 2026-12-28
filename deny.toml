@@ -1,0 +1,22 @@
+# What the shipped crates may depend on. Run by check.sh. protocols/<name>/deny.toml takes its place there.
+[graph]
+all-features = true
+
+[advisories]
+# An unmaintained crate deep in the tree is no reason to stop; one that a crate of ours names is.
+unmaintained = "workspace"
+
+[licenses]
+# Licences that go with MIT OR Apache-2.0.
+allow = [
+  "MIT", "MIT-0", "Apache-2.0", "BSD-3-Clause", "BSL-1.0", "ISC", "Zlib", "Unicode-3.0",
+  "CDLA-Permissive-2.0", # webpki-roots, which is data
+  "MPL-2.0", # as long as its files are used unchanged
+]
+
+[bans]
+multiple-versions = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

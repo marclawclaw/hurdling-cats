@@ -1,0 +1,100 @@
+name: CI
+
+# Pull requests run only what they change, main runs everything. The checks are in check.sh, so that
+# they run the same way on a developer's machine.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST: "1.98.1"
+  # The Logos cache, which anybody may read.
+  NIX_CONFIG_EXTRA: |
+    extra-substituters = https://cache.nix.logos.co/public https://cache.nix.logos.co/ci
+    extra-trusted-public-keys = public:zaDAOkd+E3cQyFm9J7qejQYd9HoLJc1SJvnk68hNWeI= ci:X+0FRwBzGnCKlopUJn2PR6xfiP2hnFAW90ruKaLumng=
+    fallback = true
+
+jobs:
+  quick:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      rust: ${{ steps.changed.outputs.rust }}
+      nix: ${{ steps.changed.outputs.nix }}
+    steps:
+      # With history, because Nix refuses shallow clones and `changed` compares commits.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: What to run
+        id: changed
+        env:
+          # A pull request is checked out merged, so the first parent is what it merges into.
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+        # Named, because only then does a failure before the pipe count.
+        shell: bash
+        run: ./check.sh changed "$BASE" | tee -a "$GITHUB_OUTPUT"
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: ${{ env.NIX_CONFIG_EXTRA }}
+      - run: rustup toolchain install "$RUST" --profile minimal --component rustfmt && rustup default "$RUST"
+      - run: ./check.sh quick
+
+  # Also when `quick` failed, to show every problem at once. It only comes first to save a job.
+  rust:
+    needs: quick
+    if: ${{ !cancelled() && needs.quick.outputs.rust != '' && needs.quick.outputs.rust != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.quick.outputs.rust) }}
+    name: rust (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # For the servers that live tests run against.
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: rustup toolchain install "$RUST" --profile minimal --component clippy && rustup default "$RUST"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ${{ matrix.crates }}
+          key: ${{ matrix.group }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: ./check.sh rust "$GROUP"
+        env:
+          GROUP: ${{ matrix.group }}
+
+  nix:
+    needs: quick
+    if: ${{ !cancelled() && needs.quick.outputs.nix != '' && needs.quick.outputs.nix != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.quick.outputs.nix) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: ${{ env.NIX_CONFIG_EXTRA }}
+      - run: ./check.sh nix "$GROUP"
+        env:
+          GROUP: ${{ matrix.group }}

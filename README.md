@@ -38,4 +38,26 @@ One chat app for many protocols, on Logos Basecamp. A proof of concept: Matrix a
 - In a profile shared with the stock Chat app, both use one account: whichever starts first picks the
   network, and "Leave" deletes the chat there too. `./dogfood.sh` uses its own profile.
 
+## Development
+
+- **Checks:** `./check.sh` runs what CI runs, and `./check.sh quick`, `rust` or `nix` a part of it. It needs Nix,
+  Cargo, jq and shellcheck.
+- **Modules:** [`scaffold.toml`](scaffold.toml) is the one list of them. For a new adapter, add its module and its
+  settings app there; `dogfood.sh`, `lgs`, CI and releases follow. The mocks are for tests and stay out.
+- **Two throwaway profiles:** `lgs basecamp setup` once, then `lgs basecamp install` and
+  `lgs basecamp launch alice` (or `bob`). **Each launch erases the profile**, logins too; to keep them, use
+  `./dogfood.sh`. On Wayland, launch with `WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"` in front.
+  lgs 0.5.0 officially supports Basecamp 0.3.0 only; we pin 0.4.2.
+
+## Releasing
+
+1. Set the same `version` in every `metadata.json`, and merge that to `main`.
+2. When CI is green, tag that commit `v<version>` and push the tag. To only build the packages, start the Release
+   workflow by hand.
+3. Look at the draft release that the workflow makes, then publish it.
+
+Releases have x86-64 Linux packages for a released Basecamp. An adapter with a file `NO_RELEASE` in its
+directory is left out, and test modules are refused. Packages aren't signed: no key exists. Once one does, keep it
+as the secret `LOGOS_SIGNING_KEY` of a protected environment, and run `lgx sign` in `ci/release.sh` where it says so.
+
 Licensed under MIT or Apache-2.0, at your option.

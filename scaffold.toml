@@ -1,0 +1,107 @@
+# The one list of our modules: `lgs basecamp`, dogfood.sh, CI and releases read it. To add an adapter,
+# add its two modules. Refs are `git+file:.?dir=` because the flakes need files outside their directory.
+# `lgs basecamp setup` sorts this file and drops the comments: `git restore scaffold.toml` afterwards.
+
+[scaffold]
+version = "0.2.0"
+
+# lgs insists on lez and spel. Nothing here uses them.
+[repos.lez]
+source = "https://github.com/logos-blockchain/logos-execution-zone.git"
+pin = "47eba256479f6f785acbd138834340703cd03401"
+
+[repos.spel]
+source = "https://github.com/logos-co/spel.git"
+pin = "4107dcb14ec0eb64e9e80a9691a3df0b9acd3c2b"
+
+# Basecamp 0.4.2. lgs 0.5.0 officially supports 0.3.0 only.
+[repos.basecamp]
+source = "https://github.com/logos-co/logos-basecamp.git"
+pin = "12e35064e0342d8be94341efe8768a4fcddb9f19"
+build = "nix-flake"
+attr = "app"
+
+# The package manager that release was built with.
+[repos.lgpm]
+source = "github:logos-co/logos-package-manager"
+pin = "88fd48e985fb566b2dfd50b1a5b69b3264a7125e"
+build = "nix-flake"
+attr = "cli"
+
+[modules.chat_module]
+flake = "git+file:.?dir=protocols/logos/adapter#chat_module-lgx"
+role = "dependency"
+
+[modules.delivery_module]
+flake = "git+file:.?dir=protocols/logos/adapter#delivery_module-lgx"
+role = "dependency"
+
+[modules.hurdling_cats_discord_module]
+flake = "git+file:.?dir=protocols/discord/adapter#lgx"
+role = "project"
+
+[modules.hurdling_cats_discord_ui]
+flake = "git+file:.?dir=protocols/discord/settings#lgx"
+role = "project"
+
+[modules.hurdling_cats_logos_module]
+flake = "git+file:.?dir=protocols/logos/adapter#lgx"
+role = "project"
+
+[modules.hurdling_cats_logos_ui]
+flake = "git+file:.?dir=protocols/logos/settings#lgx"
+role = "project"
+
+[modules.hurdling_cats_matrix_module]
+flake = "git+file:.?dir=protocols/matrix/adapter#lgx"
+role = "project"
+
+[modules.hurdling_cats_matrix_ui]
+flake = "git+file:.?dir=protocols/matrix/settings#lgx"
+role = "project"
+
+[modules.hurdling_cats_module]
+flake = "git+file:.?dir=hub#lgx"
+role = "project"
+
+[modules.hurdling_cats_signal_module]
+flake = "git+file:.?dir=protocols/signal/adapter#lgx"
+role = "project"
+
+[modules.hurdling_cats_signal_ui]
+flake = "git+file:.?dir=protocols/signal/settings#lgx"
+role = "project"
+
+[modules.hurdling_cats_ui]
+flake = "git+file:.?dir=ui#lgx"
+role = "project"
+
+[modules.membership_allocation_client_module]
+flake = "git+file:.?dir=protocols/logos/adapter#membership_allocation_client_module-lgx"
+role = "dependency"
+
+[modules.rln_lez_module]
+flake = "git+file:.?dir=protocols/logos/adapter#rln_lez_module-lgx"
+role = "dependency"
+
+[modules.rln_module]
+flake = "git+file:.?dir=protocols/logos/adapter#rln_module-lgx"
+role = "dependency"
+
+[wallet]
+home_dir = ".scaffold/wallet"
+
+[framework]
+kind = "default"
+version = "0.1.0"
+
+[framework.idl]
+spec = "lssa-idl/0.1.0"
+path = "idl"
+
+[localnet]
+port = 3040
+risc0_dev_mode = true
+
+[circuits]
+version = "0.4.2"
