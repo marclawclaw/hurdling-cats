@@ -9,7 +9,7 @@
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo"
-# shellcheck source=lib.sh
+# shellcheck source=ci/lib.sh
 source ci/lib.sh
 fail() { echo "error: $1" >&2; exit 1; }
 
