@@ -24,7 +24,9 @@ pub async fn keyring_present() -> bool {
     timeout(NO_ANSWER, async {
         let keyring = SecretService::connect(EncryptionType::Dh).await?;
         keyring.get_default_collection().await.map(drop)
-    }).await.is_ok_and(|r| r.is_ok())
+    })
+    .await
+    .is_ok_and(|r| r.is_ok())
 }
 
 /// Makes the key for the account directory `dir`, whose `id` names it in the keyring.
@@ -41,23 +43,27 @@ pub async fn create(dir: &Path, id: &str) -> Result<(Key, KeyIn), String> {
         place.ensure_unlocked().await.or(place.unlock().await)?;
         place.create_item("Hurdling Cats: Signal account key", attributes(id), &key, true, "application/octet-stream").await?;
         Ok(())
-    }).await?;
+    })
+    .await?;
     Ok((key, KeyIn::Keyring))
 }
 
 pub async fn load(dir: &Path, id: &str, key_in: KeyIn) -> Result<Key, String> {
     let key = match key_in {
         KeyIn::File => fs::read(dir.join("key")).map_err(|e| format!("The file with this account's key can't be read: {e}"))?,
-        KeyIn::Keyring => keyring(async {
-            let keyring = SecretService::connect(EncryptionType::Dh).await?;
-            let found = keyring.search_items(attributes(id)).await?;
-            if let Some(item) = found.unlocked.first() {
-                return item.get_secret().await;
-            }
-            let item = found.locked.first().ok_or(Error::NoResult)?;
-            item.unlock().await?;
-            item.get_secret().await
-        }).await?,
+        KeyIn::Keyring => {
+            keyring(async {
+                let keyring = SecretService::connect(EncryptionType::Dh).await?;
+                let found = keyring.search_items(attributes(id)).await?;
+                if let Some(item) = found.unlocked.first() {
+                    return item.get_secret().await;
+                }
+                let item = found.locked.first().ok_or(Error::NoResult)?;
+                item.unlock().await?;
+                item.get_secret().await
+            })
+            .await?
+        }
     };
     key.try_into().map_err(|_| "This account's key is damaged.".into())
 }
@@ -71,7 +77,8 @@ pub async fn delete(id: &str) -> Result<(), String> {
             item.delete().await?;
         }
         Ok(())
-    }).await
+    })
+    .await
 }
 
 fn attributes(id: &str) -> HashMap<&str, &str> {

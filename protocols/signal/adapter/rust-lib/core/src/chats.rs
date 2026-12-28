@@ -3,13 +3,20 @@
 //! file from another connection while a call waits here.
 
 use crate::{
-    interface::{Body, Sent, contract::{Code, Error, Result}},
+    interface::{
+        Body, Sent,
+        contract::{Code, Error, Result},
+    },
     secrets::Key,
-    translate::{Event, Name, New, Quoted},
+    translate::{Event, Name, New, Quoted, Timer},
 };
 use rusqlite::{Connection, OptionalExtension as _, Row as SqlRow, params, types::Type};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::{path::Path, sync::{Mutex, MutexGuard}, time::{Duration, SystemTime, UNIX_EPOCH}};
+use std::{
+    path::Path,
+    sync::{Mutex, MutexGuard},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 pub struct Chats(Mutex<Connection>);
 
@@ -44,12 +51,28 @@ pub struct Summary {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Job {
-    Message { ts: u64 },
+    Message {
+        ts: u64,
+    },
     /// `was` is what it goes back to if Signal refuses.
-    Edit { ts: u64, revision: u64, was: String },
-    Delete { ts: u64, was: Body },
-    React { target: Name, emoji: String, remove: bool, was: Option<String> },
-    Read { messages: Vec<Name> },
+    Edit {
+        ts: u64,
+        revision: u64,
+        was: String,
+    },
+    Delete {
+        ts: u64,
+        was: Body,
+    },
+    React {
+        target: Name,
+        emoji: String,
+        remove: bool,
+        was: Option<String>,
+    },
+    Read {
+        messages: Vec<Name>,
+    },
 }
 
 const SCHEMA: &str = "
@@ -67,7 +90,11 @@ CREATE TABLE IF NOT EXISTS revisions (
   PRIMARY KEY (chat, author, revision)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT NOT NULL, job TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS names (person TEXT PRIMARY KEY, name TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS timers (person TEXT PRIMARY KEY, seconds INTEGER NOT NULL, version INTEGER NOT NULL) WITHOUT ROWID;
 ";
+
+/// Stands among the timers once the phone has told all it knows.
+const ALL_TOLD: &str = "";
 
 const COLUMNS: &str = "id, at, author, ts, part, mine, body, quote, reactions, sent, unread,
   (SELECT count(*) FROM revisions r WHERE r.chat = m.chat AND r.author = m.author AND r.ts = m.ts),
@@ -91,16 +118,24 @@ fn json(value: &impl Serialize) -> String {
 }
 
 fn from_json<T: DeserializeOwned>(row: &SqlRow, column: usize) -> rusqlite::Result<T> {
-    serde_json::from_str(&row.get::<_, String>(column)?).map_err(|e| rusqlite::Error::FromSqlConversionFailure(column, Type::Text, e.into()))
+    serde_json::from_str(&row.get::<_, String>(column)?)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(column, Type::Text, e.into()))
 }
 
 fn row(r: &SqlRow) -> rusqlite::Result<Row> {
     Ok(Row {
-        id: r.get(0)?, at: r.get::<_, i64>(1)? as u64,
+        id: r.get(0)?,
+        at: r.get::<_, i64>(1)? as u64,
         name: Name { author: r.get(2)?, ts: r.get::<_, i64>(3)? as u64 },
-        part: r.get(4)?, mine: r.get(5)?, body: from_json(r, 6)?, quote: from_json(r, 7)?,
-        reactions: from_json(r, 8)?, sent: from_json(r, 9)?, unread: r.get(10)?,
-        revisions: r.get(11)?, latest: r.get::<_, i64>(12)? as u64,
+        part: r.get(4)?,
+        mine: r.get(5)?,
+        body: from_json(r, 6)?,
+        quote: from_json(r, 7)?,
+        reactions: from_json(r, 8)?,
+        sent: from_json(r, 9)?,
+        unread: r.get(10)?,
+        revisions: r.get(11)?,
+        latest: r.get::<_, i64>(12)? as u64,
     })
 }
 
@@ -121,17 +156,24 @@ impl Chats {
 
     /// Shows a chat, whether or not it has messages. A group's key is needed to write to it.
     pub fn show(&self, chat: &str, master_key: Option<[u8; 32]>) -> Result<()> {
-        self.db().execute(
-            "INSERT INTO chats VALUES (?1, ?2) ON CONFLICT DO UPDATE SET master_key = coalesce(?2, master_key)",
-            params![chat, master_key],
-        ).map(drop).map_err(failed)
+        self.db()
+            .execute(
+                "INSERT INTO chats VALUES (?1, ?2) ON CONFLICT DO UPDATE SET master_key = coalesce(?2, master_key)",
+                params![chat, master_key],
+            )
+            .map(drop)
+            .map_err(failed)
     }
 
     /// The chats shown, with the keys of those that are groups.
     pub fn shown(&self) -> Result<Vec<(String, Option<[u8; 32]>)>> {
-        self.db().prepare_cached("SELECT chat, master_key FROM chats").map_err(failed)?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(failed)?
-            .collect::<rusqlite::Result<_>>().map_err(failed)
+        self.db()
+            .prepare_cached("SELECT chat, master_key FROM chats")
+            .map_err(failed)?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(failed)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(failed)
     }
 
     pub fn forget(&self, chat: &str) -> Result<()> {
@@ -144,19 +186,30 @@ impl Chats {
     }
 
     pub fn summary(&self, chat: &str) -> Result<Summary> {
-        self.db().prepare_cached("SELECT count(*), coalesce(sum(mention), 0) FROM messages WHERE chat = ? AND unread AND (expires IS NULL OR expires > ?)")
+        self.db()
+            .prepare_cached(
+                "SELECT count(*), coalesce(sum(mention), 0) FROM messages WHERE chat = ? AND unread AND (expires IS NULL OR expires > ?)",
+            )
             .map_err(failed)?
-            .query_row(params![chat, int(now_ms())], |r| Ok(Summary { unread: r.get(0)?, mentions: r.get(1)? })).map_err(failed)
+            .query_row(params![chat, int(now_ms())], |r| Ok(Summary { unread: r.get(0)?, mentions: r.get(1)? }))
+            .map_err(failed)
     }
 
     /// The newest `limit` rows, or those before the row `before`, oldest first.
     pub fn rows(&self, chat: &str, before: Option<&Row>, limit: u32) -> Result<Vec<Row>> {
         let (at, id) = before.map_or((i64::MAX, i64::MAX), |b| (int(b.at), b.id));
-        let sql = format!("SELECT {COLUMNS} FROM messages m WHERE chat = ? AND (at, id) < (?, ?) AND (expires IS NULL OR expires > ?)
-            ORDER BY at DESC, id DESC LIMIT ?");
-        let mut rows = self.db().prepare_cached(&sql).map_err(failed)?
-            .query_map(params![chat, at, id, int(now_ms()), limit], row).map_err(failed)?
-            .collect::<rusqlite::Result<Vec<_>>>().map_err(failed)?;
+        let sql = format!(
+            "SELECT {COLUMNS} FROM messages m WHERE chat = ? AND (at, id) < (?, ?) AND (expires IS NULL OR expires > ?)
+            ORDER BY at DESC, id DESC LIMIT ?"
+        );
+        let mut rows = self
+            .db()
+            .prepare_cached(&sql)
+            .map_err(failed)?
+            .query_map(params![chat, at, id, int(now_ms()), limit], row)
+            .map_err(failed)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(failed)?;
         rows.reverse();
         Ok(rows)
     }
@@ -168,8 +221,12 @@ impl Chats {
 
     /// The first row that was not read yet.
     pub fn first_unread(&self, chat: &str) -> Result<Option<Row>> {
-        self.db().prepare_cached(&format!("SELECT {COLUMNS} FROM messages m WHERE chat = ? AND unread ORDER BY at, id LIMIT 1")).map_err(failed)?
-            .query_row([chat], row).optional().map_err(failed)
+        self.db()
+            .prepare_cached(&format!("SELECT {COLUMNS} FROM messages m WHERE chat = ? AND unread ORDER BY at, id LIMIT 1"))
+            .map_err(failed)?
+            .query_row([chat], row)
+            .optional()
+            .map_err(failed)
     }
 
     pub fn wrote_in(&self, chat: &str) -> Result<bool> {
@@ -181,11 +238,17 @@ impl Chats {
         let mut db = self.db();
         let tx = db.transaction().map_err(failed)?;
         let last: i64 = tx.query_row("SELECT coalesce(max(ts), 0) FROM messages WHERE mine", [], |r| r.get(0)).map_err(failed)?;
-        let revision: i64 = tx.query_row("SELECT coalesce(max(revision), 0) FROM revisions WHERE author = ?", [me], |r| r.get(0)).map_err(failed)?;
+        let revision: i64 =
+            tx.query_row("SELECT coalesce(max(revision), 0) FROM revisions WHERE author = ?", [me], |r| r.get(0)).map_err(failed)?;
         let ts = now_ms().max(last.max(revision) as u64 + 1);
         let new = New {
-            name: Name { author: me.into(), ts }, bodies: vec![Body::text(text)], quote,
-            mentions_me: false, expire: None, expire_from: None, news: false,
+            name: Name { author: me.into(), ts },
+            bodies: vec![Body::text(text)],
+            quote,
+            mentions_me: false,
+            expire: None,
+            expire_from: None,
+            news: false,
         };
         add(&tx, chat, me, &new, Some(Sent::Queued), ts).map_err(failed)?;
         put(&tx, chat, &Job::Message { ts }).map_err(failed)?;
@@ -198,8 +261,12 @@ impl Chats {
     }
 
     pub fn next_job(&self) -> Result<Option<(i64, String, Job)>> {
-        self.db().prepare_cached("SELECT id, chat, job FROM outbox ORDER BY id LIMIT 1").map_err(failed)?
-            .query_row([], |r| Ok((r.get(0)?, r.get(1)?, from_json(r, 2)?))).optional().map_err(failed)
+        self.db()
+            .prepare_cached("SELECT id, chat, job FROM outbox ORDER BY id LIMIT 1")
+            .map_err(failed)?
+            .query_row([], |r| Ok((r.get(0)?, r.get(1)?, from_json(r, 2)?)))
+            .optional()
+            .map_err(failed)
     }
 
     pub fn done(&self, job: i64) -> Result<()> {
@@ -207,11 +274,62 @@ impl Chats {
     }
 
     /// How far a message of ours got. It never goes back from delivered.
-    pub fn sent(&self, chat: &str, me: &str, ts: u64, sent: &Sent, timer: Option<u32>) -> Result<()> {
-        self.db().execute(
-            "UPDATE messages SET sent = ?4, expire = ?5, expires = ?6 WHERE chat = ?1 AND author = ?2 AND ts = ?3 AND sent != ?7",
-            params![chat, me, int(ts), json(&Some(sent)), timer, timer.map(|t| int(now_ms() + u64::from(t) * 1000)), json(&Some(Sent::Delivered))],
-        ).map(drop).map_err(failed)
+    pub fn sent(&self, chat: &str, me: &str, ts: u64, sent: &Sent) -> Result<()> {
+        let db = self.db();
+        db.execute(
+            "UPDATE messages SET sent = ?4 WHERE chat = ?1 AND author = ?2 AND ts = ?3 AND sent != ?5",
+            params![chat, me, int(ts), json(&Some(sent)), json(&Some(Sent::Delivered))],
+        )
+        .map_err(failed)?;
+        if *sent == Sent::Accepted {
+            db.execute(
+                "UPDATE messages SET expires = coalesce(expires, ?4 + expire * 1000) WHERE chat = ?1 AND author = ?2 AND ts = ?3",
+                params![chat, me, int(ts), int(now_ms())],
+            )
+            .map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    /// How long a message of ours stays once it is sent. Set before, as a receipt can be faster than the answer to sending.
+    pub fn stays(&self, chat: &str, me: &str, ts: u64, seconds: Option<u32>) -> Result<()> {
+        self.db()
+            .execute("UPDATE messages SET expire = ? WHERE chat = ? AND author = ? AND ts = ?", params![seconds, chat, me, int(ts)])
+            .map(drop)
+            .map_err(failed)
+    }
+
+    /// The timer of a chat with one person, and its version. `None` until the phone or a message has told.
+    pub fn timer(&self, person: &str) -> Result<Option<(u32, u32)>> {
+        let db = self.db();
+        let get = |who: &str| {
+            db.prepare_cached("SELECT seconds, version FROM timers WHERE person = ?")?
+                .query_row([who], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()
+        };
+        // The phone lists everyone we ever wrote to. For others there is no timer until they send one.
+        Ok(match get(person).map_err(failed)? {
+            Some(timer) => Some(timer),
+            None => get(ALL_TOLD).map_err(failed)?.map(|_| (0, 1)),
+        })
+    }
+
+    /// An older version doesn't replace a newer one. Old apps give none, and are believed.
+    pub fn learn_timers(&self, timers: &[Timer], all: bool) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction().map_err(failed)?;
+        for t in timers {
+            tx.execute("INSERT INTO timers VALUES (?1, ?2, coalesce(?3, 1)) ON CONFLICT DO UPDATE SET seconds = ?2, version = coalesce(?3, version)
+                WHERE ?3 IS NULL OR ?3 >= version", params![t.person, t.seconds, t.version]).map_err(failed)?;
+        }
+        if all {
+            tx.execute("INSERT OR IGNORE INTO timers VALUES (?, 0, 0)", [ALL_TOLD]).map_err(failed)?;
+        }
+        tx.commit().map_err(failed)
+    }
+
+    pub fn all_timers_told(&self) -> Result<bool> {
+        self.db().query_row("SELECT EXISTS (SELECT 1 FROM timers WHERE person = ?)", [ALL_TOLD], |r| r.get(0)).map_err(failed)
     }
 
     /// Changes a message of ours, or puts back what a refused change took away.
@@ -225,14 +343,21 @@ impl Chats {
 
     /// What an edit replaces: the newest revision before it, or the message as first sent.
     pub fn revision_before(&self, chat: &str, name: &Name, revision: u64) -> Result<u64> {
-        self.db().query_row("SELECT max(revision) FROM revisions WHERE chat = ? AND author = ? AND ts = ? AND revision < ?",
-            params![chat, name.author, int(name.ts), int(revision)], |r| r.get::<_, Option<i64>>(0))
-            .map(|r| r.map_or(name.ts, |r| r as u64)).map_err(failed)
+        self.db()
+            .query_row(
+                "SELECT max(revision) FROM revisions WHERE chat = ? AND author = ? AND ts = ? AND revision < ?",
+                params![chat, name.author, int(name.ts), int(revision)],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .map(|r| r.map_or(name.ts, |r| r as u64))
+            .map_err(failed)
     }
 
     pub fn drop_revision(&self, chat: &str, author: &str, revision: u64) -> Result<()> {
-        self.db().execute("DELETE FROM revisions WHERE chat = ? AND author = ? AND revision = ?", params![chat, author, int(revision)])
-            .map(drop).map_err(failed)
+        self.db()
+            .execute("DELETE FROM revisions WHERE chat = ? AND author = ? AND revision = ?", params![chat, author, int(revision)])
+            .map(drop)
+            .map_err(failed)
     }
 
     /// Answers what `by` had there before.
@@ -242,6 +367,11 @@ impl Chats {
 
     pub fn remove(&self, chat: &str, name: &Name) -> Result<()> {
         remove(&self.db(), chat, name).map(drop).map_err(failed)
+    }
+
+    /// Leaves only a mark of a message, once others have deleted it too.
+    pub fn take_back(&self, chat: &str, name: &Name) -> Result<()> {
+        take_back(&self.db(), chat, name).map(drop).map_err(failed)
     }
 
     /// Everything up to a row was read at `at`, from when on it may disappear. Answers what was news.
@@ -262,9 +392,13 @@ impl Chats {
     pub fn expire(&self) -> Result<Vec<String>> {
         let mut db = self.db();
         let tx = db.transaction().map_err(failed)?;
-        let gone: Vec<(String, String, i64)> = tx.prepare("DELETE FROM messages WHERE expires <= ? RETURNING chat, author, ts").map_err(failed)?
-            .query_map([int(now_ms())], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(failed)?
-            .collect::<rusqlite::Result<_>>().map_err(failed)?;
+        let gone: Vec<(String, String, i64)> = tx
+            .prepare("DELETE FROM messages WHERE expires <= ? RETURNING chat, author, ts")
+            .map_err(failed)?
+            .query_map([int(now_ms())], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(failed)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(failed)?;
         for (chat, author, ts) in &gone {
             tx.execute("DELETE FROM revisions WHERE chat = ? AND author = ? AND ts = ?", params![chat, author, ts]).map_err(failed)?;
         }
@@ -276,15 +410,21 @@ impl Chats {
     }
 
     pub fn next_expiry(&self) -> Result<Option<u64>> {
-        self.db().query_row("SELECT min(expires) FROM messages WHERE expires IS NOT NULL", [], |r| r.get::<_, Option<i64>>(0))
-            .map(|t| t.map(|t| t as u64)).map_err(failed)
+        self.db()
+            .query_row("SELECT min(expires) FROM messages WHERE expires IS NOT NULL", [], |r| r.get::<_, Option<i64>>(0))
+            .map(|t| t.map(|t| t as u64))
+            .map_err(failed)
     }
 
     /// The names of people who are no contacts, as fetched from Signal. Empty for those who have none.
     pub fn names(&self) -> Result<Vec<(String, String)>> {
-        self.db().prepare_cached("SELECT person, name FROM names").map_err(failed)?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(failed)?
-            .collect::<rusqlite::Result<_>>().map_err(failed)
+        self.db()
+            .prepare_cached("SELECT person, name FROM names")
+            .map_err(failed)?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(failed)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(failed)
     }
 
     pub fn keep_name(&self, person: &str, name: &str) -> Result<()> {
@@ -297,8 +437,10 @@ fn put(db: &Connection, chat: &str, job: &Job) -> rusqlite::Result<()> {
 }
 
 fn find(db: &Connection, chat: &str, name: &Name, part: u32) -> rusqlite::Result<Option<Row>> {
-    let sql = format!("SELECT {COLUMNS} FROM messages m WHERE chat = ?1 AND author = ?2 AND part = ?4 AND (expires IS NULL OR expires > ?5)
-        AND ts = coalesce((SELECT ts FROM revisions WHERE chat = ?1 AND author = ?2 AND revision = ?3), ?3)");
+    let sql = format!(
+        "SELECT {COLUMNS} FROM messages m WHERE chat = ?1 AND author = ?2 AND part = ?4 AND (expires IS NULL OR expires > ?5)
+        AND ts = coalesce((SELECT ts FROM revisions WHERE chat = ?1 AND author = ?2 AND revision = ?3), ?3)"
+    );
     db.prepare_cached(&sql)?.query_row(params![chat, name.author, int(name.ts), part, int(now_ms())], row).optional()
 }
 
@@ -309,20 +451,37 @@ fn add(db: &Connection, chat: &str, me: &str, new: &New, sent: Option<Sent>, at:
     let mut added = false;
     for (part, body) in (0u32..).zip(&new.bodies) {
         let first = part == 0;
-        added |= db.prepare_cached("INSERT OR IGNORE INTO messages
+        added |=
+            db.prepare_cached(
+                "INSERT OR IGNORE INTO messages
             (chat, at, author, ts, part, mine, body, quote, reactions, sent, unread, mention, expire, expires)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)")?
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)",
+            )?
             .execute(params![
-                chat, int(at), new.name.author, int(new.name.ts), part, mine, json(body), json(&new.quote.as_ref().filter(|_| first)), json(&sent),
-                unread && first, unread && first && new.mentions_me, new.expire, expires,
+                chat,
+                int(at),
+                new.name.author,
+                int(new.name.ts),
+                part,
+                mine,
+                json(body),
+                json(&new.quote.as_ref().filter(|_| first)),
+                json(&sent),
+                unread && first,
+                unread && first && new.mentions_me,
+                new.expire,
+                expires,
             ])? > 0;
     }
     Ok(added)
 }
 
 fn set_body(db: &Connection, chat: &str, name: &Name, body: &Body) -> rusqlite::Result<()> {
-    db.execute("UPDATE messages SET body = ? WHERE chat = ? AND author = ? AND ts = ? AND part = 0",
-        params![json(body), chat, name.author, int(name.ts)]).map(drop)
+    db.execute(
+        "UPDATE messages SET body = ? WHERE chat = ? AND author = ? AND ts = ? AND part = 0",
+        params![json(body), chat, name.author, int(name.ts)],
+    )
+    .map(drop)
 }
 
 fn add_revision(db: &Connection, chat: &str, name: &Name, revision: u64) -> rusqlite::Result<()> {
@@ -351,19 +510,36 @@ fn take_back(db: &Connection, chat: &str, name: &Name) -> rusqlite::Result<bool>
     let Some(row) = find(db, chat, name, 0)? else { return Ok(false) };
     let ts = int(row.name.ts);
     db.execute("DELETE FROM messages WHERE chat = ? AND author = ? AND ts = ? AND part > 0", params![chat, name.author, ts])?;
-    db.execute("UPDATE messages SET body = ?, quote = 'null', reactions = '[]', unread = 0, mention = 0 WHERE id = ?", params![json(&Body::Deleted), row.id])?;
+    db.execute(
+        "UPDATE messages SET body = ?, quote = 'null', reactions = '[]', unread = 0, mention = 0 WHERE id = ?",
+        params![json(&Body::Deleted), row.id],
+    )?;
     db.execute("DELETE FROM revisions WHERE chat = ? AND author = ? AND ts = ?", params![chat, name.author, ts])?;
     Ok(true)
 }
 
+/// The id of a message's last attachment, as naming a message means all of it.
+fn last_part(db: &Connection, chat: &str, row: &Row) -> rusqlite::Result<i64> {
+    db.query_row(
+        "SELECT max(id) FROM messages WHERE chat = ? AND author = ? AND ts = ?",
+        params![chat, row.name.author, int(row.name.ts)],
+        |r| r.get(0),
+    )
+}
+
 fn read_up_to(db: &Connection, chat: &str, last: &Row, at: u64) -> rusqlite::Result<Vec<Name>> {
-    let up_to = params![chat, int(last.at), last.id];
-    let news = db.prepare(&format!("SELECT {COLUMNS} FROM messages m WHERE chat = ? AND (at, id) <= (?, ?) AND unread"))?
+    let last_id = last_part(db, chat, last)?;
+    let up_to = params![chat, int(last.at), last_id];
+    let news = db
+        .prepare(&format!("SELECT {COLUMNS} FROM messages m WHERE chat = ? AND (at, id) <= (?, ?) AND unread"))?
         .query_map(up_to, row)?
         .map(|r| r.map(|r| Name { author: r.name.author, ts: r.latest }))
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    db.execute("UPDATE messages SET unread = 0, mention = 0, expires = coalesce(expires, ?4 + expire * 1000)
-        WHERE chat = ?1 AND (at, id) <= (?2, ?3) AND NOT mine", params![chat, int(last.at), last.id, int(at)])?;
+    db.execute(
+        "UPDATE messages SET unread = 0, mention = 0, expires = coalesce(expires, ?4 + expire * 1000)
+        WHERE chat = ?1 AND (at, id) <= (?2, ?3) AND NOT mine",
+        params![chat, int(last.at), last_id, int(at)],
+    )?;
     Ok(news)
 }
 
@@ -399,10 +575,10 @@ fn take(db: &Connection, chat: &str, me: &str, event: &Event, admin: bool) -> ru
         Event::Delivered { stamps } => {
             let mut chats = Vec::new();
             for &ts in stamps {
-                chats.extend(db.prepare_cached("UPDATE messages SET sent = ?1 WHERE author = ?2 AND sent != ?1 AND
+                chats.extend(db.prepare_cached("UPDATE messages SET sent = ?1, expires = coalesce(expires, ?4 + expire * 1000) WHERE author = ?2 AND sent != ?1 AND
                     (ts = ?3 OR EXISTS (SELECT 1 FROM revisions r WHERE r.chat = messages.chat AND r.author = ?2 AND r.revision = ?3 AND r.ts = messages.ts))
                     RETURNING chat")?
-                    .query_map(params![json(&Some(Sent::Delivered)), me, int(ts)], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?);
+                    .query_map(params![json(&Some(Sent::Delivered)), me, int(ts), int(now_ms())], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?);
             }
             chats.dedup();
             return Ok(chats);
@@ -410,11 +586,17 @@ fn take(db: &Connection, chat: &str, me: &str, event: &Event, admin: bool) -> ru
         Event::Read { messages, at } => {
             let mut chats = Vec::new();
             for name in messages {
-                let found: Vec<String> = db.prepare_cached("SELECT chat FROM messages WHERE author = ?1 AND ts = ?2
-                    UNION SELECT chat FROM revisions WHERE author = ?1 AND revision = ?2")?
-                    .query_map(params![name.author, int(name.ts)], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+                let found: Vec<String> = db
+                    .prepare_cached(
+                        "SELECT chat FROM messages WHERE author = ?1 AND ts = ?2
+                    UNION SELECT chat FROM revisions WHERE author = ?1 AND revision = ?2",
+                    )?
+                    .query_map(params![name.author, int(name.ts)], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
                 for chat in found {
-                    if let Some(row) = find(db, &chat, name, 0)? && !read_up_to(db, &chat, &row, *at)?.is_empty() {
+                    if let Some(row) = find(db, &chat, name, 0)?
+                        && !read_up_to(db, &chat, &row, *at)?.is_empty()
+                    {
                         chats.push(chat);
                     }
                 }
@@ -436,7 +618,12 @@ fn take(db: &Connection, chat: &str, me: &str, event: &Event, admin: bool) -> ru
                 last = last.into_iter().chain(find(db, chat, name, 0)?).max_by_key(|r| (r.at, r.id));
             }
             match last {
-                Some(last) => db.execute("DELETE FROM messages WHERE chat = ? AND (at, id) <= (?, ?)", params![chat, int(last.at), last.id])? > 0,
+                Some(last) => {
+                    db.execute(
+                        "DELETE FROM messages WHERE chat = ? AND (at, id) <= (?, ?)",
+                        params![chat, int(last.at), last_part(db, chat, &last)?],
+                    )? > 0
+                }
                 None => false,
             }
         }

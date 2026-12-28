@@ -335,6 +335,13 @@ Rectangle {
                       || root.clean(form.account.state.value)
             }
 
+            Note {
+                objectName: "waiting"
+                visible: form.account.waiting === true
+                text: "Your phone hasn't yet said in which chats messages disappear. Until it does you can write to groups, but "
+                      + "not to single people. Open Signal on your phone."
+            }
+
             Heading { text: "Hurdling Cats" }
             Row {
                 visible: !root.settings || !root.settings.in_hub

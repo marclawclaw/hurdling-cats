@@ -42,11 +42,19 @@ Best with an account that you can afford to have trouble with. Signal doesn't su
 - Bold, spoilers and other formatting are lost. Stories and calls don't show; stickers, polls and messages to
   view once show only as a line that says so.
 - Disappearing messages are deleted on time, or at the next start if the adapter wasn't running.
+- Linking doesn't bring the timers of chats with one person. The adapter asks the phone for its contacts, which have
+  them, and refuses to write to a person until the phone or a message from that chat has told. Someone the phone doesn't
+  list counts as having no timer; the phone's own default timer for new chats is not known here.
 - Safety numbers, and a warning when one changes. A new key is trusted, as in Signal's own apps, but silently.
-- Message requests aren't marked as such. Starting a chat needs a known contact or a username: phone numbers
-  can't be looked up.
+- Message requests aren't marked as such. Starting a chat needs the number of a known contact or a username: other
+  numbers can't be looked up. Not by name either, as presage doesn't tell names saved on the phone from those that
+  strangers gave themselves.
 - Groups can't be made, joined, changed or left here. That only admins may write in a group isn't known until
   sending fails.
+- An edit, deletion or reaction that fails for part of a group stays as you made it, with a line in the chat that says so:
+  presage doesn't tell who got it. A failed message is sent again to all, and shows once to those who had it.
+- A message from someone who isn't in the group, as far as is known here, comes after a line that says so. They may have
+  just left or joined, or have left long ago and kept the group's key.
 - "Read by the other person" shows as "delivered": the contract has nothing between.
 - With link previews on in the phone's settings, sending a link makes this computer fetch it.
 

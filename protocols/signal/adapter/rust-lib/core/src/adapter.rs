@@ -6,16 +6,27 @@
 //! presage's futures can't change threads, so all of them live on one of their own. Calls reach it by `Order`s.
 
 use crate::{
-    Events, chats::Chats, interface::{contract::*, *}, network::{Line, Network, Trouble}, secrets::{self, Key, KeyIn}, session::{Link, Session},
+    Events,
+    chats::Chats,
+    interface::{contract::*, *},
+    network::{Line, Network, Trouble},
+    secrets::{self, Key, KeyIn},
+    session::{Link, Session},
 };
 use presage::{libsignal_service::protocol::ServiceId, store::Store as _};
 use presage_store_sqlite::{OnNewIdentity, SqliteConnectOptions, SqliteStore};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs, path::{Path, PathBuf}, sync::{Arc, Mutex, mpsc as blocking},
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, mpsc as blocking},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::{sync::{mpsc, oneshot, watch}, task::{LocalSet, spawn_local}, time::timeout};
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    task::{LocalSet, spawn_local},
+    time::timeout,
+};
 
 pub const SETTINGS_APP: &str = "hurdling_cats_signal_ui";
 const SERVER: Duration = Duration::from_secs(50);
@@ -108,6 +119,8 @@ pub struct Linked {
     pub device: Option<String>,
     /// As set on the phone.
     pub read_receipts: Option<bool>,
+    /// Whether the phone has still to tell which messages disappear. Until then people can't be written to.
+    pub waiting: bool,
 }
 
 type Told<T> = std::result::Result<T, String>;
@@ -129,14 +142,20 @@ impl Adapter {
     pub fn open(dir: &Path, events: Arc<dyn Events>, network: impl Network) -> Told<Self> {
         let known: Option<Known> = match fs::read(dir.join("account.json")) {
             Ok(json) => Some(serde_json::from_slice(&json).map_err(|e| format!("account.json is damaged: {e}"))?),
-            Err(_) => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            // Not the same as none: what belongs to it would be removed as a leftover.
+            Err(e) => return Err(format!("account.json can't be read: {e}")),
         };
         let shared = Arc::new(Shared {
             dir: dir.to_owned(),
             events,
             state: Mutex::new(State {
                 phase: known.clone().map_or(Phase::Empty, Phase::Opening),
-                link: None, busy: None, error: None, keyring: None, hub_read: None,
+                link: None,
+                busy: None,
+                error: None,
+                keyring: None,
+                hub_read: None,
             }),
             cancel: watch::Sender::new(()),
         });
@@ -145,11 +164,15 @@ impl Adapter {
         let (stopping, stopped) = blocking::channel();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(text)?;
         let work = shared.clone();
-        std::thread::Builder::new().name("signal".into()).stack_size(STACK).spawn(move || {
-            LocalSet::new().block_on(&rt, work.work(network, known, given));
-            rt.shutdown_timeout(Duration::from_secs(1));
-            let _ = stopping.send(());
-        }).map_err(text)?;
+        std::thread::Builder::new()
+            .name("signal".into())
+            .stack_size(STACK)
+            .spawn(move || {
+                LocalSet::new().block_on(&rt, work.work(network, known, given));
+                rt.shutdown_timeout(Duration::from_secs(1));
+                let _ = stopping.send(());
+            })
+            .map_err(text)?;
         Ok(Self { shared, orders, stopped: Mutex::new(stopped) })
     }
 
@@ -180,12 +203,27 @@ impl Adapter {
         }
     }
 
+    /// `None` for an account that isn't open. Its state says why, which the hub shows only if its lists can be read.
+    fn present(&self, account: &str) -> Result<Option<Arc<Session>>> {
+        match self.session(account) {
+            Ok(session) => Ok(Some(session)),
+            Err(e) if e.code == Code::Unavailable => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     // The settings app's calls. They answer at once; `settings` shows how far the work is.
 
     pub fn settings(&self) -> Settings {
         let state = self.shared.state.lock().unwrap();
         let shut = |a: &Known, account_state| Linked {
-            phone: a.phone.clone(), name: None, state: account_state, open: false, device: None, read_receipts: None,
+            phone: a.phone.clone(),
+            name: None,
+            state: account_state,
+            open: false,
+            device: None,
+            read_receipts: None,
+            waiting: false,
         };
         let (account, key_in) = match &state.phase {
             Phase::Empty => (None, state.keyring.map(|k| if k { KeyIn::Keyring } else { KeyIn::File })),
@@ -193,10 +231,18 @@ impl Adapter {
             Phase::Shut(a, why) => (Some(shut(a, AccountState::Attention(why.clone()))), Some(a.key_in)),
             Phase::In(a, s) => {
                 let account = s.account();
-                (Some(Linked {
-                    phone: account.address, name: account.name, state: account.state, open: true,
-                    device: s.me.device.clone(), read_receipts: Some(s.read_receipts()),
-                }), Some(a.key_in))
+                (
+                    Some(Linked {
+                        phone: account.address,
+                        name: account.name,
+                        state: account.state,
+                        open: true,
+                        device: s.me.device.clone(),
+                        read_receipts: Some(s.read_receipts()),
+                        waiting: s.waiting(),
+                    }),
+                    Some(a.key_in),
+                )
             }
         };
         let in_hub = state.hub_read.is_some_and(|at| at.elapsed() < HUB_READS);
@@ -264,7 +310,7 @@ impl Provider for Adapter {
             contract: VERSION.into(),
             protocol: "Signal".into(),
             settings_app: SETTINGS_APP.into(),
-            address_hint: "+41791234567, name.01, or a contact's name".into(),
+            address_hint: "+41791234567 or name.01".into(),
         })
     }
 
@@ -279,11 +325,11 @@ impl Provider for Adapter {
     }
 
     fn conversations(&self, account: &str) -> Result<Vec<Conversation>> {
-        self.session(account)?.conversations()
+        self.present(account)?.map_or(Ok(vec![]), |s| s.conversations())
     }
 
     fn spaces(&self, account: &str) -> Result<Vec<Space>> {
-        self.session(account).map(|_| vec![])
+        self.present(account).map(|_| vec![])
     }
 
     fn threads(&self, account: &str, conversation: &str) -> Result<Vec<Message>> {
@@ -437,7 +483,8 @@ impl Shared {
             let session = Session::new(&store, chats, self.events.clone()).await?;
             let line = network.open(store.clone()).await.map_err(say)?;
             Ok::<_, String>((session.clone(), Running::new(session, line, store)))
-        }.await;
+        }
+        .await;
         let (phase, running) = match opened {
             Ok((session, running)) => (Phase::In(account.clone(), session), Some(running)),
             Err(why) => (Phase::Shut(account.clone(), why), None),
@@ -463,14 +510,16 @@ impl Shared {
         let mut key_in = None;
         let mut opened = None;
         let done = async {
-            let (key, place, line, store) = self.cancellable(async {
-                let (key, place) = secrets::create(&dir, &id).await?;
-                key_in = Some(place);
-                let store = store(&dir, &key).await?;
-                opened = Some(store.clone());
-                let line = self.wait_for_scan(network, &store, &device).await?;
-                Ok((key, place, line, store))
-            }).await?;
+            let (key, place, line, store) = self
+                .cancellable(async {
+                    let (key, place) = secrets::create(&dir, &id).await?;
+                    key_in = Some(place);
+                    let store = store(&dir, &key).await?;
+                    opened = Some(store.clone());
+                    let line = self.wait_for_scan(network, &store, &device).await?;
+                    Ok((key, place, line, store))
+                })
+                .await?;
             self.state.lock().unwrap().link = None;
             self.events.settings_changed();
             let finish = async {
@@ -480,12 +529,14 @@ impl Shared {
                 let marker = serde_json::to_vec(&account).map_err(text)?;
                 secrets::write_private(&self.dir.join("account.json"), &marker).map_err(text)?;
                 Ok::<_, String>((account, session))
-            }.await;
+            }
+            .await;
             if finish.is_err() {
                 let _ = timeout(Duration::from_secs(20), line.unlink()).await;
             }
             finish.map(|(account, session)| (account, session.clone(), Running::new(session, line, store)))
-        }.await;
+        }
+        .await;
         match done {
             Ok((account, session, running)) => {
                 let user = account.user.clone();

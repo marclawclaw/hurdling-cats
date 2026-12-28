@@ -1436,6 +1436,7 @@ dependencies = [
  "libsqlite3-sys",
  "presage",
  "presage-store-sqlite",
+ "reqwest-websocket",
  "rusqlite",
  "secret-service",
  "serde",

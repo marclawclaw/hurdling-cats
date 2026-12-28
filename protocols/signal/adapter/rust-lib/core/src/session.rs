@@ -10,22 +10,39 @@ use crate::{
 };
 use futures_util::StreamExt as _;
 use presage::{
-    libsignal_service::{content::ContentBody, prelude::{ProfileKey, Uuid}, protocol::{Aci, ServiceId}, groups_v2::Role},
-    model::messages::Received,
-    proto::GroupContextV2,
+    libsignal_service::{
+        content::ContentBody,
+        groups_v2::Role,
+        prelude::{Content, ProfileKey, Uuid},
+        protocol::{Aci, ServiceId},
+    },
+    model::{contacts::Contact, messages::Received},
+    proto::{AttachmentPointer, GroupContextV2, sync_message},
     store::{ContentsStore as _, StateStore as _, Thread},
 };
 use presage_store_sqlite::SqliteStore;
 use std::{
-    cell::Cell, collections::{HashMap, HashSet}, future::pending, sync::{Arc, Mutex}, time::Duration,
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    future::pending,
+    sync::{Arc, Mutex},
+    time::Duration,
 };
-use tokio::{sync::Notify, time::{sleep, timeout}};
+use tokio::{
+    sync::Notify,
+    time::{sleep, timeout},
+};
 
+/// How long sending may take, and how much longer for each member of a group, as each is sent their own.
 const SEND: Duration = Duration::from_secs(90);
+const SEND_EACH: Duration = Duration::from_secs(5);
+/// How often the phone is asked for its contacts until it answers. It may be off.
+const ASK: Duration = Duration::from_secs(300);
 const RETRY: Duration = Duration::from_secs(5);
 const MAX_RETRY: Duration = Duration::from_secs(300);
 /// People are read again only so often while messages pour in.
 const SETTLE: Duration = Duration::from_secs(2);
+const WAITING: &str = "Waiting for your phone to say whether messages here disappear. Open Signal on it.";
 const UNLINKED: &str = "Signal no longer knows this device. Unlink it in Signal Settings, then link it again.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +72,11 @@ pub struct Session {
     requests: Mutex<HashMap<(String, String), String>>,
     queued: Notify,
     expiring: Notify,
+    /// Contact lists the phone sent, and whether each has them all. Fetched one after the other.
+    lists: Mutex<Vec<(AttachmentPointer, bool)>>,
+    listed: Notify,
+    /// Chats with a message in presage's store that couldn't be saved in ours. It is tried again at the next start.
+    stuck: Mutex<HashSet<Thread>>,
 }
 
 /// What presage's store knows of others, by service id and by conversation id.
@@ -104,8 +126,10 @@ fn is_phone(text: &str) -> bool {
 /// `name.01`: an address, though presage gives it in a name's place.
 fn is_username(text: &str) -> bool {
     text.rsplit_once('.').is_some_and(|(name, number)| {
-        number.len() >= 2 && number.bytes().all(|b| b.is_ascii_digit())
-            && !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        number.len() >= 2
+            && number.bytes().all(|b| b.is_ascii_digit())
+            && !name.is_empty()
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
     })
 }
 
@@ -118,11 +142,22 @@ impl Session {
     pub async fn new(store: &SqliteStore, chats: Chats, events: Arc<dyn Events>) -> std::result::Result<Arc<Self>, String> {
         let account = store.load_registration_data().await.map_err(|e| e.to_string())?.ok_or("Signal's store has no account.")?;
         let phone: String = account.phone_number.to_string().chars().filter(|c| c.is_ascii_digit() || *c == '+').collect();
-        let me = Me { id: ServiceId::from(account.service_ids.aci()).service_id_string(), phone, device: account.device_name().map(Into::into) };
+        let me =
+            Me { id: ServiceId::from(account.service_ids.aci()).service_id_string(), phone, device: account.device_name().map(Into::into) };
         chats.expire().map_err(|e| e.message)?;
         let s = Arc::new(Self {
-            me, chats, events, link: Mutex::new(Link::Connecting), people: Mutex::default(), read_receipts: Mutex::new(false),
-            requests: Mutex::default(), queued: Notify::new(), expiring: Notify::new(),
+            me,
+            chats,
+            events,
+            link: Mutex::new(Link::Connecting),
+            people: Mutex::default(),
+            read_receipts: Mutex::new(false),
+            requests: Mutex::default(),
+            queued: Notify::new(),
+            expiring: Notify::new(),
+            lists: Mutex::default(),
+            listed: Notify::new(),
+            stuck: Mutex::default(),
         });
         s.read_people(store).await;
         s.take_leftovers(store).await;
@@ -137,6 +172,11 @@ impl Session {
 
     pub fn read_receipts(&self) -> bool {
         *self.read_receipts.lock().unwrap()
+    }
+
+    /// Whether chats with one person can't be written to yet, as their timers are not known.
+    pub fn waiting(&self) -> bool {
+        !self.chats.all_timers_told().unwrap_or(false)
     }
 
     pub fn account(&self) -> Account {
@@ -155,27 +195,36 @@ impl Session {
         let people = self.people.lock().unwrap();
         // Groups we are in are there without a message; those we left only while something is kept of them.
         let quiet = people.groups.iter().filter(|(id, g)| !g.left && !shown.iter().any(|(c, _)| c == *id)).map(|(id, _)| id.clone());
-        shown.iter().map(|(id, _)| id.clone()).chain(quiet).map(|id| {
-            let newest = self.chats.rows(&id, None, 1)?.pop();
-            let counts = self.chats.summary(&id)?;
-            let group = id.starts_with("group-");
-            Ok(Conversation {
-                name: if group { people.groups.get(&id).map(|g| g.title.clone()).unwrap_or_default() }
-                      else if id == self.me.id { "Note to Self".into() }
-                      else { people.name(&id).unwrap_or_default() },
-                kind: if group { Kind::Group } else { Kind::Direct },
-                peer: (!group).then(|| people.address(&self.me, &id)),
-                state: people.state(&id),
-                security: "End-to-end encrypted".into(),
-                unread: counts.unread,
-                mentions: if group { counts.mentions } else { counts.unread },
-                unread_threads: 0,
-                marked_unread: false,
-                activity_ms: newest.as_ref().map_or(0, |r| r.at),
-                preview: newest.map(|r| translate::preview(&r.body)),
-                id,
+        shown
+            .iter()
+            .map(|(id, _)| id.clone())
+            .chain(quiet)
+            .map(|id| {
+                let newest = self.chats.rows(&id, None, 1)?.pop();
+                let counts = self.chats.summary(&id)?;
+                let group = id.starts_with("group-");
+                Ok(Conversation {
+                    name: if group {
+                        people.groups.get(&id).map(|g| g.title.clone()).unwrap_or_default()
+                    } else if id == self.me.id {
+                        "Note to Self".into()
+                    } else {
+                        people.name(&id).unwrap_or_default()
+                    },
+                    kind: if group { Kind::Group } else { Kind::Direct },
+                    peer: (!group).then(|| people.address(&self.me, &id)),
+                    state: self.state_in(&people, &id)?,
+                    security: "End-to-end encrypted".into(),
+                    unread: counts.unread,
+                    mentions: if group { counts.mentions } else { counts.unread },
+                    unread_threads: 0,
+                    marked_unread: false,
+                    activity_ms: newest.as_ref().map_or(0, |r| r.at),
+                    preview: newest.map(|r| translate::preview(&r.body)),
+                    id,
+                })
             })
-        }).collect()
+            .collect()
     }
 
     pub fn members(&self, chat: &str) -> Result<Vec<Sender>> {
@@ -206,10 +255,13 @@ impl Session {
             None => self.chats.rows(chat, None, 1)?.pop(),
         };
         let read_to = read_to.filter(|r| rows.iter().any(|w| w.id == r.id)).map(|r| key(&r.name, r.part));
-        let quoted = rows.iter().map(|r| match &r.quote {
-            Some(q) => self.chats.row(chat, &q.name, 0),
-            None => Ok(None),
-        }).collect::<Result<Vec<_>>>()?;
+        let quoted = rows
+            .iter()
+            .map(|r| match &r.quote {
+                Some(q) => self.chats.row(chat, &q.name, 0),
+                None => Ok(None),
+            })
+            .collect::<Result<Vec<_>>>()?;
         let people = self.people.lock().unwrap();
         let messages = rows.into_iter().zip(quoted).map(|(row, held)| self.message(&people, row, held, writable)).collect();
         // Signal gives a new device no history, and doesn't say whether there was any.
@@ -236,7 +288,10 @@ impl Session {
                 key: held.map(|r| key(&r.name, 0)),
             }),
             edited: row.revisions > 0,
-            body: row.body, reactions, sent: row.sent, thread: None,
+            body: row.body,
+            reactions,
+            sent: row.sent,
+            thread: None,
         }
     }
 
@@ -244,7 +299,11 @@ impl Session {
         let state = self.state(chat)?;
         let allowed = |key: &str, wanted: Can| {
             let row = self.row(chat, key)?;
-            if self.writable(&state).is_ok() && can(&row).contains(&wanted) { Ok(row) } else { Err(impossible("This can't be done to that message.")) }
+            if self.writable(&state).is_ok() && can(&row).contains(&wanted) {
+                Ok(row)
+            } else {
+                Err(impossible("This can't be done to that message."))
+            }
         };
         let not_empty = |text: &str| if text.trim().is_empty() { Err(invalid("The message is empty.")) } else { Ok(()) };
         match action {
@@ -256,7 +315,9 @@ impl Session {
                     return Ok(Some(key.clone()));
                 }
                 self.writable(&state)?;
-                let quote = reply_to.map(|key| allowed(&key, Can::Reply)).transpose()?
+                let quote = reply_to
+                    .map(|key| allowed(&key, Can::Reply))
+                    .transpose()?
                     .map(|r| Quoted { text: Some(translate::preview(&r.body)), name: r.name });
                 self.chats.show(chat, self.people.lock().unwrap().groups.get(chat).map(|g| g.key))?;
                 let ts = self.chats.say(chat, &self.me.id, text, quote)?;
@@ -273,7 +334,7 @@ impl Session {
                     return Err(impossible("This message didn't fail."));
                 }
                 self.writable(&state)?;
-                self.chats.sent(chat, &self.me.id, row.name.ts, &Sent::Queued, None)?;
+                self.chats.sent(chat, &self.me.id, row.name.ts, &Sent::Queued)?;
                 self.post(chat, &Job::Message { ts: row.name.ts })?;
             }
             Action::Edit { key, text } => {
@@ -287,9 +348,12 @@ impl Session {
             }
             Action::Delete { key } => {
                 let row = allowed(&key, Can::Delete)?;
-                // One that was never sent has nobody to be told.
-                if matches!(row.sent, Some(Sent::Failed { .. })) {
+                if let Some(Sent::Failed { retry }) = row.sent {
                     self.chats.remove(chat, &row.name)?;
+                    // Some may have got it all the same.
+                    if retry {
+                        self.post(chat, &Job::Delete { ts: row.name.ts, was: row.body })?;
+                    }
                 } else {
                     self.chats.set_body(chat, &row.name, &Body::Deleted)?;
                     self.post(chat, &Job::Delete { ts: row.name.ts, was: row.body })?;
@@ -343,18 +407,15 @@ impl Session {
             if number == self.me.phone {
                 return Ok(Some(self.me.id.clone()));
             }
-            return people.persons.iter().find(|(_, p)| p.phone.as_deref() == Some(&*number)).map(|(id, _)| Some(id.clone()))
-                .ok_or_else(|| not_found("None of your Signal contacts has this number. Write to them from your phone first, or use their username."));
+            return people.persons.iter().find(|(_, p)| p.phone.as_deref() == Some(&*number)).map(|(id, _)| Some(id.clone())).ok_or_else(
+                || not_found("None of your Signal contacts has this number. Write to them from your phone first, or use their username."),
+            );
         }
         if is_username(address) {
             return Ok(None);
         }
-        let mut named = people.persons.iter().filter(|(_, p)| p.name.as_ref().is_some_and(|n| n.to_lowercase() == address.to_lowercase()));
-        match (named.next(), named.next()) {
-            (Some((id, _)), None) => Ok(Some(id.clone())),
-            (Some(_), Some(_)) => Err(invalid("Several contacts have this name. Use a phone number or username.")),
-            _ => Err(invalid("That isn't a phone number with its country code, a username such as name.01, or the name of a contact.")),
-        }
+        // Not by name: presage doesn't tell those saved on the phone from those that strangers gave themselves.
+        Err(invalid("That isn't a phone number with its country code, or a username such as name.01."))
     }
 
     pub fn leave(&self, chat: &str) -> Result<()> {
@@ -372,10 +433,25 @@ impl Session {
     pub fn state(&self, chat: &str) -> Result<ConversationState> {
         let people = self.people.lock().unwrap();
         if people.groups.contains_key(chat) || self.chats.shown()?.iter().any(|(id, _)| id == chat) {
-            Ok(people.state(chat))
+            self.state_in(&people, chat)
         } else {
             Err(not_found("no such conversation"))
         }
+    }
+
+    fn state_in(&self, people: &People, chat: &str) -> Result<ConversationState> {
+        let state = people.state(chat);
+        if state != ConversationState::Joined {
+            return Ok(state);
+        }
+        // Without the timer, what we send would stay with others for ever.
+        Ok(if !chat.starts_with("group-") {
+            if self.chats.timer(chat)?.is_some() { state } else { ConversationState::ReadOnly(WAITING.into()) }
+        } else if people.groups.contains_key(chat) {
+            state
+        } else {
+            ConversationState::ReadOnly("Signal hasn't told about this group yet.".into())
+        })
     }
 
     fn writable(&self, state: &ConversationState) -> Result<()> {
@@ -419,7 +495,13 @@ impl Session {
     pub async fn run(&self, line: impl Line, store: SqliteStore) {
         let stale = Notify::new();
         // The first look for names waits for the first connection.
-        tokio::join!(self.receive(&line, &store, &stale), self.send(&line, &store), self.expire(), self.keep_people(&line, &store, &stale));
+        tokio::join!(
+            self.receive(&line, &store, &stale),
+            self.send(&line, &store),
+            self.expire(),
+            self.keep_people(&line, &store, &stale),
+            self.keep_timers(&line)
+        );
     }
 
     async fn receive(&self, line: &impl Line, store: &SqliteStore, stale: &Notify) {
@@ -434,8 +516,18 @@ impl Session {
                                 wait = RETRY;
                                 self.set_link(Link::Online);
                                 stale.notify_one();
+                                self.listed.notify_one();
                             }
-                            Received::Content(content) => self.take(&content, store, stale).await,
+                            Received::Content(content) => {
+                                let taken = self.take(&content, store, stale).await;
+                                if let Ok(thread) = Thread::try_from(&*content) {
+                                    if taken {
+                                        self.clear(store, &thread, sent_at(&content)).await;
+                                    } else {
+                                        self.stuck.lock().unwrap().insert(thread);
+                                    }
+                                }
+                            }
                             Received::DecryptionError(from) => self.undecryptable(from),
                         }
                     }
@@ -462,24 +554,44 @@ impl Session {
         }
     }
 
-    /// Moves a message from presage's store to ours, where edits and deletions reach it and it can disappear.
-    async fn take(&self, content: &presage::libsignal_service::prelude::Content, store: &SqliteStore, stale: &Notify) {
+    /// Copies a message from presage's store to ours, where edits and deletions reach it and it can disappear.
+    /// Answers whether that worked, and the caller may clear presage's.
+    async fn take(&self, content: &Content, store: &SqliteStore, stale: &Notify) -> bool {
         let sender = content.metadata.sender.service_id_string();
-        let thread = Thread::try_from(content).ok();
-        if let Some(Thread::Group(key)) = &thread {
+        let mut outsider = false;
+        if let Ok(Thread::Group(key)) = &Thread::try_from(content) {
             let id = chat_id(&Thread::Group(*key));
             let known = |s: &Self| s.people.lock().unwrap().groups.get(&id).map(|g| g.members.contains(&sender));
             if known(self) != Some(true) {
                 self.read_people(store).await;
             }
-            // Whoever was in a group still has its key.
-            if known(self) == Some(false) && sender != self.me.id {
-                self.clear(store, thread.as_ref()).await;
-                return;
-            }
+            // They left since, or we don't know yet that they joined. Or they left before: whoever was in a group still has its key.
+            outsider = known(self) == Some(false) && sender != self.me.id;
             let _ = self.chats.show(&id, Some(*key));
         }
-        let events = translate::arrived(content, &self.me.id, &|id| self.people.lock().unwrap().name(id));
+        if let Some(timer) = translate::timer(content, &self.me.id)
+            && self.chats.learn_timers(&[timer], false).is_err()
+        {
+            return false;
+        }
+        if sender == self.me.id
+            && let ContentBody::SynchronizeMessage(s) = &content.body
+            && let Some(sync_message::Content::Contacts(c)) = &s.content
+            && let Some(list) = &c.blob
+        {
+            self.lists.lock().unwrap().push((list.clone(), c.complete.unwrap_or(false)));
+            self.listed.notify_one();
+        }
+        let mut events = translate::arrived(content, &self.me.id, &|id| self.people.lock().unwrap().name(id));
+        for (_, event) in &mut events {
+            if let Event::Message(new) = event
+                && outsider
+                && new.news
+            {
+                new.bodies
+                    .insert(0, Body::Notice("The next message is from someone who isn't in this group, as far as is known here.".into()));
+            }
+        }
         let mut chats: Vec<String> = Vec::new();
         for (chat, event) in &events {
             if *event == Event::People {
@@ -490,11 +602,12 @@ impl Session {
             match self.chats.take(chat, &self.me.id, event, admin) {
                 Ok(changed) => chats.extend(changed),
                 // It stays in presage's store, and is tried again at the next start.
-                Err(_) => return,
+                Err(_) => return false,
             }
         }
-        self.clear(store, thread.as_ref()).await;
-        if self.people.lock().unwrap().name(&sender).is_none() || matches!(content.body, ContentBody::DataMessage(ref m) if m.group_v2.as_ref().is_some_and(|g| g.group_change.is_some())) {
+        if self.people.lock().unwrap().name(&sender).is_none()
+            || matches!(content.body, ContentBody::DataMessage(ref m) if m.group_v2.as_ref().is_some_and(|g| g.group_change.is_some()))
+        {
             stale.notify_one();
         }
         if !chats.is_empty() {
@@ -503,11 +616,17 @@ impl Session {
         for chat in chats {
             self.changed(&chat);
         }
+        true
     }
 
-    async fn clear(&self, store: &SqliteStore, thread: Option<&Thread>) {
-        if let Some(thread) = thread {
-            let _ = store.clone().clear_thread(thread).await;
+    /// Removes presage's copies in a chat: all of them, or if one there is not in our store yet, only the one sent at `ts`.
+    async fn clear(&self, store: &SqliteStore, thread: &Thread, ts: u64) {
+        let stuck = self.stuck.lock().unwrap().contains(thread);
+        let mut store = store.clone();
+        if stuck {
+            let _ = store.delete_message(thread, ts).await;
+        } else {
+            let _ = store.clear_thread(thread).await;
         }
     }
 
@@ -517,13 +636,28 @@ impl Session {
         {
             let people = self.people.lock().unwrap();
             threads.extend(people.groups.values().map(|g| Thread::Group(g.key)));
-            threads.extend(people.persons.keys().chain([&self.me.id]).filter_map(|id| ServiceId::parse_from_service_id_string(id)).map(Thread::Contact));
+            threads.extend(
+                people
+                    .persons
+                    .keys()
+                    .chain([&self.me.id])
+                    .filter_map(|id| ServiceId::parse_from_service_id_string(id))
+                    .map(Thread::Contact),
+            );
         }
         let stale = Notify::new();
         for thread in threads {
             let Ok(left) = store.messages(&thread, ..).await else { continue };
+            let mut taken = Vec::new();
             for content in left.rev().flatten() {
-                self.take(&content, store, &stale).await;
+                if self.take(&content, store, &stale).await {
+                    taken.push(sent_at(&content));
+                } else {
+                    self.stuck.lock().unwrap().insert(thread.clone());
+                }
+            }
+            for ts in taken {
+                self.clear(store, &thread, ts).await;
             }
         }
     }
@@ -533,8 +667,14 @@ impl Session {
         let from = from.service_id_string();
         let new = translate::New {
             name: Name { author: from.clone(), ts: now_ms() },
-            bodies: vec![Body::Notice("A message between you couldn't be decrypted. It may have been in a group. Ask for it again.".into())],
-            quote: None, mentions_me: false, expire: None, expire_from: None, news: true,
+            bodies: vec![Body::Notice(
+                "A message between you couldn't be decrypted. It may have been in a group. Ask for it again.".into(),
+            )],
+            quote: None,
+            mentions_me: false,
+            expire: None,
+            expire_from: None,
+            news: true,
         };
         if self.chats.take(&from, &self.me.id, &Event::Message(new.into()), false).is_ok() {
             self.changed(&from);
@@ -548,8 +688,10 @@ impl Session {
                 self.queued.notified().await;
                 continue;
             };
-            let done = match self.thread(&chat) {
-                Some(to) => timeout(SEND, self.carry_out(line, store, &to, &chat, &job)).await
+            let to = self.thread(&chat);
+            let done = match &to {
+                Some(to) => timeout(self.patience(&chat), self.carry_out(line, store, to, &chat, &job))
+                    .await
                     .unwrap_or_else(|_| Err(Trouble::Other("Signal didn't answer.".into()))),
                 None => Err(Trouble::NoSuchPerson),
             };
@@ -557,13 +699,55 @@ impl Session {
                 self.note(trouble);
                 let _ = self.undo(&chat, &job, trouble);
             }
+            if let (Job::Delete { ts, .. }, Ok(())) = (&job, &done) {
+                let _ = self.chats.take_back(&chat, &self.own(*ts));
+            }
             if self.chats.done(id).is_err() {
                 // Sent, but not struck off: the same timestamp makes a second one harmless.
                 sleep(RETRY).await;
             }
-            self.clear(store, self.thread(&chat).as_ref()).await;
+            if let Some(to) = &to {
+                let ts = match job {
+                    Job::Message { ts } => ts,
+                    Job::Edit { revision, .. } => revision,
+                    _ => 0,
+                };
+                self.clear(store, to, ts).await;
+            }
             self.changed(&chat);
         }
+    }
+
+    fn own(&self, ts: u64) -> Name {
+        Name { author: self.me.id.clone(), ts }
+    }
+
+    fn patience(&self, chat: &str) -> Duration {
+        patience(self.people.lock().unwrap().groups.get(chat).map_or(1, |g| g.members.len()))
+    }
+
+    /// presage adds the timer from its own store, where linking leaves it out and a message can fail to change it.
+    async fn set_timer(&self, store: &SqliteStore, chat: &str, to: &Thread) -> std::result::Result<(), Trouble> {
+        let Thread::Contact(person) = to else { return Ok(()) };
+        let trouble = |why: String| Trouble::Other(why);
+        let (seconds, version) = self.chats.timer(chat).map_err(|e| trouble(e.message))?.ok_or_else(|| trouble(WAITING.into()))?;
+        let known = store.contact_by_id(person).await.map_err(|e| trouble(e.to_string()))?;
+        if known.as_ref().is_some_and(|c| (c.expire_timer, c.expire_timer_version) == (seconds, version)) {
+            return Ok(());
+        }
+        let contact = known.unwrap_or_else(|| Contact {
+            uuid: person.raw_uuid(),
+            phone_number: None,
+            name: String::new(),
+            verified: Default::default(),
+            profile_key: vec![],
+            expire_timer: 0,
+            expire_timer_version: 1,
+            inbox_position: 0,
+            avatar: None,
+        });
+        let contact = Contact { expire_timer: seconds, expire_timer_version: version, ..contact };
+        store.clone().save_contact(&contact).await.map_err(|e| trouble(e.to_string()))
     }
 
     fn thread(&self, chat: &str) -> Option<Thread> {
@@ -574,17 +758,28 @@ impl Session {
         known.or_else(|| self.chats.shown().ok()?.into_iter().find(|(id, _)| id == chat)?.1).map(Thread::Group)
     }
 
-    async fn carry_out(&self, line: &impl Line, store: &SqliteStore, to: &Thread, chat: &str, job: &Job) -> std::result::Result<(), Trouble> {
-        let own = |ts: u64| Name { author: self.me.id.clone(), ts };
+    async fn carry_out(
+        &self,
+        line: &impl Line,
+        store: &SqliteStore,
+        to: &Thread,
+        chat: &str,
+        job: &Job,
+    ) -> std::result::Result<(), Trouble> {
+        let own = |ts: u64| self.own(ts);
         let held = |e: Error| Trouble::Other(e.message);
+        if !matches!(job, Job::Read { .. }) {
+            self.set_timer(store, chat, to).await?;
+        }
         match job {
             Job::Message { ts } => {
                 let Some(row) = self.chats.row(chat, &own(*ts), 0).map_err(held)? else { return Ok(()) };
                 // Deleted while it waited.
                 let Body::Text { plain, .. } = row.body else { return Ok(()) };
                 let timer = store.expire_timer(to).await.ok().flatten().map(|t| t.0).filter(|&t| t > 0);
+                self.chats.stays(chat, &self.me.id, *ts, timer).map_err(held)?;
                 line.send(to, translate::message(plain, row.quote.as_ref(), *ts).into(), *ts).await?;
-                self.chats.sent(chat, &self.me.id, *ts, &Sent::Accepted, timer).map_err(held)?;
+                self.chats.sent(chat, &self.me.id, *ts, &Sent::Accepted).map_err(held)?;
                 self.expiring.notify_one();
             }
             Job::Edit { ts, revision, .. } => {
@@ -606,12 +801,14 @@ impl Session {
                 line.send(to, translate::edit(target, plain, *revision, timer, group).into(), *revision).await?;
             }
             Job::Delete { ts, .. } => line.send(to, translate::delete(*ts).into(), now_ms()).await?,
-            Job::React { target, emoji, remove, .. } => line.send(to, translate::reaction(target, emoji.clone(), *remove).into(), now_ms()).await?,
+            Job::React { target, emoji, remove, .. } => {
+                line.send(to, translate::reaction(target, emoji.clone(), *remove).into(), now_ms()).await?
+            }
             Job::Read { messages } => {
                 let me = ServiceId::parse_from_service_id_string(&self.me.id).ok_or(Trouble::NoSuchPerson)?;
                 line.send(&Thread::Contact(me), translate::read_elsewhere(messages).into(), now_ms()).await?;
                 // A stranger learns that we read them only once we have answered.
-                let open = self.state(chat).is_ok_and(|s| s == ConversationState::Joined);
+                let open = self.people.lock().unwrap().state(chat) == ConversationState::Joined;
                 if open && self.read_receipts() && (matches!(to, Thread::Group(_)) || self.chats.wrote_in(chat).map_err(held)?) {
                     let mut by_author: HashMap<&str, Vec<u64>> = HashMap::new();
                     messages.iter().for_each(|m| by_author.entry(&m.author).or_default().push(m.ts));
@@ -628,9 +825,33 @@ impl Session {
 
     /// Shows what didn't happen. For anything but a message, the contract has no way to: it goes back to what it was.
     fn undo(&self, chat: &str, job: &Job, trouble: &Trouble) -> Result<()> {
-        let own = |ts: u64| Name { author: self.me.id.clone(), ts };
+        let own = |ts: u64| self.own(ts);
+        // In a group one member is enough to fail, and the others have it. These two mean that nobody does.
+        if chat.starts_with("group-") && !matches!(trouble, Trouble::Unlinked | Trouble::Outdated) {
+            let what = match job {
+                Job::Edit { .. } => "edit",
+                Job::Delete { ts, .. } => {
+                    self.chats.take_back(chat, &own(*ts))?;
+                    "deletion"
+                }
+                Job::React { .. } => "reaction",
+                Job::Message { .. } | Job::Read { .. } => "",
+            };
+            if !what.is_empty() {
+                let new = translate::New {
+                    name: own(now_ms()),
+                    bodies: vec![Body::Notice(format!("Your last {what} may not have reached everyone here, or anyone."))],
+                    quote: None,
+                    mentions_me: false,
+                    expire: None,
+                    expire_from: None,
+                    news: false,
+                };
+                return self.chats.take(chat, &self.me.id, &Event::Message(new.into()), false).map(drop);
+            }
+        }
         match job {
-            Job::Message { ts } => self.chats.sent(chat, &self.me.id, *ts, &Sent::Failed { retry: *trouble != Trouble::NoSuchPerson }, None),
+            Job::Message { ts } => self.chats.sent(chat, &self.me.id, *ts, &Sent::Failed { retry: *trouble != Trouble::NoSuchPerson }),
             Job::Edit { ts, revision, was } => {
                 self.chats.set_body(chat, &own(*ts), &Body::text(was))?;
                 self.chats.drop_revision(chat, &self.me.id, *revision)
@@ -659,6 +880,34 @@ impl Session {
         }
     }
 
+    /// Learns the timers of chats with one person from the phone's list of contacts: linking doesn't bring them.
+    async fn keep_timers(&self, line: &impl Line) {
+        loop {
+            let lists = std::mem::take(&mut *self.lists.lock().unwrap());
+            let none = lists.is_empty();
+            for (list, all) in lists {
+                if let Ok(timers) = line.timers(&list).await
+                    && self.chats.learn_timers(&timers, all).is_ok()
+                {
+                    self.events.conversations_changed(&self.me.id);
+                    self.events.settings_changed();
+                    self.chats.shown().unwrap_or_default().iter().for_each(|(chat, _)| self.changed(chat));
+                }
+            }
+            if none
+                && self.waiting()
+                && self.link() == Link::Online
+                && let Some(me) = ServiceId::parse_from_service_id_string(&self.me.id)
+            {
+                let _ = line.send(&Thread::Contact(me), translate::ask_for_contacts().into(), now_ms()).await;
+            }
+            tokio::select! {
+                () = self.listed.notified() => {}
+                () = sleep(ASK) => {}
+            }
+        }
+    }
+
     async fn keep_people(&self, line: &impl Line, store: &SqliteStore, stale: &Notify) {
         let asked = Cell::new(false);
         let mut unnamed: HashSet<Uuid> = HashSet::new();
@@ -672,7 +921,8 @@ impl Session {
                     continue;
                 }
                 if let Ok(name) = line.name(person, key).await {
-                    let _ = self.chats.keep_name(&ServiceId::from(Aci::from(person)).service_id_string(), name.as_deref().unwrap_or_default());
+                    let _ =
+                        self.chats.keep_name(&ServiceId::from(Aci::from(person)).service_id_string(), name.as_deref().unwrap_or_default());
                     stale.notify_one();
                 }
             }
@@ -716,14 +966,18 @@ impl Session {
             let name = |aci: Aci| ServiceId::from(aci).service_id_string();
             let members: Vec<String> = g.members.iter().map(|m| name(m.aci)).collect();
             let invited = g.pending_members.iter().any(|m| self.me.id == name(m.uuid.into()));
-            people.groups.insert(id.clone(), Group {
-                key,
-                title: g.title,
-                admins: g.members.iter().filter(|m| m.role == Role::Administrator).map(|m| name(m.aci)).collect(),
-                left: !invited && !members.contains(&self.me.id) || store.is_group_left(key).await.unwrap_or(false),
-                invited, members,
-                blocked: blocked.contains(&id),
-            });
+            people.groups.insert(
+                id.clone(),
+                Group {
+                    key,
+                    title: g.title,
+                    admins: g.members.iter().filter(|m| m.role == Role::Administrator).map(|m| name(m.aci)).collect(),
+                    left: !invited && !members.contains(&self.me.id) || store.is_group_left(key).await.unwrap_or(false),
+                    invited,
+                    members,
+                    blocked: blocked.contains(&id),
+                },
+            );
         }
         for id in blocked {
             people.persons.entry(id).or_default().blocked = true;
@@ -733,6 +987,14 @@ impl Session {
         self.events.accounts_changed();
         self.events.settings_changed();
     }
+}
+
+fn patience(members: usize) -> Duration {
+    SEND + SEND_EACH * members as u32
+}
+
+fn sent_at(content: &Content) -> u64 {
+    content.metadata.client_timestamp.timestamp_millis().max(0) as u64
 }
 
 fn can(row: &Row) -> Vec<Can> {
@@ -763,5 +1025,16 @@ impl People {
             None if self.persons.get(chat).is_some_and(|p| p.blocked) => ConversationState::ReadOnly("You blocked this person.".into()),
             _ => ConversationState::Joined,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_big_group_gets_more_time() {
+        assert!(patience(1) < Duration::from_secs(120));
+        assert!(patience(1000) > Duration::from_secs(3600));
     }
 }

@@ -17,6 +17,8 @@ libsqlite3-sys = { version = "0.36", features = ["bundled-sqlcipher-custom-crypt
 # Not the latest release: 0.7.0, of May 2025, neither encrypts its store nor speaks the post-quantum protocol.
 presage = { git = "https://github.com/whisperfish/presage", rev = "ce0802f90" }
 presage-store-sqlite = { git = "https://github.com/whisperfish/presage", rev = "ce0802f90" }
+# The one libsignal-service has, for the type of its errors.
+reqwest-websocket = "0.6"
 rusqlite = { git = "https://github.com/whisperfish/rusqlite", rev = "2a42b3354c9194700d08aa070f70a131a470e7dc" }
 secret-service = { version = "6", default-features = false, features = ["rt-tokio", "crypto-rust"] }
 serde = { version = "1", features = ["derive"] }

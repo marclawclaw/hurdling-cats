@@ -8,9 +8,13 @@ use presage::{
         protocol::{Aci, ServiceId},
     },
     proto::{
-        AttachmentPointer, BodyRange, DataMessage, EditMessage, GroupContextV2, ReceiptMessage, SyncMessage,
-        addressable_message::Author, body_range::AssociatedValue, conversation_identifier::Identifier,
-        data_message::{self, Delete, Flags, Quote, Reaction}, receipt_message, AddressableMessage, ConversationIdentifier,
+        AddressableMessage, AttachmentPointer, BodyRange, ConversationIdentifier, DataMessage, EditMessage, GroupContextV2, ReceiptMessage,
+        SyncMessage,
+        addressable_message::Author,
+        body_range::AssociatedValue,
+        conversation_identifier::Identifier,
+        data_message::{self, Delete, Flags, Quote, Reaction},
+        receipt_message,
     },
     store::Thread,
 };
@@ -38,20 +42,43 @@ pub struct Quoted {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Message(Box<New>),
-    Edit { by: String, target: u64, revision: u64, text: String },
-    React { by: String, target: Name, emoji: Option<String> },
+    Edit {
+        by: String,
+        target: u64,
+        revision: u64,
+        text: String,
+    },
+    React {
+        by: String,
+        target: Name,
+        emoji: Option<String>,
+    },
     /// Whoever wrote it takes it back.
-    Delete { target: Name },
+    Delete {
+        target: Name,
+    },
     /// The admin of a group takes away somebody's message.
-    AdminDelete { by: String, target: Name },
+    AdminDelete {
+        by: String,
+        target: Name,
+    },
     /// Someone's app has these messages of ours.
-    Delivered { stamps: Vec<u64> },
+    Delivered {
+        stamps: Vec<u64>,
+    },
     /// Read on another device of ours.
-    Read { messages: Vec<Name>, at: u64 },
+    Read {
+        messages: Vec<Name>,
+        at: u64,
+    },
     /// Removed on another device of ours, for us alone.
-    Forget { messages: Vec<Name> },
+    Forget {
+        messages: Vec<Name>,
+    },
     /// The whole chat, up to these messages.
-    ForgetChat { newest: Vec<Name> },
+    ForgetChat {
+        newest: Vec<Name>,
+    },
     /// Our contacts or groups changed.
     People,
 }
@@ -69,6 +96,46 @@ pub struct New {
     pub expire_from: Option<u64>,
     /// Whether it counts as unread.
     pub news: bool,
+}
+
+/// How long messages stay in a chat with one person, which each of them says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Timer {
+    pub person: String,
+    /// 0 if they don't disappear.
+    pub seconds: u32,
+    pub version: Option<u32>,
+}
+
+/// What a message says of its chat's timer.
+pub fn timer(content: &Content, me: &str) -> Option<Timer> {
+    let m = match &content.body {
+        ContentBody::DataMessage(m) => m,
+        ContentBody::SynchronizeMessage(SyncMessage { content: Some(sync_message::Content::Sent(sent)), .. })
+            if content.metadata.sender.service_id_string() == me =>
+        {
+            sent.message.as_ref()?
+        }
+        _ => return None,
+    };
+    // These carry none, or not the chat's.
+    let other = m.group_v2.is_some()
+        || m.delete.is_some()
+        || m.reaction.is_some()
+        || m.story_context.is_some()
+        || m.flags.unwrap_or(0) & Flags::ProfileKeyUpdate as u32 != 0;
+    let Thread::Contact(person) = Thread::try_from(content).ok().filter(|_| !other)? else { return None };
+    Some(Timer {
+        person: person.service_id_string(),
+        seconds: m.expire_timer.unwrap_or(0),
+        version: m.expire_timer_version.filter(|&v| v > 0),
+    })
+}
+
+/// Asks the phone for its contacts, and with them the timers.
+pub fn ask_for_contacts() -> SyncMessage {
+    let r#type = Some(sync_message::request::Type::Contacts.into());
+    SyncMessage { content: Some(sync_message::Content::Request(sync_message::Request { r#type })), ..Default::default() }
 }
 
 /// The conversation's id. A group's key opens the group, so only what is derived from it is shown.
@@ -99,8 +166,13 @@ pub fn arrived(content: &Content, me: &str, name_of: &dyn Fn(&str) -> Option<Str
         ContentBody::ReceiptMessage(r) => vec![(chat, Event::Delivered { stamps: r.timestamp.clone() })],
         ContentBody::CallMessage(c) if c.offer.is_some() => {
             let new = New {
-                name: Name { author: from, ts }, bodies: vec![Body::Notice("Called you. Calls only work in Signal itself.".into())],
-                quote: None, mentions_me: false, expire: None, expire_from: None, news: true,
+                name: Name { author: from, ts },
+                bodies: vec![Body::Notice("Called you. Calls only work in Signal itself.".into())],
+                quote: None,
+                mentions_me: false,
+                expire: None,
+                expire_from: None,
+                news: true,
             };
             vec![(chat, Event::Message(new.into()))]
         }
@@ -128,17 +200,24 @@ impl Reading<'_> {
                     (Some(m), _) => self.message(m, self.me.into(), ts, Some(sent.expiration_start_timestamp.unwrap_or(ts))),
                     (None, Some(e)) => self.edit(e, self.me.into(), ts),
                     _ => None,
-                }.map(|e| (chat, e)).into_iter().collect()
+                }
+                .map(|e| (chat, e))
+                .into_iter()
+                .collect()
             }
             Some(sync_message::Content::DeleteForMe(d)) => {
-                let messages = d.message_deletes.iter()
+                let messages = d
+                    .message_deletes
+                    .iter()
                     .filter_map(|m| Some((conversation(m.conversation.as_ref()?)?, Event::Forget { messages: names(&m.messages) })));
-                let chats = d.conversation_deletes.iter()
-                    .filter_map(|c| Some((conversation(c.conversation.as_ref()?)?, Event::ForgetChat { newest: names(&c.most_recent_messages) })));
+                let chats = d.conversation_deletes.iter().filter_map(|c| {
+                    Some((conversation(c.conversation.as_ref()?)?, Event::ForgetChat { newest: names(&c.most_recent_messages) }))
+                });
                 messages.chain(chats).collect()
             }
-            Some(sync_message::Content::FetchLatest(_) | sync_message::Content::Blocked(_) | sync_message::Content::Contacts(_)) =>
-                vec![(String::new(), Event::People)],
+            Some(sync_message::Content::FetchLatest(_) | sync_message::Content::Blocked(_) | sync_message::Content::Contacts(_)) => {
+                vec![(String::new(), Event::People)]
+            }
             _ => vec![],
         }
     }
@@ -156,20 +235,30 @@ impl Reading<'_> {
             let target = Uuid::from_slice(d.target_author_aci_binary.as_deref()?).ok()?;
             return Some(Event::AdminDelete { by: author, target: Name { author: id(target.into()), ts: d.target_sent_timestamp? } });
         }
-        if let Some(r) = &m.reaction && m.story_context.is_none() {
+        if let Some(r) = &m.reaction
+            && m.story_context.is_none()
+        {
             let target = Name { author: id(r.parse_target_author_aci()?), ts: r.target_sent_timestamp? };
             let emoji = r.emoji.clone().filter(|e| !r.remove.unwrap_or(false) && !e.is_empty());
             return Some(Event::React { by: author, target, emoji });
         }
         let (bodies, news) = self.bodies(m)?;
-        let quote = m.quote.as_ref().and_then(|q| Some(Quoted {
-            name: Name { author: id(q.parse_author_aci()?), ts: q.id? },
-            text: q.text.as_deref().filter(|t| !t.is_empty()).map(|t| self.text(t, &q.body_ranges))
-                .or_else(|| q.attachments.first().map(|_| "Attachment".into())),
-        }));
+        let quote = m.quote.as_ref().and_then(|q| {
+            Some(Quoted {
+                name: Name { author: id(q.parse_author_aci()?), ts: q.id? },
+                text: q
+                    .text
+                    .as_deref()
+                    .filter(|t| !t.is_empty())
+                    .map(|t| self.text(t, &q.body_ranges))
+                    .or_else(|| q.attachments.first().map(|_| "Attachment".into())),
+            })
+        });
         Some(Event::Message(Box::new(New {
             name: Name { author, ts },
-            bodies, quote, news,
+            bodies,
+            quote,
+            news,
             mentions_me: m.body_ranges.iter().any(|r| mentioned(r).as_deref() == Some(self.me)),
             expire: m.expire_timer.filter(|&s| s > 0),
             expire_from,
@@ -204,7 +293,10 @@ impl Reading<'_> {
             return Some((vec![Body::Unsupported(format!("a poll: {}", p.question.as_deref().unwrap_or("?")))], true));
         }
         if let Some(s) = &m.sticker {
-            return Some((vec![Body::Media { kind: "sticker".into(), name: s.emoji.clone().unwrap_or("Sticker".into()), media: String::new() }], true));
+            return Some((
+                vec![Body::Media { kind: "sticker".into(), name: s.emoji.clone().unwrap_or("Sticker".into()), media: String::new() }],
+                true,
+            ));
         }
         if !m.contact.is_empty() {
             return other("a shared contact");
@@ -237,9 +329,8 @@ impl Reading<'_> {
 
     /// Puts names where Signal has a placeholder and a range that says who.
     fn text(&self, body: &str, ranges: &[BodyRange]) -> String {
-        let mut mentions: Vec<(usize, usize, String)> = ranges.iter()
-            .filter_map(|r| Some((r.start.unwrap_or(0) as usize, r.length.unwrap_or(0) as usize, mentioned(r)?)))
-            .collect();
+        let mut mentions: Vec<(usize, usize, String)> =
+            ranges.iter().filter_map(|r| Some((r.start.unwrap_or(0) as usize, r.length.unwrap_or(0) as usize, mentioned(r)?))).collect();
         if mentions.is_empty() {
             return body.into();
         }
@@ -265,10 +356,7 @@ fn mentioned(r: &BodyRange) -> Option<String> {
 }
 
 fn file(a: &AttachmentPointer) -> Body {
-    let kind = match a.content_type().split('/').next() {
-        Some(kind @ ("image" | "video" | "audio")) => kind,
-        _ => "file",
-    };
+    let kind = a.content_type().split('/').next().filter(|k| matches!(*k, "image" | "video" | "audio")).unwrap_or("file");
     let name = a.file_name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| match kind {
         "image" => "Photo".into(),
         "video" => "Video".into(),
@@ -288,14 +376,17 @@ fn conversation(c: &ConversationIdentifier) -> Option<String> {
 }
 
 fn names(messages: &[AddressableMessage]) -> Vec<Name> {
-    messages.iter().filter_map(|m| {
-        let author = match m.author.as_ref()? {
-            Author::AuthorServiceId(s) => ServiceId::parse_from_service_id_string(s)?,
-            Author::AuthorServiceIdBinary(b) => ServiceId::parse_from_service_id_binary(b)?,
-            Author::AuthorE164(_) => return None,
-        };
-        Some(Name { author: author.service_id_string(), ts: m.sent_timestamp? })
-    }).collect()
+    messages
+        .iter()
+        .filter_map(|m| {
+            let author = match m.author.as_ref()? {
+                Author::AuthorServiceId(s) => ServiceId::parse_from_service_id_string(s)?,
+                Author::AuthorServiceIdBinary(b) => ServiceId::parse_from_service_id_binary(b)?,
+                Author::AuthorE164(_) => return None,
+            };
+            Some(Name { author: author.service_id_string(), ts: m.sent_timestamp? })
+        })
+        .collect()
 }
 
 fn span(seconds: u32) -> String {
@@ -395,11 +486,10 @@ pub fn read_receipt(stamps: Vec<u64>) -> ReceiptMessage {
 
 pub fn read_elsewhere(messages: &[Name]) -> SyncMessage {
     SyncMessage {
-        read: messages.iter().map(|m| sync_message::Read {
-            sender_aci: Some(m.author.clone()),
-            sender_aci_binary: binary(&m.author),
-            timestamp: Some(m.ts),
-        }).collect(),
+        read: messages
+            .iter()
+            .map(|m| sync_message::Read { sender_aci: Some(m.author.clone()), sender_aci_binary: binary(&m.author), timestamp: Some(m.ts) })
+            .collect(),
         ..Default::default()
     }
 }

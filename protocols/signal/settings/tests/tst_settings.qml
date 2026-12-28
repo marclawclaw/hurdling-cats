@@ -52,7 +52,7 @@ TestCase {
 
     function some(account, more) {
         return none(Object.assign({ account: Object.assign({
-            phone: "+41791234567", name: "Marmalade", state: { type: "online" }, open: true, device: "Hurdling Cats", read_receipts: true
+            phone: "+41791234567", name: "Marmalade", state: { type: "online" }, open: true, device: "Hurdling Cats", read_receipts: true, waiting: false
         }, account) }, more))
     }
 
@@ -128,6 +128,9 @@ TestCase {
         bridge.now(some({ read_receipts: false, state: { type: "attention", value: "Signal no longer knows this device." } }))
         verify(shown("receipts").text.startsWith("Nobody"))
         compare(shown("state").text, "Signal no longer knows this device.")
+        verify(!shown("waiting"))
+        bridge.now(some({ waiting: true }))
+        verify(shown("waiting"))
     }
 
     function test_a_key_in_a_file_is_said() {

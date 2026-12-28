@@ -5,7 +5,10 @@ use hurdling_cats_interface::contract::{self, argument, Code, Error, Provider, R
 use hurdling_cats_signal::{adapter::Adapter, network::Live, Events};
 use logos_rust_sdk::{current_caller, LogosCaller};
 use serde::Serialize;
-use std::{path::Path, sync::{Arc, OnceLock}};
+use std::{
+    path::Path,
+    sync::{Arc, OnceLock},
+};
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/generated/provider_gen.rs"));
 

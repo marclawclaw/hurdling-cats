@@ -3,9 +3,12 @@
 
 use futures_util::StreamExt as _;
 use hurdling_cats_signal::{
-    Events, adapter::Adapter, chats::now_ms,
-    interface::{*, Reaction as Reaction_, conformance, contract::*},
-    network::{Arriving, Line, Live, Network, Trouble}, translate::chat_id,
+    Events,
+    adapter::Adapter,
+    chats::now_ms,
+    interface::{Reaction as Reaction_, conformance, contract::*, *},
+    network::{Arriving, Line, Live, Network, Trouble},
+    translate::{Timer, chat_id},
 };
 use presage::{
     libsignal_service::{
@@ -14,17 +17,30 @@ use presage::{
         prelude::{Content, ProfileKey, Uuid},
         protocol::{Aci, ServiceId},
     },
-    model::{contacts::Contact, groups::{Group, Member}, messages::Received},
+    model::{
+        contacts::Contact,
+        groups::{Group, Member},
+        messages::Received,
+    },
     proto::{
         AttachmentPointer, BodyRange, DataMessage, EditMessage, GroupContextV2, ReceiptMessage, SyncMessage,
-        body_range::AssociatedValue, data_message::{AdminDelete, Delete, Quote, Reaction},
+        body_range::AssociatedValue,
+        data_message::{AdminDelete, Delete, Quote, Reaction},
     },
     store::{ContentsStore as _, StateStore as _, Thread},
 };
 use presage_store_sqlite::{OnNewIdentity, SqliteConnectOptions, SqliteStore};
 use std::{
-    collections::VecDeque, fs, path::{Path, PathBuf}, result::Result, sync::{Arc, Mutex, Once, atomic::{AtomicU64, Ordering::SeqCst}},
-    thread::sleep, time::{Duration, Instant},
+    collections::VecDeque,
+    fs,
+    path::{Path, PathBuf},
+    result::Result,
+    sync::{
+        Arc, Mutex, Once,
+        atomic::{AtomicU64, Ordering::SeqCst},
+    },
+    thread::sleep,
+    time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -54,10 +70,22 @@ struct Server {
     /// Links wait for ever, as if nobody scanned.
     nobody_scans: Mutex<bool>,
     sent: Mutex<Vec<(Thread, ContentBody, u64)>>,
+    timed: Mutex<Vec<Option<u32>>>,
     arriving: Mutex<Option<mpsc::UnboundedSender<Received>>>,
     refuse_sending: Mutex<Option<Trouble>>,
     refuse_receiving: Mutex<Option<Trouble>>,
     unlinked: AtomicU64,
+    /// What the phone's list of contacts says, and whether the phone is off.
+    timers: Mutex<Vec<Timer>>,
+    phone_off: Mutex<bool>,
+    /// Receipts arrive before the answer to sending.
+    fast_receipts: Mutex<bool>,
+}
+
+impl Server {
+    fn arrive(&self, from: Uuid, ts: u64, body: impl Into<ContentBody>) {
+        self.arriving.lock().unwrap().as_ref().unwrap().send(Received::Content(content(from, ts, body).into())).unwrap();
+    }
 }
 
 struct Fake(Arc<Server>);
@@ -120,7 +148,24 @@ impl Line for FakeLine {
         if let Some(trouble) = self.0.refuse_sending.lock().unwrap().clone() {
             return Err(trouble);
         }
+        if let ContentBody::SynchronizeMessage(s) = &body
+            && let Some(sync_message::Content::Request(r)) = &s.content
+        {
+            assert_eq!((to, r.r#type()), (&Thread::Contact(sid(ME)), sync_message::request::Type::Contacts));
+            if !*self.0.phone_off.lock().unwrap() {
+                let list = sync_message::Contacts { blob: Some(AttachmentPointer::default()), complete: Some(true) };
+                self.0.arrive(ME, timestamp, sync(sync_message::Content::Contacts(list)));
+            }
+            return Ok(());
+        }
+        // What presage adds from its store.
+        let timer = self.1.expire_timer(to).await.unwrap();
+        self.0.timed.lock().unwrap().push(timer.map(|t| t.0));
         self.0.sent.lock().unwrap().push((to.clone(), body, timestamp));
+        if *self.0.fast_receipts.lock().unwrap() {
+            self.0.arrive(BOB, timestamp + 1, ReceiptMessage { r#type: Some(0), timestamp: vec![timestamp] });
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
         Ok(())
     }
 
@@ -130,6 +175,10 @@ impl Line for FakeLine {
 
     async fn name(&self, person: Uuid, _: ProfileKey) -> Result<Option<String>, Trouble> {
         Ok((person == ME).then(|| "Marmalade".into()))
+    }
+
+    async fn timers(&self, _: &AttachmentPointer) -> Result<Vec<Timer>, Trouble> {
+        Ok(self.0.timers.lock().unwrap().clone())
     }
 
     async fn unlink(&self) -> Result<(), Trouble> {
@@ -144,19 +193,40 @@ fn phone(number: &str) -> serde_json::Value {
 
 fn contact(uuid: Uuid, name: &str, number: Option<&str>) -> Contact {
     Contact {
-        uuid, phone_number: number.map(|n| n.parse().unwrap()), name: name.into(), verified: Default::default(), profile_key: vec![],
-        expire_timer: 0, expire_timer_version: 1, inbox_position: 0, avatar: None,
+        uuid,
+        phone_number: number.map(|n| n.parse().unwrap()),
+        name: name.into(),
+        verified: Default::default(),
+        profile_key: vec![],
+        expire_timer: 0,
+        expire_timer_version: 1,
+        inbox_position: 0,
+        avatar: None,
     }
 }
 
 fn a_group(title: &str, members: &[Uuid]) -> Group {
     Group {
-        title: title.into(), avatar: String::new(), disappearing_messages_timer: None, access_control: None, revision: 3,
-        members: members.iter().map(|&m| Member {
-            aci: m.into(), role: if m == BOB { Role::Administrator } else { Role::Default },
-            profile_key: ProfileKey::create([1; 32]), joined_at_revision: 0, label: None, label_emoji: None,
-        }).collect(),
-        pending_members: vec![], requesting_members: vec![], invite_link_password: vec![], description: None,
+        title: title.into(),
+        avatar: String::new(),
+        disappearing_messages_timer: None,
+        access_control: None,
+        revision: 3,
+        members: members
+            .iter()
+            .map(|&m| Member {
+                aci: m.into(),
+                role: if m == BOB { Role::Administrator } else { Role::Default },
+                profile_key: ProfileKey::create([1; 32]),
+                joined_at_revision: 0,
+                label: None,
+                label_emoji: None,
+            })
+            .collect(),
+        pending_members: vec![],
+        requesting_members: vec![],
+        invite_link_password: vec![],
+        description: None,
     }
 }
 
@@ -174,8 +244,10 @@ impl Dir {
     fn new() -> Self {
         static ONCE: Once = Once::new();
         // Not into the keyring of whoever runs this, unless it is one made for tests.
-        ONCE.call_once(|| if std::env::var_os("KEYRING").is_none() {
-            unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent") }
+        ONCE.call_once(|| {
+            if std::env::var_os("KEYRING").is_none() {
+                unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent") }
+            }
         });
         static N: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!("signal-test-{}-{}", std::process::id(), N.fetch_add(1, SeqCst)));
@@ -228,7 +300,7 @@ impl World {
 
     fn link(&self) {
         self.a().link_device(" Hurdling Cats ").unwrap();
-        until("linked", || self.online());
+        until("linked", || self.online() && (*self.server.phone_off.lock().unwrap() || !self.a().settings().account.unwrap().waiting));
     }
 
     fn online(&self) -> bool {
@@ -240,8 +312,7 @@ impl World {
     }
 
     fn arrive(&self, from: Uuid, ts: u64, body: impl Into<ContentBody>) {
-        let content = content(from, ts, body);
-        self.server.arriving.lock().unwrap().as_ref().unwrap().send(Received::Content(content.into())).unwrap();
+        self.server.arrive(from, ts, body);
     }
 
     fn window(&self, chat: &str) -> Vec<Message> {
@@ -261,11 +332,14 @@ impl World {
     }
 
     fn texts(&self, chat: &str) -> Vec<String> {
-        self.window(chat).iter().map(|m| match &m.body {
-            Body::Text { plain, .. } => plain.clone(),
-            Body::Media { kind, name, .. } => format!("<{kind} {name}>"),
-            other => format!("{other:?}"),
-        }).collect()
+        self.window(chat)
+            .iter()
+            .map(|m| match &m.body {
+                Body::Text { plain, .. } => plain.clone(),
+                Body::Media { kind, name, .. } => format!("<{kind} {name}>"),
+                other => format!("{other:?}"),
+            })
+            .collect()
     }
 
     fn conversation(&self, chat: &str) -> Conversation {
@@ -285,8 +359,16 @@ fn content(from: Uuid, ts: u64, body: impl Into<ContentBody>) -> Content {
     let at = presage_chrono(ts);
     Content {
         metadata: Metadata {
-            sender: sid(from), destination: sid(ME), sender_device: 1u32.try_into().unwrap(), pni_verified: None,
-            client_timestamp: at, server_timestamp: at, needs_receipt: false, unidentified_sender: false, was_plaintext: false, server_guid: None,
+            sender: sid(from),
+            destination: sid(ME),
+            sender_device: 1u32.try_into().unwrap(),
+            pni_verified: None,
+            client_timestamp: at,
+            server_timestamp: at,
+            needs_receipt: false,
+            unidentified_sender: false,
+            was_plaintext: false,
+            server_guid: None,
         },
         body: body.into(),
     }
@@ -382,7 +464,8 @@ fn the_list_and_its_names() {
 
     let a = |address: &str| w.a().open_chat(&id(ME), address);
     assert_eq!(a("+41 79 765 43 21").unwrap(), id(BOB));
-    assert_eq!(a("bob tabby").unwrap(), id(BOB));
+    // Strangers can take the name of a contact.
+    assert_eq!(a("Bob Tabby").unwrap_err().code, Code::Invalid);
     assert_eq!(a("eve.01").unwrap(), id(EVE));
     assert_eq!(a("dog.01").unwrap_err().code, Code::NotFound);
     assert_eq!(a("+41790001111").unwrap_err().code, Code::NotFound);
@@ -402,12 +485,24 @@ fn hex(bytes: &[u8]) -> String {
 fn what_others_send() {
     let w = World::linked();
     let (g, t) = (group(), now_ms() - 60_000);
-    w.arrive(EVE, t, in_group(DataMessage {
-        body: Some("🐈 \u{fffc} look".into()),
-        body_ranges: vec![BodyRange { start: Some(3), length: Some(1), associated_value: Some(AssociatedValue::MentionAciBinary(ME.as_bytes().to_vec())) }],
-        attachments: vec![AttachmentPointer { content_type: Some("image/png".into()), file_name: Some("cat.png".into()), ..Default::default() }],
-        ..Default::default()
-    }));
+    w.arrive(
+        EVE,
+        t,
+        in_group(DataMessage {
+            body: Some("🐈 \u{fffc} look".into()),
+            body_ranges: vec![BodyRange {
+                start: Some(3),
+                length: Some(1),
+                associated_value: Some(AssociatedValue::MentionAciBinary(ME.as_bytes().to_vec())),
+            }],
+            attachments: vec![AttachmentPointer {
+                content_type: Some("image/png".into()),
+                file_name: Some("cat.png".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    );
     until("own name", || w.a().accounts().unwrap()[0].name.is_some());
     until("two rows", || w.window(&g).len() == 2);
     let texts = w.texts(&g);
@@ -417,10 +512,18 @@ fn what_others_send() {
     let c = w.conversation(&g);
     assert_eq!((c.unread, c.mentions), (1, 1));
 
-    let on_first = |emoji: &str, remove| in_group(DataMessage {
-        reaction: Some(Reaction { emoji: Some(emoji.into()), remove: Some(remove), target_author_aci_binary: aci(EVE), target_sent_timestamp: Some(t), ..Default::default() }),
-        ..Default::default()
-    });
+    let on_first = |emoji: &str, remove| {
+        in_group(DataMessage {
+            reaction: Some(Reaction {
+                emoji: Some(emoji.into()),
+                remove: Some(remove),
+                target_author_aci_binary: aci(EVE),
+                target_sent_timestamp: Some(t),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    };
     w.arrive(BOB, t + 1, on_first("😻", false));
     w.arrive(BOB, t + 2, on_first("🙀", false));
     until("one reaction a person", || w.window(&g)[0].reactions == [Reaction_ { emoji: "🙀".into(), count: 1, mine: false }]);
@@ -431,9 +534,14 @@ fn what_others_send() {
     w.arrive(EVE, t + 4, EditMessage { target_sent_timestamp: Some(t), data_message: Some(in_group(text("edited"))) });
     until("edited", || w.window(&g)[0].edited && w.texts(&g)[0] == "edited");
     w.arrive(BOB, t + 5, EditMessage { target_sent_timestamp: Some(t), data_message: Some(in_group(text("not mine to edit"))) });
-    w.arrive(BOB, t + 6, in_group(DataMessage {
-        quote: Some(Quote { id: Some(t + 4), author_aci_binary: aci(EVE), text: Some("as I say".into()), ..Default::default() }), ..text("answer")
-    }));
+    w.arrive(
+        BOB,
+        t + 6,
+        in_group(DataMessage {
+            quote: Some(Quote { id: Some(t + 4), author_aci_binary: aci(EVE), text: Some("as I say".into()), ..Default::default() }),
+            ..text("answer")
+        }),
+    );
     until("answer", || w.window(&g).len() == 3);
     let m = w.window(&g);
     assert_eq!(w.texts(&g)[0], "edited");
@@ -442,9 +550,12 @@ fn what_others_send() {
 
     // Only its author can take a message back, or an admin, which Bob is and Eve is not.
     let delete = |ts| in_group(DataMessage { delete: Some(Delete { target_sent_timestamp: Some(ts) }), ..Default::default() });
-    let admin = |who, ts| in_group(DataMessage {
-        admin_delete: Some(AdminDelete { target_author_aci_binary: aci(who), target_sent_timestamp: Some(ts) }), ..Default::default()
-    });
+    let admin = |who, ts| {
+        in_group(DataMessage {
+            admin_delete: Some(AdminDelete { target_author_aci_binary: aci(who), target_sent_timestamp: Some(ts) }),
+            ..Default::default()
+        })
+    };
     w.arrive(EVE, t + 7, delete(t + 6));
     w.arrive(EVE, t + 8, admin(BOB, t + 6));
     w.arrive(BOB, t + 9, admin(EVE, t));
@@ -454,24 +565,39 @@ fn what_others_send() {
     until("both deleted", || w.window(&g).iter().all(|m| m.body == Body::Deleted));
 
     // Never what can be seen once, not even its name.
-    w.arrive(BOB, t + 11, DataMessage {
-        is_view_once: Some(true), attachments: vec![AttachmentPointer { file_name: Some("secret.png".into()), ..Default::default() }], ..Default::default()
-    });
+    w.arrive(
+        BOB,
+        t + 11,
+        DataMessage {
+            is_view_once: Some(true),
+            attachments: vec![AttachmentPointer { file_name: Some("secret.png".into()), ..Default::default() }],
+            ..Default::default()
+        },
+    );
     until("said", || matches!(&w.window(&id(BOB))[..], [m] if matches!(&m.body, Body::Unsupported(s) if !s.contains("secret"))));
 }
 
-
 #[test]
-fn only_members_write_to_a_group() {
+fn nothing_from_outsiders_is_lost_or_passes_for_a_members() {
     let w = World::linked();
     let stranger = Uuid::from_u128(0x5555);
-    w.arrive(stranger, now_ms() - 2, in_group(text("let me in")));
+    w.arrive(stranger, now_ms() - 2, in_group(text("I have just left")));
     w.arrive(BOB, now_ms() - 1, in_group(text("hello")));
-    w.reads(&group(), &["hello"]);
+    until("all", || w.window(&group()).len() == 3);
+    assert!(matches!(&w.window(&group())[0].body, Body::Notice(n) if n.contains("isn't in this group")));
+    assert_eq!(w.texts(&group())[1..], ["I have just left", "hello"]);
+    assert_eq!(w.conversation(&group()).unread, 2);
     // Nor may anyone but us say what we did.
-    w.arrive(BOB, now_ms(), sync(sync_message::Content::Sent(sync_message::Sent {
-        destination_service_id: Some(id(EVE)), timestamp: Some(1), message: Some(text("forged")), ..Default::default()
-    })));
+    w.arrive(
+        BOB,
+        now_ms(),
+        sync(sync_message::Content::Sent(sync_message::Sent {
+            destination_service_id: Some(id(EVE)),
+            timestamp: Some(1),
+            message: Some(text("forged")),
+            ..Default::default()
+        })),
+    );
     w.arrive(BOB, now_ms(), text("after"));
     w.reads(&id(BOB), &["after"]);
     assert!(w.window(&id(EVE)).is_empty());
@@ -498,15 +624,24 @@ fn what_we_send() {
     assert_eq!(key, format!("{}.{ts}", id(ME)));
     let ContentBody::DataMessage(m) = &sent[0].1 else { panic!() };
     let q = m.quote.as_ref().unwrap();
-    assert_eq!((m.body.as_deref(), m.timestamp, q.id, q.author_aci.clone(), q.text.as_deref()), (Some("meow"), Some(ts), Some(t), Some(id(EVE)), Some("meow?")));
-    let edit = |n: usize| { let ContentBody::EditMessage(e) = &sent[n].1 else { panic!() }; (e.target_sent_timestamp.unwrap(), e.data_message.clone().unwrap(), sent[n].2) };
+    assert_eq!(
+        (m.body.as_deref(), m.timestamp, q.id, q.author_aci.clone(), q.text.as_deref()),
+        (Some("meow"), Some(ts), Some(t), Some(id(EVE)), Some("meow?"))
+    );
+    let edit = |n: usize| {
+        let ContentBody::EditMessage(e) = &sent[n].1 else { panic!() };
+        (e.target_sent_timestamp.unwrap(), e.data_message.clone().unwrap(), sent[n].2)
+    };
     let (first, second) = (edit(1), edit(2));
     // Each edit names the one before it, and says the group, which presage adds only to new messages.
     assert_eq!((first.0, second.0), (ts, first.2));
     assert_eq!((second.1.body.as_deref(), second.1.group_v2.unwrap().revision), (Some("purr!"), Some(3)));
     let ContentBody::DataMessage(m) = &sent[3].1 else { panic!() };
     let r = m.reaction.as_ref().unwrap();
-    assert_eq!((r.emoji.as_deref(), r.remove, r.target_author_aci.clone(), r.target_sent_timestamp), (Some("😻"), Some(false), Some(id(EVE)), Some(t)));
+    assert_eq!(
+        (r.emoji.as_deref(), r.remove, r.target_author_aci.clone(), r.target_sent_timestamp),
+        (Some("😻"), Some(false), Some(id(EVE)), Some(t))
+    );
     let ContentBody::DataMessage(m) = &sent[4].1 else { panic!() };
     assert_eq!(m.delete.as_ref().unwrap().target_sent_timestamp, Some(ts));
 }
@@ -534,14 +669,22 @@ fn receipts_and_reading() {
     assert_eq!(w.conversation(&bob).unread, 1);
     until("told", || w.sent().len() == 3);
     let ContentBody::SynchronizeMessage(s) = &w.sent()[1].1 else { panic!() };
-    assert_eq!((w.sent()[1].0.clone(), s.read.iter().map(|r| r.timestamp.unwrap()).collect::<Vec<_>>()), (Thread::Contact(sid(ME)), vec![ts + 10, ts + 11]));
+    assert_eq!(
+        (w.sent()[1].0.clone(), s.read.iter().map(|r| r.timestamp.unwrap()).collect::<Vec<_>>()),
+        (Thread::Contact(sid(ME)), vec![ts + 10, ts + 11])
+    );
     let ContentBody::ReceiptMessage(r) = &w.sent()[2].1 else { panic!() };
     assert_eq!((w.sent()[2].0.clone(), r.r#type, r.timestamp.clone()), (Thread::Contact(sid(BOB)), Some(1), vec![ts + 10, ts + 11]));
 
     // Read on the phone.
-    w.arrive(ME, ts + 20, SyncMessage {
-        read: vec![sync_message::Read { sender_aci_binary: aci(BOB), timestamp: Some(ts + 12), ..Default::default() }], ..Default::default()
-    });
+    w.arrive(
+        ME,
+        ts + 20,
+        SyncMessage {
+            read: vec![sync_message::Read { sender_aci_binary: aci(BOB), timestamp: Some(ts + 12), ..Default::default() }],
+            ..Default::default()
+        },
+    );
     until("read there", || w.conversation(&bob).unread == 0);
 
     // Someone we never answered doesn't learn that we read them.
@@ -557,21 +700,32 @@ fn receipts_and_reading() {
 fn our_other_devices() {
     let w = World::linked();
     let (bob, t) = (id(BOB), now_ms() - 10_000);
-    w.arrive(ME, t, sync(sync_message::Content::Sent(sync_message::Sent {
-        destination_service_id: Some(id(BOB)), timestamp: Some(t), message: Some(text("from the phone")), ..Default::default()
-    })));
+    w.arrive(
+        ME,
+        t,
+        sync(sync_message::Content::Sent(sync_message::Sent {
+            destination_service_id: Some(id(BOB)),
+            timestamp: Some(t),
+            message: Some(text("from the phone")),
+            ..Default::default()
+        })),
+    );
     w.arrive(BOB, t + 1, text("got it"));
     w.reads(&bob, &["from the phone", "got it"]);
     let m = &w.window(&bob)[0];
     assert!(m.sender.me && m.sent == Some(Sent::Accepted));
     use presage::proto::{AddressableMessage, ConversationIdentifier, addressable_message::Author, conversation_identifier::Identifier};
-    w.arrive(ME, t + 2, sync(sync_message::Content::DeleteForMe(sync_message::DeleteForMe {
-        message_deletes: vec![sync_message::delete_for_me::MessageDeletes {
-            conversation: Some(ConversationIdentifier { identifier: Some(Identifier::ThreadServiceId(id(BOB))) }),
-            messages: vec![AddressableMessage { author: Some(Author::AuthorServiceId(id(BOB))), sent_timestamp: Some(t + 1) }],
-        }],
-        ..Default::default()
-    })));
+    w.arrive(
+        ME,
+        t + 2,
+        sync(sync_message::Content::DeleteForMe(sync_message::DeleteForMe {
+            message_deletes: vec![sync_message::delete_for_me::MessageDeletes {
+                conversation: Some(ConversationIdentifier { identifier: Some(Identifier::ThreadServiceId(id(BOB))) }),
+                messages: vec![AddressableMessage { author: Some(Author::AuthorServiceId(id(BOB))), sent_timestamp: Some(t + 1) }],
+            }],
+            ..Default::default()
+        })),
+    );
     w.reads(&bob, &["from the phone"]);
 }
 
@@ -590,9 +744,17 @@ fn messages_disappear() {
     w.reads(&bob, &[]);
 
     // Read on the phone long ago, and one we sent from there: gone at once.
-    w.arrive(ME, t, sync(sync_message::Content::Sent(sync_message::Sent {
-        destination_service_id: Some(id(BOB)), timestamp: Some(t + 1), message: Some(soon("old")), expiration_start_timestamp: Some(t + 1), ..Default::default()
-    })));
+    w.arrive(
+        ME,
+        t,
+        sync(sync_message::Content::Sent(sync_message::Sent {
+            destination_service_id: Some(id(BOB)),
+            timestamp: Some(t + 1),
+            message: Some(soon("old")),
+            expiration_start_timestamp: Some(t + 1),
+            ..Default::default()
+        })),
+    );
     w.arrive(BOB, t + 2, text("still here"));
     w.reads(&bob, &["still here"]);
 
@@ -611,6 +773,119 @@ fn messages_disappear() {
 }
 
 #[test]
+fn a_receipt_faster_than_sending_does_not_keep_a_message() {
+    let w = World::new();
+    w.server.timers.lock().unwrap().push(Timer { person: id(BOB), seconds: 1, version: Some(2) });
+    *w.server.fast_receipts.lock().unwrap() = true;
+    w.link();
+    let bob = w.a().open_chat(&id(ME), &id(BOB)).unwrap();
+    let key = w.say(&bob, "soon gone");
+    until("delivered", || w.window(&bob).iter().any(|m| m.key == key && m.sent == Some(Sent::Delivered)));
+    w.reads(&bob, &[]);
+}
+
+#[test]
+fn nothing_is_sent_before_the_timer_is_known() {
+    let w = World::new();
+    *w.server.phone_off.lock().unwrap() = true;
+    w.link();
+    assert!(w.a().settings().account.unwrap().waiting);
+    let bob = w.a().open_chat(&id(ME), &id(BOB)).unwrap();
+    let send = |chat: &str, text: &str| w.a().act(&id(ME), chat, Action::Send { text: text.into(), reply_to: None, request: text.into() });
+    assert!(matches!(w.conversation(&bob).state, ConversationState::ReadOnly(why) if why.contains("your phone")));
+    assert_eq!(send(&bob, "too early").unwrap_err().code, Code::NotPossible);
+    // Groups bring theirs with them.
+    send(&group(), "hello all").unwrap();
+    until("sent", || w.sent().len() == 1);
+
+    // A message tells it as well. presage doesn't take this one over, as its version is not newer.
+    w.arrive(BOB, now_ms(), DataMessage { expire_timer: Some(60), expire_timer_version: Some(1), ..text("hello") });
+    until("open", || w.conversation(&bob).state == ConversationState::Joined);
+    send(&bob, "now").unwrap();
+    until("sent", || w.sent().len() == 2);
+    assert_eq!(w.server.timed.lock().unwrap()[1], Some(60));
+
+    // Then the phone answers: older news about Bob, and the first about Eve.
+    let timer = |person, seconds, version| Timer { person: id(person), seconds, version: Some(version) };
+    *w.server.timers.lock().unwrap() = vec![timer(BOB, 5, 0), timer(EVE, 3600, 4)];
+    let eve = w.a().open_chat(&id(ME), &id(EVE)).unwrap();
+    assert_ne!(w.conversation(&eve).state, ConversationState::Joined);
+    let list = sync_message::Contacts { blob: Some(AttachmentPointer::default()), complete: Some(true) };
+    w.arrive(BOB, now_ms(), sync(sync_message::Content::Contacts(list.clone())));
+    w.arrive(BOB, now_ms(), text("not from the phone"));
+    until("told", || w.window(&bob).len() == 3);
+    assert!(w.a().settings().account.unwrap().waiting);
+    w.arrive(ME, now_ms(), sync(sync_message::Content::Contacts(list)));
+    until("all known", || w.conversation(&eve).state == ConversationState::Joined);
+    send(&eve, "hi").unwrap();
+    until("sent", || w.sent().len() == 3);
+    assert_eq!(w.server.timed.lock().unwrap()[2], Some(3600));
+}
+
+#[test]
+fn what_part_of_a_group_got_is_not_undone() {
+    let w = World::linked();
+    let g = group();
+    w.arrive(BOB, now_ms() - 10, in_group(text("vote")));
+    w.reads(&g, &["vote"]);
+    let theirs = w.window(&g)[0].key.clone();
+    let (first, second) = (w.say(&g, "one"), w.say(&g, "two"));
+    until("accepted", || w.message(&g, &second).sent == Some(Sent::Accepted));
+    *w.server.refuse_sending.lock().unwrap() = Some(Trouble::Other("one member's phone is odd".into()));
+    w.act(&g, Action::Edit { key: first.clone(), text: "changed".into() });
+    w.act(&g, Action::Delete { key: second.clone() });
+    w.act(&g, Action::React { key: theirs.clone(), emoji: "😻".into(), on: true });
+    let told = |what: &str| {
+        w.window(&g).iter().any(|m| matches!(&m.body, Body::Notice(n) if n.contains(what) && n.contains("may not have reached")))
+    };
+    until("told", || told("edit") && told("deletion") && told("reaction"));
+    assert_eq!(w.message(&g, &first).body, Body::text("changed"));
+    assert_eq!(w.message(&g, &second).body, Body::Deleted);
+    assert_eq!(w.message(&g, &theirs).reactions.len(), 1);
+
+    // A failed message may have reached some too, so taking it away tells them.
+    let lost = w.say(&g, "three");
+    until("failed", || w.message(&g, &lost).sent == Some(Sent::Failed { retry: true }));
+    *w.server.refuse_sending.lock().unwrap() = None;
+    let before = w.sent().len();
+    w.act(&g, Action::Delete { key: lost });
+    until("told", || w.sent().len() == before + 1);
+    assert!(matches!(&w.sent()[before].1, ContentBody::DataMessage(m) if m.delete.is_some()));
+}
+
+#[test]
+fn a_message_with_several_files_is_one_message() {
+    let w = World::linked();
+    let (bob, t) = (id(BOB), now_ms() - 60_000);
+    let file =
+        |name: &str| AttachmentPointer { content_type: Some("image/png".into()), file_name: Some(name.into()), ..Default::default() };
+    let files = |body: &str| DataMessage { attachments: vec![file("a.png"), file("b.png")], ..text(body) };
+    let read = |ts| SyncMessage {
+        read: vec![sync_message::Read { sender_aci_binary: aci(BOB), timestamp: Some(ts), ..Default::default() }],
+        ..Default::default()
+    };
+    // Read on the phone: all of it disappears.
+    w.arrive(BOB, t, DataMessage { expire_timer: Some(1), expire_timer_version: Some(2), ..files("soon gone") });
+    until("three rows", || w.window(&bob).len() == 3);
+    w.arrive(ME, now_ms(), read(t));
+    w.reads(&bob, &[]);
+    // Ours, sent from the phone and deleted here.
+    w.arrive(
+        ME,
+        t + 1,
+        sync(sync_message::Content::Sent(sync_message::Sent {
+            destination_service_id: Some(id(BOB)),
+            timestamp: Some(t + 1),
+            message: Some(DataMessage { expire_timer_version: Some(3), ..files("oops") }),
+            ..Default::default()
+        })),
+    );
+    until("three rows", || w.window(&bob).len() == 3);
+    w.act(&bob, Action::Delete { key: w.window(&bob)[0].key.clone() });
+    until("one mark", || matches!(&w.window(&bob)[..], [m] if m.body == Body::Deleted));
+}
+
+#[test]
 fn a_failed_message_can_be_sent_again() {
     let w = World::linked();
     let bob = id(BOB);
@@ -623,7 +898,10 @@ fn a_failed_message_can_be_sent_again() {
     assert_eq!(w.message(&bob, &key).can, [Can::Delete]);
     // What the contract can't show as failed goes back to what it was.
     w.act(&bob, Action::Edit { key: kept.clone(), text: "changed".into() });
-    until("put back", || { let m = w.message(&bob, &kept); m.body == Body::text("kept") && !m.edited });
+    until("put back", || {
+        let m = w.message(&bob, &kept);
+        m.body == Body::text("kept") && !m.edited
+    });
     w.act(&bob, Action::React { key: kept.clone(), emoji: "😻".into(), on: true });
     until("no reaction", || w.message(&bob, &kept).reactions.is_empty());
     *w.server.refuse_sending.lock().unwrap() = None;
@@ -654,7 +932,14 @@ fn what_is_written_offline_goes_out_later() {
     until("offline", || w.a().accounts().unwrap().iter().any(|a| matches!(a.state, AccountState::Offline(_))));
     *w.server.refuse_receiving.lock().unwrap() = None;
     until("sent", || w.message(&bob, &second).sent == Some(Sent::Accepted));
-    let texts: Vec<_> = w.sent().into_iter().map(|(_, b, _)| match b { ContentBody::DataMessage(m) => m.body, _ => None }).collect();
+    let texts: Vec<_> = w
+        .sent()
+        .into_iter()
+        .map(|(_, b, _)| match b {
+            ContentBody::DataMessage(m) => m.body,
+            _ => None,
+        })
+        .collect();
     assert_eq!(texts, [Some("first".into()), Some("second".into())]);
 }
 
@@ -667,12 +952,14 @@ fn it_is_encrypted_and_still_there_after_a_restart() {
     w.reads(&bob, &["marmalade"]);
     let key = w.say(&bob, "tortoiseshell");
     until("accepted", || w.message(&bob, &key).sent == Some(Sent::Accepted));
-    let look = |w: &World| for file in w.dir.files() {
-        let bytes = fs::read(&file).unwrap();
-        for word in ["marmalade", "tortoiseshell", "Kittens", "Tabby", "secret-password"] {
-            assert!(!bytes.windows(word.len()).any(|b| b == word.as_bytes()), "{word} is in {}", file.display());
+    let look = |w: &World| {
+        for file in w.dir.files() {
+            let bytes = fs::read(&file).unwrap();
+            for word in ["marmalade", "tortoiseshell", "Kittens", "Tabby", "secret-password"] {
+                assert!(!bytes.windows(word.len()).any(|b| b == word.as_bytes()), "{word} is in {}", file.display());
+            }
+            assert!(!bytes.starts_with(b"SQLite format 3"), "{} is not encrypted", file.display());
         }
-        assert!(!bytes.starts_with(b"SQLite format 3"), "{} is not encrypted", file.display());
     };
     look(&w);
     w.adapter = None;
@@ -694,6 +981,56 @@ fn it_is_encrypted_and_still_there_after_a_restart() {
         until("open", || w.online());
         w.reads(&bob, &["marmalade", "left behind", "tortoiseshell"]);
     }
+}
+
+#[test]
+fn a_message_that_cannot_be_saved_is_tried_again() {
+    let mut w = World::linked();
+    let Some(secret) = w.dir.files().into_iter().find(|f| f.ends_with("key")).map(|f| fs::read(f).unwrap()) else { return };
+    let chats = w.dir.files().into_iter().find(|f| f.ends_with("chats.db")).unwrap();
+    let sql = |sql: &str| {
+        let db = rusqlite::Connection::open(&chats).unwrap();
+        db.pragma_update(None, "key", format!("x'{}'", hex(&secret))).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        db.execute_batch(sql).unwrap();
+    };
+    let (bob, t) = (id(BOB), now_ms() - 100);
+    sql("CREATE TRIGGER full BEFORE INSERT ON messages WHEN NEW.body LIKE '%unlucky%' BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+    w.arrive(BOB, t, text("unlucky"));
+    w.arrive(BOB, t + 1, text("lucky"));
+    w.reads(&bob, &["lucky"]);
+    // Ours clears up after itself too, and this one is not to come back.
+    let gone = w.say(&bob, "mine");
+    until("accepted", || w.message(&bob, &gone).sent == Some(Sent::Accepted));
+    sql("DROP TRIGGER full");
+    w.start();
+    until("open", || w.online());
+    w.reads(&bob, &["unlucky", "lucky", "mine"]);
+}
+
+#[test]
+fn an_account_that_cannot_be_opened_is_kept_and_says_why() {
+    let mut w = World::linked();
+    let kept = w.dir.files().len();
+    w.adapter = None;
+    let marker = w.dir.0.join("account.json");
+    let aside = w.dir.0.join("aside");
+    // Unreadable, whoever runs this: a directory.
+    fs::rename(&marker, &aside).unwrap();
+    fs::create_dir(&marker).unwrap();
+    assert!(Adapter::open(&w.dir.0, Arc::new(Silent), Fake(w.server.clone())).is_err_and(|e| e.contains("can't be read")));
+    fs::remove_dir(&marker).unwrap();
+    fs::rename(&aside, &marker).unwrap();
+    assert!(w.dir.files().len() >= kept - 4 && w.dir.files().iter().any(|f| f.ends_with("chats.db")));
+
+    // Its chats can't be read, and the hub has to learn the reason from its state.
+    let chats = w.dir.files().into_iter().find(|f| f.ends_with("chats.db")).unwrap();
+    fs::write(&chats, "no database at all, but long enough to be looked at".repeat(100)).unwrap();
+    w.start();
+    until("shut", || matches!(&w.a().accounts().unwrap()[0].state, AccountState::Attention(_)));
+    assert!(w.a().conversations(&id(ME)).unwrap().is_empty() && w.a().spaces(&id(ME)).unwrap().is_empty());
+    assert_eq!(w.a().conversations("x").unwrap_err().code, Code::NotFound);
+    assert_eq!(w.a().threads(&id(ME), &id(BOB)).unwrap_err().code, Code::Unavailable);
 }
 
 #[test]
