@@ -29,7 +29,7 @@ until_true() { # what, jq condition, hub method and arguments
 }
 str() { jq -nc --arg s "$1" '$s'; }
 # As JSON in a string, which is how the hub takes places and actions.
-place() { jq -nc --arg m "$1" '{module: $m, account: "main", conversation: "direct"} | tojson'; }
+place() { jq -nc --arg m "$1" --arg c "${2:-direct}" '{module: $m, account: "main", conversation: $c} | tojson'; }
 message() { jq -nc --arg t "$1" '{type: "send", text: $t, reply_to: null, request: $t} | tojson'; }
 round_trip() { # module, text
   local key; key=$(quick act "$(place "$1")" "$(message "$2")")
@@ -75,6 +75,18 @@ heard "$B"; heard conversations_changed
 grep -q "news from" "$root/heard" && fail "an event carries text"
 until_true "listed" 'any(.conversation.preview == "news from alice")' conversations
 
+echo "-- spaces, a thread, and marking unread"
+quick spaces | jq -e 'length == 2 and .[0].space.sections[1].conversations == ["kittens", "lobby"]' >/dev/null || fail "spaces: $(ok spaces)"
+thread=$(ok window "$(place $A general)" '""' 9 | jq -r '.messages[0].thread.conversation')
+ok act "$(place $A "$thread")" "$(message "sent to a thread")" >/dev/null
+ok window "$(place $A general)" '""' 9 | jq -e '.messages[0].thread.count == 3 and all(.messages[]; .body.value.plain != "sent to a thread")' >/dev/null \
+  || fail "the thread's reply is not where it belongs"
+# The first mock has this mark, and the hub keeps it for the second.
+for module in $A $B; do
+  ok act "$(place $module group)" "$(jq -nc '{type: "mark_unread", on: true} | tojson')" >/dev/null
+  until_true "marked unread" "any(.place.module == \"$module\" and .place.conversation == \"group\" and .conversation.marked_unread)" conversations
+done
+
 echo "-- one hangs"
 call $A delay 3000 >/dev/null
 ask window "$(place $A)" '""' 1 >"$root/slow" & slow=$!
@@ -110,6 +122,7 @@ heard "$A"
 echo "-- the hub restarts, and one is disconnected"
 ctl module reload hurdling_cats_module >/dev/null || fail "reload the hub"
 until_true "both back by themselves" 'map(.place.module) | unique | length == 2' conversations
+until_true "still marked unread" "any(.place.module == \"$B\" and .conversation.marked_unread)" conversations
 ok disconnect_adapter "$(str $A)" >/dev/null
 until_true "only one left" "(map(.place.module) | unique) == [\"$B\"]" conversations
 
