@@ -2,7 +2,10 @@
 //! Everything the provider's calls answer is held here in memory; tasks keep it up to date.
 
 use crate::{
-    Events, interface::{contract::*, *}, spaces::{self, Joinable, Spaces}, translate::{self, Keys, Rights},
+    Events,
+    interface::{contract::*, *},
+    spaces::{self, Joinable, Spaces},
+    translate::{self, Keys, Rights},
     verify::Current,
 };
 use eyeball_im::Vector;
@@ -12,12 +15,18 @@ use matrix_sdk::{
     deserialized_responses::MemberEvent,
     encryption::VerificationState,
     ruma::{
-        EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, RoomOrAliasId, UserId, MatrixToUri,
-        api::client::{device::get_device, receipt::create_receipt::v3::ReceiptType},
+        EventId, MatrixToUri, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, RoomOrAliasId, UserId,
+        api::{
+            client::{
+                device::get_device,
+                receipt::create_receipt::v3::{self as create_receipt, ReceiptType},
+            },
+            error::ErrorKind,
+        },
         events::{
             MessageLikeEventType, SyncStateEvent,
             receipt::ReceiptThread,
-            relation::Thread as InThread,
+            relation::{RelationType, Thread as InThread},
             room::{
                 member::MembershipState,
                 message::{AddMentions, ForwardThread, Relation, ReplacementMetadata, ReplyMetadata, RoomMessageEventContent},
@@ -26,32 +35,44 @@ use matrix_sdk::{
         matrix_uri::MatrixId,
     },
 };
-use matrix_sdk_base::serde_helpers::extract_thread_root;
+use matrix_sdk_base::serde_helpers::{extract_relation, extract_thread_root};
 use matrix_sdk_ui::{
-    room_list_service, sync_service::{self, SyncService},
+    room_list_service,
+    sync_service::{self, SyncService},
     timeline::{
-        EventSendState, EventTimelineItem, LatestEventValue, RoomExt as _, SendTarget, Timeline, TimelineDetails, TimelineFocus, TimelineItem,
-        TimelineItemContent,
+        EventSendState, EventTimelineItem, LatestEventValue, RoomExt as _, SendTarget, Timeline, TimelineDetails, TimelineFocus,
+        TimelineItem, TimelineItemContent, default_event_filter,
     },
 };
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::{runtime::Handle, sync::{Notify, OnceCell, broadcast::error::RecvError, watch}, task::AbortHandle, time::{sleep, timeout}};
+use tokio::{
+    runtime::Handle,
+    sync::{Notify, OnceCell, broadcast::error::RecvError, watch},
+    task::{AbortHandle, JoinHandle},
+    time::{sleep, timeout},
+};
 
 /// How long a call may take that needs only this device's own disk.
 const LOCAL: Duration = Duration::from_secs(2);
+/// How long `window` waits for a timeline to open before it answers from the cache.
+const OPENING: Duration = Duration::from_secs(1);
 /// For the three calls that wait for the server. The hub gives up after a minute.
 pub(crate) const REMOTE: Duration = Duration::from_secs(55);
 const RETRY: Duration = Duration::from_secs(10);
 const PAGE: u16 = 50;
 /// How often the server is asked again what is in our spaces.
 const SPACES_AGE: Duration = Duration::from_secs(60 * 60);
-/// How many threads, and how far back, `threads` looks for by itself.
+/// How many threads, and how far back, `threads` looks for by itself. Further for those with unread replies.
 const THREADS: usize = 10;
 const BACK: usize = 500;
+const FAR_BACK: usize = 5000;
 const UNREAD_THREADS: &[u8] = b"hurdling-cats.unread-threads";
 
 pub const ENCRYPTED: &str = "End-to-end encrypted";
@@ -89,12 +110,15 @@ pub struct Session {
     read: Mutex<HashMap<At, Read>>,
     /// What `marked_unread` is to become, until the server has it.
     marks: Mutex<HashMap<OwnedRoomId, bool>>,
-    /// Held while telling the server, so that the last mark set is the last told.
+    /// Held while telling the server what is read or marked, so that the last one set is the last told.
     telling: tokio::sync::Mutex<()>,
     receipts: AtomicBool,
     device_name: Mutex<Option<String>>,
     pub(crate) verification: Mutex<Option<Current>>,
-    tasks: Mutex<Vec<AbortHandle>>,
+    /// The rooms that sync whole.
+    subscribed: tokio::sync::Mutex<HashSet<OwnedRoomId>>,
+    /// `None` once stopped.
+    tasks: Mutex<Option<Vec<AbortHandle>>>,
 }
 
 /// What a conversation's id names: a room, or a thread in one.
@@ -164,14 +188,20 @@ struct View {
 impl View {
     fn at_start(&self) -> bool {
         match &self.root {
-            Some(root) => self.items.iter().any(|i| i.as_event().is_some_and(|e| e.event_id() == Some(root))) || self.new && self.rows().next().is_none(),
+            Some(root) => {
+                self.items.iter().any(|i| i.as_event().is_some_and(|e| e.event_id() == Some(root)))
+                    || self.new && self.rows().next().is_none()
+            }
             None => self.items.iter().take(3).any(|i| i.is_timeline_start()),
         }
     }
 
     /// The messages, with their places in `items`.
     fn rows(&self) -> impl DoubleEndedIterator<Item = (usize, &EventTimelineItem)> {
-        self.items.iter().enumerate().filter_map(|(i, item)| Some((i, item.as_event()?)))
+        self.items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| Some((i, item.as_event()?)))
             .filter(|(_, e)| self.root.is_none() || e.event_id() != self.root.as_deref())
     }
 
@@ -220,6 +250,15 @@ pub(crate) fn impossible(what: &str) -> Error {
     Error::new(Code::NotPossible, what)
 }
 
+fn still_loading() -> Error {
+    Error::new(Code::Unavailable, "Still loading.")
+}
+
+/// Whether the server gave no answer, or wants us to wait. Any other answer stays the same.
+fn may_pass(e: &matrix_sdk::Error) -> bool {
+    e.client_api_error_kind().is_none_or(|kind| matches!(kind, ErrorKind::LimitExceeded(_)))
+}
+
 fn no_conversation() -> Error {
     Error::new(Code::NotFound, "no such conversation")
 }
@@ -234,16 +273,35 @@ impl Session {
         let me = client.user_id().ok_or("not logged in")?.to_owned();
         let sync = SyncService::builder(client.clone()).with_offline_mode().build().await.map_err(|e| e.to_string())?;
         let s = Arc::new(Self {
-            sync, id: me.to_string(), me, name: Mutex::default(), events, rt: Handle::current(),
-            link: Mutex::new(Link::Connecting), rows: Mutex::default(), chats: Mutex::default(),
-            threads: Mutex::default(), spaces: Mutex::default(), unasked: Mutex::default(), ask: Notify::new(),
-            requests: Default::default(), read: Mutex::default(), marks: Mutex::default(), telling: Default::default(),
-            receipts: receipts.into(), device_name: Mutex::default(), verification: Mutex::default(), tasks: Mutex::default(), client,
+            sync,
+            id: me.to_string(),
+            me,
+            name: Mutex::default(),
+            events,
+            rt: Handle::current(),
+            link: Mutex::new(Link::Connecting),
+            rows: Mutex::default(),
+            chats: Mutex::default(),
+            threads: Mutex::default(),
+            spaces: Mutex::default(),
+            unasked: Mutex::default(),
+            ask: Notify::new(),
+            requests: Default::default(),
+            read: Mutex::default(),
+            marks: Mutex::default(),
+            telling: Default::default(),
+            receipts: receipts.into(),
+            device_name: Mutex::default(),
+            verification: Mutex::default(),
+            subscribed: Default::default(),
+            tasks: Mutex::new(Some(vec![])),
+            client,
         });
         s.hear_verification_requests();
         // Subscribed before the first reading, so nothing falls between them.
         let (rooms, sessions) = (s.client.room_info_notable_update_receiver(), s.client.subscribe_to_session_changes());
-        let (updates, cache) = (s.client.subscribe_to_all_room_updates(), s.client.event_cache().map(|c| c.subscribe_to_room_generic_updates()));
+        let (updates, cache) =
+            (s.client.subscribe_to_all_room_updates(), s.client.event_cache().map(|c| c.subscribe_to_room_generic_updates()));
         s.recall_threads().await;
         s.refresh_all(0).await;
         s.refresh_spaces().await;
@@ -263,17 +321,26 @@ impl Session {
 
     /// Stops everything. The session stays valid on the server.
     pub async fn stop(&self) {
-        for task in self.tasks.lock().unwrap().drain(..) {
+        for task in self.tasks.lock().unwrap().take().into_iter().flatten() {
             task.abort();
         }
         self.chats.lock().unwrap().clear();
         self.sync.stop().await;
     }
 
-    pub(crate) fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) {
+    /// Runs `work` until it is done or the session stops.
+    pub(crate) fn spawn<T: Send + 'static>(&self, work: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
         let mut tasks = self.tasks.lock().unwrap();
-        tasks.retain(|t| !t.is_finished());
-        tasks.push(self.rt.spawn(work).abort_handle());
+        let task = self.rt.spawn(work);
+        match &mut *tasks {
+            Some(tasks) => {
+                tasks.retain(|t| !t.is_finished());
+                tasks.push(task.abort_handle());
+            }
+            // A call that was still under way.
+            None => task.abort(),
+        }
+        task
     }
 
     pub fn id(&self) -> &str {
@@ -297,8 +364,9 @@ impl Session {
             Link::Revoked => AccountState::Attention("The server ended this session. Log out and log in again.".into()),
             Link::Offline => AccountState::Offline("The server can't be reached.".into()),
             Link::Connecting => AccountState::Connecting,
-            Link::Online if self.verified() == Some(false) =>
-                AccountState::Attention("This device isn't verified. Verify it in the Matrix app, with another device or your recovery key.".into()),
+            Link::Online if self.verified() == Some(false) => AccountState::Attention(
+                "This device isn't verified. Verify it in the Matrix app, with another device or your recovery key.".into(),
+            ),
             Link::Online => AccountState::Online,
         };
         Account { id: self.id.clone(), address: self.id.clone(), name: self.name.lock().unwrap().clone(), state }
@@ -309,20 +377,30 @@ impl Session {
         let marks = self.marks.lock().unwrap().clone();
         let rows: Vec<_> = self.rows.lock().unwrap().iter().map(|(id, row)| (id.clone(), row.conversation.clone())).collect();
         let listed: HashSet<OwnedRoomId> = rows.iter().map(|(id, _)| id.clone()).collect();
-        let joined = rows.into_iter().map(|(id, mut c)| {
-            let threads: Vec<_> = self.threads.lock().unwrap().get(&id).into_iter().flatten().map(|(root, t)| (root.clone(), t.clone())).collect();
-            let threads: Vec<_> = threads.into_iter()
-                .map(|(root, t)| self.still_unread(&At { room: id.clone(), root: Some(root) }, t.unread, t.mentions))
-                .filter(|(unread, _)| *unread > 0).collect();
-            if c.kind == Kind::Group && outline.rooms.contains(&c.id) {
-                c.kind = Kind::Channel;
-            }
-            (c.unread, c.mentions) = self.still_unread(&At { room: id.clone(), root: None }, c.unread, c.mentions);
-            c.unread_threads = threads.len() as u32;
-            c.mentions = if c.kind == Kind::Direct { c.unread + threads.iter().map(|t| t.0).sum::<u32>() } else { c.mentions + threads.iter().map(|t| t.1).sum::<u32>() };
-            c.marked_unread = marks.get(&id).copied().unwrap_or(c.marked_unread);
-            c
-        }).collect::<Vec<_>>();
+        let joined = rows
+            .into_iter()
+            .map(|(id, mut c)| {
+                let threads: Vec<_> =
+                    self.threads.lock().unwrap().get(&id).into_iter().flatten().map(|(root, t)| (root.clone(), t.clone())).collect();
+                let threads: Vec<_> = threads
+                    .into_iter()
+                    .map(|(root, t)| self.still_unread(&At { room: id.clone(), root: Some(root) }, t.unread, t.mentions))
+                    .filter(|(unread, _)| *unread > 0)
+                    .collect();
+                if c.kind == Kind::Group && outline.rooms.contains(&c.id) {
+                    c.kind = Kind::Channel;
+                }
+                (c.unread, c.mentions) = self.still_unread(&At { room: id.clone(), root: None }, c.unread, c.mentions);
+                c.unread_threads = threads.len() as u32;
+                c.mentions = if c.kind == Kind::Direct {
+                    c.unread + threads.iter().map(|t| t.0).sum::<u32>()
+                } else {
+                    c.mentions + threads.iter().map(|t| t.1).sum::<u32>()
+                };
+                c.marked_unread = marks.get(&id).copied().unwrap_or(c.marked_unread);
+                c
+            })
+            .collect::<Vec<_>>();
         let joinable = outline.joinable.into_iter().filter(|(id, _)| !listed.contains(id)).map(|(_, j)| j.conversation);
         joined.into_iter().chain(joinable).collect()
     }
@@ -353,14 +431,22 @@ impl Session {
             return Ok(vec![]);
         }
         let chat = self.chat(&at, &room)?;
-        let unread: Vec<_> = self.threads.lock().unwrap().get(&at.room).into_iter().flatten()
-            .filter(|(_, t)| t.unread > 0).map(|(root, _)| root.clone()).collect();
+        let unread: Vec<_> = self
+            .threads
+            .lock()
+            .unwrap()
+            .get(&at.room)
+            .into_iter()
+            .flatten()
+            .filter(|(_, t)| t.unread > 0)
+            .map(|(root, _)| root.clone())
+            .collect();
         let (mut found, more) = {
             let view = chat.view.lock().unwrap();
             let rows = view.rows().count();
             let found = self.messages(&at, &view, 0..view.items.len(), row.rights, true);
             let hidden = unread.iter().any(|root| view.position_of(root).is_none());
-            let more = !view.at_start() && (hidden || found.len() < THREADS && rows < BACK);
+            let more = !view.at_start() && (hidden && rows < FAR_BACK || found.len() < THREADS && rows < BACK);
             (found, more)
         };
         if more {
@@ -379,13 +465,19 @@ impl Session {
             let at = At { room: at.room.clone(), root: Some(root.to_owned()) };
             let row = self.threads.lock().unwrap().get(&at.room).and_then(|t| t.get(root).cloned()).unwrap_or_default();
             // Replies just sent are in the thread's own timeline before they are in the summary.
-            let (held, newest) = self.held(&at).map(|chat| {
-                let view = chat.view.lock().unwrap();
-                let replies = || view.rows().filter(|(_, e)| !e.content().is_redacted());
-                (replies().count() as u32, replies().next_back().map(|(_, e)| u64::from(e.timestamp().0)))
-            }).unwrap_or_default();
+            let (held, newest) = self
+                .held(&at)
+                .map(|chat| {
+                    let view = chat.view.lock().unwrap();
+                    let replies = || view.rows().filter(|(_, e)| !e.content().is_redacted());
+                    (replies().count() as u32, replies().next_back().map(|(_, e)| u64::from(e.timestamp().0)))
+                })
+                .unwrap_or_default();
             let count = summary.as_ref().map_or(0, |s| s.num_replies).max(held);
-            let latest = summary.and_then(|s| match s.latest_event { TimelineDetails::Ready(e) => Some(u64::from(e.timestamp.0)), _ => None });
+            let latest = summary.and_then(|s| match s.latest_event {
+                TimelineDetails::Ready(e) => Some(u64::from(e.timestamp.0)),
+                _ => None,
+            });
             (count > 0).then(|| Thread {
                 conversation: at.to_string(),
                 count,
@@ -411,11 +503,14 @@ impl Session {
                 }
             });
         }
-        Ok(members.iter().map(|m| Sender {
-            address: m.user_id().to_string(),
-            name: translate::real_name(m.display_name(), m.user_id()),
-            me: m.user_id() == self.me,
-        }).collect())
+        Ok(members
+            .iter()
+            .map(|m| Sender {
+                address: m.user_id().to_string(),
+                name: translate::real_name(m.display_name(), m.user_id()),
+                me: m.user_id() == self.me,
+            })
+            .collect())
     }
 
     pub fn window(self: &Arc<Self>, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window> {
@@ -430,8 +525,17 @@ impl Session {
         if room.state() == RoomState::Invited {
             return nothing();
         }
-        let chat = self.chat(&at, &room)?;
-        let receipt = self.rt.block_on(async { timeout(LOCAL, chat.timeline.latest_user_read_receipt_timeline_event_id(&self.me)).await }).ok().flatten();
+        let chat = match self.chat_within(&at, &room, OPENING) {
+            Err(e) if e.code == Code::Unavailable && before.is_none() => {
+                return self.rt.block_on(async { timeout(LOCAL, self.cached(&at, &room, limit)).await }).ok().flatten().ok_or(e);
+            }
+            chat => chat?,
+        };
+        let receipt = self
+            .rt
+            .block_on(async { timeout(LOCAL, chat.timeline.latest_user_read_receipt_timeline_event_id(&self.me)).await })
+            .ok()
+            .flatten();
         let limit = limit.clamp(1, MAX_WINDOW) as usize;
         let view = chat.view.lock().unwrap();
         let end = match before {
@@ -450,8 +554,11 @@ impl Session {
             return Err(Error::new(Code::Unavailable, "Older messages are still loading."));
         }
         let range = held.get(first).copied().unwrap_or(end)..end;
-        let read_to = self.read_to(&at, &room, &view, receipt).filter(|i| range.contains(i))
-            .and_then(|i| view.items[i].as_event()).map(|e| view.keys.of(e));
+        let read_to = self
+            .read_to(&at, &room, &view, receipt)
+            .filter(|i| range.contains(i))
+            .and_then(|i| view.items[i].as_event())
+            .map(|e| view.keys.of(e));
         Ok(Window {
             messages: self.messages(&at, &view, range, row.rights, false),
             older: match first > 0 || !at_start {
@@ -461,6 +568,65 @@ impl Session {
             },
             read_to,
         })
+    }
+
+    /// The newest messages of a chat whose timeline is still opening. Offline that can take minutes: the SDK asks the server
+    /// about every message it can't decrypt, one after the other. Until then these can only be read.
+    async fn cached(&self, at: &At, room: &Room, limit: u32) -> Option<Window> {
+        let (cache, _handles) = self.client.event_cache()?.room(&at.room).await.ok()?;
+        let rules = room.clone_info().room_version_rules_or_default();
+        let (mut messages, mut names) = (Vec::<Message>::new(), HashMap::new());
+        for event in cache.events().await.ok()? {
+            let Ok(ev) = event.raw().deserialize() else { continue };
+            let (sender, locked, root) = (ev.sender().to_owned(), event.kind.is_utd(), extract_thread_root(event.raw()));
+            let edits = match extract_relation(event.raw()) {
+                Some((RelationType::Replacement, target)) => Some(target),
+                Some((RelationType::Annotation, _)) => continue,
+                _ => None,
+            };
+            if edits.is_none() && (root != at.root || !default_event_filter(&ev, &rules)) {
+                continue;
+            }
+            // Those that are locked would have the server asked here too.
+            let body = match locked {
+                true => Body::Locked,
+                false => match TimelineItemContent::from_event(room, event).await {
+                    Some(content) => translate::body(&content).0,
+                    None => continue,
+                },
+            };
+            if let Some(target) = edits {
+                let of = |m: &&mut Message| {
+                    m.key == target.as_str() && m.sender.address == sender.as_str() && matches!(m.body, Body::Text { .. })
+                };
+                if let Some(m) = messages.iter_mut().find(of).filter(|_| !locked) {
+                    (m.body, m.edited) = (body, true);
+                }
+                continue;
+            }
+            if !names.contains_key(&sender) {
+                let member = room.get_member_no_sync(&sender).await.ok().flatten();
+                names.insert(sender.clone(), member.and_then(|m| translate::real_name(m.display_name(), &sender)));
+            }
+            let me = sender == self.me;
+            messages.push(Message {
+                key: ev.event_id().to_string(),
+                sender: Sender { address: sender.to_string(), name: names[&sender].clone(), me },
+                timestamp_ms: ev.origin_server_ts().0.into(),
+                body,
+                reply_to: None,
+                edited: false,
+                reactions: vec![],
+                sent: me.then_some(Sent::Accepted),
+                thread: None,
+                can: vec![],
+            });
+        }
+        if messages.is_empty() {
+            return None;
+        }
+        messages.drain(..messages.len().saturating_sub(limit.clamp(1, MAX_WINDOW) as usize));
+        Some(Window { messages, older: Older::More, read_to: None })
     }
 
     /// Where the newest message that was read is: the latest place anyone knows of.
@@ -476,11 +642,13 @@ impl Session {
     }
 
     pub fn act(self: &Arc<Self>, conversation: &str, action: Action) -> Result<Option<String>> {
-        let closed = |action| Err(match action {
-            Action::Send { .. } => impossible("You aren't in this conversation."),
-            Action::MarkUnread { .. } => impossible("Only conversations you are in can be marked."),
-            _ => Error::new(Code::NotFound, "no such message"),
-        });
+        let closed = |action| {
+            Err(match action {
+                Action::Send { .. } => impossible("You aren't in this conversation."),
+                Action::MarkUnread { .. } => impossible("Only conversations you are in can be marked."),
+                _ => Error::new(Code::NotFound, "no such message"),
+            })
+        };
         if self.joinable(conversation).is_some() {
             return closed(action);
         }
@@ -499,7 +667,11 @@ impl Session {
         let find = |key: &str| chat.view.lock().unwrap().get(key);
         let allowed = |item: &TimelineItem, can: Can| {
             let ev = item.as_event().expect("found by its key");
-            if translate::can(ev, row.rights).contains(&can) { Ok(ev.clone()) } else { Err(impossible("This can't be done to that message.")) }
+            if translate::can(ev, row.rights).contains(&can) {
+                Ok(ev.clone())
+            } else {
+                Err(impossible("This can't be done to that message."))
+            }
         };
         match action {
             Action::Send { text, reply_to, request } => {
@@ -526,7 +698,8 @@ impl Session {
                         }
                     } else if let Some(root) = &at.root {
                         // Clients without threads show this as a reply to the newest one.
-                        let newest = chat.view.lock().unwrap().rows().filter_map(|(_, e)| e.event_id()).next_back().unwrap_or(root).to_owned();
+                        let newest =
+                            chat.view.lock().unwrap().rows().filter_map(|(_, e)| e.event_id()).next_back().unwrap_or(root).to_owned();
                         content.relates_to = Some(Relation::Thread(InThread::plain(root.clone(), newest)));
                     }
                     let key = chat.timeline.send(content.into()).await.map_err(failed)?.transaction_id().to_string();
@@ -543,9 +716,18 @@ impl Session {
                     return Err(impossible("This message didn't fail."));
                 }
                 let id = ev.identifier();
-                self.run(&chat, move |c| async move { c.timeline.retry_send(&id, SendTarget::Event).await.map(drop) },
-                    |v| v.get(&key).is_ok_and(|i| !matches!(i.as_event().and_then(|e| e.send_state()),
-                        Some(EventSendState::SendingFailed { is_recoverable: false, .. }))))?;
+                self.run(
+                    &chat,
+                    move |c| async move { c.timeline.retry_send(&id, SendTarget::Event).await.map(drop) },
+                    |v| {
+                        v.get(&key).is_ok_and(|i| {
+                            !matches!(
+                                i.as_event().and_then(|e| e.send_state()),
+                                Some(EventSendState::SendingFailed { is_recoverable: false, .. })
+                            )
+                        })
+                    },
+                )?;
             }
             Action::Edit { key, text } => {
                 let ev = allowed(&*find(&key)?, Can::Edit)?;
@@ -554,39 +736,62 @@ impl Session {
                 }
                 let content = RoomMessageEventContent::text_plain(&text);
                 let id = ev.identifier();
-                self.run(&chat, move |c| async move {
-                    match ev.event_id() {
-                        // Timeline::edit may ask the server for the original first.
-                        Some(event) => c.timeline.send(content.make_replacement(ReplacementMetadata::new(event.to_owned(), None)).into()).await.map(drop),
-                        None => c.timeline.edit(&id, matrix_sdk::room::edit::EditedContent::RoomMessage(content.into())).await,
-                    }
-                }, |v| v.get(&key).is_ok_and(|i| i.as_event().and_then(|e| e.content().as_message()).is_some_and(|m| m.body() == text)))?;
+                self.run(
+                    &chat,
+                    move |c| async move {
+                        match ev.event_id() {
+                            // Timeline::edit may ask the server for the original first.
+                            Some(event) => c
+                                .timeline
+                                .send(content.make_replacement(ReplacementMetadata::new(event.to_owned(), None)).into())
+                                .await
+                                .map(drop),
+                            None => c.timeline.edit(&id, matrix_sdk::room::edit::EditedContent::RoomMessage(content.into())).await,
+                        }
+                    },
+                    |v| v.get(&key).is_ok_and(|i| i.as_event().and_then(|e| e.content().as_message()).is_some_and(|m| m.body() == text)),
+                )?;
             }
             Action::Delete { key } => {
                 let id = allowed(&*find(&key)?, Can::Delete)?.identifier();
-                self.run(&chat, move |c| async move { c.timeline.redact(&id, None).await },
-                    |v| v.get(&key).is_err() || v.get(&key).is_ok_and(|i| i.as_event().is_some_and(|e| e.content().is_redacted())))?;
+                self.run(
+                    &chat,
+                    move |c| async move { c.timeline.redact(&id, None).await },
+                    |v| v.get(&key).is_err() || v.get(&key).is_ok_and(|i| i.as_event().is_some_and(|e| e.content().is_redacted())),
+                )?;
             }
             Action::React { key, emoji, on } => {
                 let ev = allowed(&*find(&key)?, Can::React)?;
                 if emoji.is_empty() {
                     return Err(Error::new(Code::Invalid, "No emoji was given."));
                 }
-                let mine = |ev: &EventTimelineItem, me: &UserId, emoji: &str| ev.reactions().get(emoji).is_some_and(|who| who.contains_key(me));
+                let mine =
+                    |ev: &EventTimelineItem, me: &UserId, emoji: &str| ev.reactions().get(emoji).is_some_and(|who| who.contains_key(me));
                 if mine(&ev, &self.me, &emoji) != on {
                     let (id, me, wanted) = (ev.identifier(), self.me.clone(), emoji.clone());
-                    self.run(&chat, move |c| async move {
-                        // Taking away one that is just being sent does nothing: it has to be tried again after.
-                        for _ in 0..20 {
-                            let now = c.timeline.items().await.iter().filter_map(|i| i.as_event()).find(|e| e.identifier() == id).map(|e| mine(e, &me, &wanted));
-                            if now.is_none_or(|now| now == on) {
-                                break;
+                    self.run(
+                        &chat,
+                        move |c| async move {
+                            // Taking away one that is just being sent does nothing: it has to be tried again after.
+                            for _ in 0..20 {
+                                let now = c
+                                    .timeline
+                                    .items()
+                                    .await
+                                    .iter()
+                                    .filter_map(|i| i.as_event())
+                                    .find(|e| e.identifier() == id)
+                                    .map(|e| mine(e, &me, &wanted));
+                                if now.is_none_or(|now| now == on) {
+                                    break;
+                                }
+                                c.timeline.toggle_reaction(&id, &wanted).await?;
+                                sleep(Duration::from_millis(250)).await;
                             }
-                            c.timeline.toggle_reaction(&id, &wanted).await?;
-                            sleep(Duration::from_millis(250)).await;
-                        }
-                        Ok(())
-                    }, |v| v.get(&key).is_ok_and(|i| i.as_event().is_some_and(|e| mine(e, &self.me, &emoji) == on)))?;
+                            Ok(())
+                        },
+                        |v| v.get(&key).is_ok_and(|i| i.as_event().is_some_and(|e| mine(e, &self.me, &emoji) == on)),
+                    )?;
                 }
             }
             Action::MarkRead { key } => self.mark_read(&at, &room, &chat, &key)?,
@@ -603,14 +808,17 @@ impl Session {
     pub fn open_chat(&self, address: &str) -> Result<String> {
         let address = address.trim();
         let invalid = || Error::new(Code::Invalid, "That isn't a Matrix address: it looks like @user:server or #room:server.");
-        let target = match MatrixToUri::parse(address) {
-            Ok(uri) => match uri.id() {
-                MatrixId::User(u) => u.to_string(),
-                MatrixId::Room(r) => r.to_string(),
-                MatrixId::RoomAlias(r) => r.to_string(),
-                _ => return Err(invalid()),
-            },
-            Err(_) => address.to_owned(),
+        let (target, mut via) = match MatrixToUri::parse(address) {
+            Ok(uri) => (
+                match uri.id() {
+                    MatrixId::User(u) => u.to_string(),
+                    MatrixId::Room(r) => r.to_string(),
+                    MatrixId::RoomAlias(r) => r.to_string(),
+                    _ => return Err(invalid()),
+                },
+                uri.via().to_vec(),
+            ),
+            Err(_) => (address.to_owned(), vec![]),
         };
         self.remote(async {
             let room = if target.starts_with('@') {
@@ -619,8 +827,12 @@ impl Session {
                     return Err(Error::new(Code::Invalid, "That is your own address."));
                 }
                 let invite = stream::iter(self.client.invited_rooms())
-                    .filter(|r| { let (r, user) = (r.clone(), user.clone()); Box::pin(async move { invited_by(&r, &user).await }) })
-                    .next().await;
+                    .filter(|r| {
+                        let (r, user) = (r.clone(), user.clone());
+                        Box::pin(async move { invited_by(&r, &user).await })
+                    })
+                    .next()
+                    .await;
                 let mut existing = None;
                 for room in self.client.get_dm_rooms(&user) {
                     // They may have left it.
@@ -640,11 +852,12 @@ impl Session {
                 }
             } else {
                 let room = RoomOrAliasId::parse(&target).map_err(|_| invalid())?;
-                let via: Vec<_> = room.server_name().map(ToOwned::to_owned).into_iter().collect();
+                via.extend(room.server_name().map(ToOwned::to_owned));
                 self.client.join_room_by_id_or_alias(&room, &via).await.map_err(failed)?
             };
             Ok(room.room_id().to_string())
-        }).inspect(|id| self.refresh_now(id))
+        })
+        .inspect(|id| self.refresh_now(id))
     }
 
     pub fn accept_invite(&self, conversation: &str) -> Result<()> {
@@ -722,18 +935,32 @@ impl Session {
 
     /// The timeline of a room or thread, kept from its first use on.
     fn chat(self: &Arc<Self>, at: &At, room: &Room) -> Result<Arc<Chat>> {
+        self.chat_within(at, room, LOCAL)
+    }
+
+    fn chat_within(self: &Arc<Self>, at: &At, room: &Room, wait: Duration) -> Result<Arc<Chat>> {
         let cell = self.chats.lock().unwrap().entry(at.clone()).or_default().clone();
         if let Some(chat) = cell.get() {
             return Ok(chat.clone());
         }
         let (s, at, room) = (self.clone(), at.clone(), room.clone());
         // On its own, so that it finishes even if this call can't wait for it.
-        let opening = self.rt.spawn(async move {
-            let chat = cell.get_or_try_init(|| s.open(&at, &room)).await.cloned();
-            s.events.changed(&s.id, &at.to_string());
+        let opening = self.spawn(async move {
+            let mut first = false;
+            let chat = cell
+                .get_or_try_init(|| {
+                    first = true;
+                    s.open(&at, &room)
+                })
+                .await
+                .cloned();
+            // Not after a failure, or whoever reads again when told would do so forever.
+            if first && chat.is_ok() {
+                s.events.changed(&s.id, &at.to_string());
+            }
             chat
         });
-        self.local(async { opening.await.map_err(failed)? })
+        self.rt.block_on(async { timeout(wait, opening).await }).unwrap_or_else(|_| Ok(Err(still_loading()))).map_err(failed)?
     }
 
     async fn open(self: &Arc<Self>, at: &At, room: &Room) -> Result<Arc<Chat>> {
@@ -741,24 +968,36 @@ impl Session {
             Some(root) => TimelineFocus::Thread { thread_id: root.clone() },
             None => TimelineFocus::Live { hide_threaded_events: true },
         };
+        let s = self.clone();
+        self.spawn(async move { s.subscribe_open().await });
         // Before the thread is opened, which makes the SDK think it knows it.
-        let new = at.root.as_ref().is_some_and(|root| self.held(&At { room: at.room.clone(), root: None }).is_some_and(|parent| {
-            let view = parent.view.lock().unwrap();
-            view.position_of(root).and_then(|i| view.items[i].as_event()).is_some_and(|e| e.content().thread_summary().is_none_or(|s| s.num_replies == 0))
-        }));
+        let new = at.root.as_ref().is_some_and(|root| {
+            self.held(&At { room: at.room.clone(), root: None }).is_some_and(|parent| {
+                let view = parent.view.lock().unwrap();
+                view.position_of(root)
+                    .and_then(|i| view.items[i].as_event())
+                    .is_some_and(|e| e.content().thread_summary().is_none_or(|s| s.num_replies == 0))
+            })
+        });
         let timeline = room.timeline_builder().with_focus(focus).build().await.map_err(failed)?;
         let (items, mut changes) = timeline.subscribe().await;
         let mut keys = Keys::default();
         items.iter().for_each(|i| keys.learn(i));
         let chat = Arc::new(Chat {
-            at: at.clone(), timeline, view: Mutex::new(View { items, keys, root: at.root.clone(), new }), moved: watch::Sender::new(()),
-            loading: false.into(), starved: false.into(),
+            at: at.clone(),
+            timeline,
+            view: Mutex::new(View { items, keys, root: at.root.clone(), new }),
+            moved: watch::Sender::new(()),
+            loading: false.into(),
+            starved: false.into(),
         });
-        let (s, watched) = (self.clone(), chat.clone());
+        self.complete_quotes(&chat);
+        self.take_back_refused(&chat);
+        // Without holding the chat, which would keep one that was left.
+        let (s, watched) = (self.clone(), Arc::downgrade(&chat));
         self.spawn(async move {
-            s.complete_quotes(&watched);
-            s.take_back_refused(&watched);
             while let Some(diffs) = changes.next().await {
+                let Some(watched) = watched.upgrade() else { return };
                 {
                     let mut view = watched.view.lock().unwrap();
                     for diff in diffs {
@@ -781,11 +1020,8 @@ impl Session {
             // Its room is open already, or is about to be.
             return Ok(chat);
         }
-        let (s, watched, room) = (self.clone(), chat.clone(), room.clone());
+        let (watched, room) = (chat.clone(), room.clone());
         self.spawn(async move {
-            // A subscribed room syncs whole, not just its newest message.
-            let open: Vec<_> = s.chats.lock().unwrap().keys().filter(|at| at.root.is_none()).map(|at| at.room.clone()).collect();
-            s.sync.room_list_service().set_room_subscriptions(&open.iter().map(|id| &**id).collect::<Vec<_>>()).await;
             if !room.are_members_synced() {
                 watched.timeline.fetch_members().await;
             }
@@ -793,9 +1029,25 @@ impl Session {
         Ok(chat)
     }
 
+    /// Has the rooms with an open chat or thread synced whole, not just their newest message. One at a time, or an older set
+    /// could replace a newer one.
+    async fn subscribe_open(&self) {
+        let mut subscribed = self.subscribed.lock().await;
+        let open: HashSet<_> = self.chats.lock().unwrap().keys().map(|at| at.room.clone()).collect();
+        if *subscribed != open {
+            self.sync.room_list_service().set_room_subscriptions(&open.iter().map(|id| &**id).collect::<Vec<_>>()).await;
+            *subscribed = open;
+        }
+    }
+
     /// Fetches the messages that replies quote and that aren't held.
     fn complete_quotes(self: &Arc<Self>, chat: &Arc<Chat>) {
-        let missing: Vec<OwnedEventId> = chat.view.lock().unwrap().items.iter()
+        let missing: Vec<OwnedEventId> = chat
+            .view
+            .lock()
+            .unwrap()
+            .items
+            .iter()
             .filter_map(|i| i.as_event())
             .filter(|e| e.content().in_reply_to().is_some_and(|r| matches!(r.event, TimelineDetails::Unavailable)))
             .filter_map(|e| e.event_id().map(ToOwned::to_owned))
@@ -864,64 +1116,97 @@ impl Session {
     }
 
     fn mark_read(self: &Arc<Self>, at: &At, room: &Room, chat: &Chat, key: &str) -> Result<()> {
-        let event = {
+        let (event, old) = {
             let view = chat.view.lock().unwrap();
             let last = view.position(key).ok_or_else(|| Error::new(Code::NotFound, "no such message"))?;
             // The message itself may still be on its way out.
-            view.rows().rev().skip_while(|(i, _)| *i > last).find_map(|(_, e)| e.event_id()).map(ToOwned::to_owned)
+            (
+                view.rows().rev().skip_while(|(i, _)| *i > last).find_map(|(_, e)| e.event_id()).map(ToOwned::to_owned),
+                self.read_to(at, room, &view, None).is_some_and(|read| read > last),
+            )
         };
-        if let Some(event) = event {
+        // What was read stays read.
+        if let Some(event) = event.filter(|_| !old) {
             self.read.lock().unwrap().insert(at.clone(), Read { event, told_server: false });
         }
-        if at.root.is_none() && room.state() == RoomState::Joined && self.marks.lock().unwrap().get(&at.room).copied().unwrap_or(room.is_marked_unread()) {
+        if at.root.is_none()
+            && room.state() == RoomState::Joined
+            && self.marks.lock().unwrap().get(&at.room).copied().unwrap_or(room.is_marked_unread())
+        {
             self.mark(room, false);
         }
         self.events.conversations_changed(&self.id);
         if at.root.is_some() {
             self.events.changed(&self.id, at.room.as_str());
         }
-        let (s, at, room) = (self.clone(), at.clone(), room.clone());
-        self.spawn(async move { s.tell_read(&at, &room).await });
+        self.keep_telling_read(at, room);
         Ok(())
     }
 
-    async fn tell_read(&self, at: &At, room: &Room) {
-        let Some(event) = self.read.lock().unwrap().get(at).filter(|r| !r.told_server).map(|r| r.event.clone()) else { return };
+    fn keep_telling_read(self: &Arc<Self>, at: &At, room: &Room) {
+        let (s, at, room) = (self.clone(), at.clone(), room.clone());
+        self.spawn(async move { while s.tell_read(&at, &room).await && s.still_online().await {} });
+    }
+
+    /// Waits before the server is told again. If the connection is lost, `back_online` does it.
+    async fn still_online(&self) -> bool {
+        sleep(RETRY).await;
+        self.link() == Link::Online
+    }
+
+    /// Answers whether it has to be tried again: a request can fail while the connection as a whole is fine.
+    async fn tell_read(&self, at: &At, room: &Room) -> bool {
+        let _one = self.telling.lock().await;
+        let Some(event) = self.read.lock().unwrap().get(at).filter(|r| !r.told_server).map(|r| r.event.clone()) else { return false };
         // Others never see a private one, but our own devices do.
         let receipt = if self.receipts.load(Ordering::SeqCst) { ReceiptType::Read } else { ReceiptType::ReadPrivate };
         let thread = at.root.clone().map_or(ReceiptThread::Main, ReceiptThread::Thread);
-        let mut told = room.send_single_receipt(receipt, thread, event.clone()).await.is_ok();
-        if at.root.is_none() {
-            told &= room.send_single_receipt(ReceiptType::FullyRead, ReceiptThread::Unthreaded, event.clone()).await.is_ok();
+        let mut told = room.send_single_receipt(receipt, thread, event.clone()).await;
+        if told.is_ok() && at.root.is_none() {
+            // `send_single_receipt` would also take away a mark that was set since.
+            let request = create_receipt::Request::new(at.room.clone(), ReceiptType::FullyRead, event.clone());
+            told = self.client.send(request).await.map(drop).map_err(Into::into);
         }
-        if told && let Some(read) = self.read.lock().unwrap().get_mut(at).filter(|r| r.event == event) {
+        if let Err(e) = told {
+            return may_pass(&e);
+        }
+        if let Some(read) = self.read.lock().unwrap().get_mut(at).filter(|r| r.event == event) {
             read.told_server = true;
         }
+        false
     }
 
     fn mark(self: &Arc<Self>, room: &Room, on: bool) {
         self.marks.lock().unwrap().insert(room.room_id().to_owned(), on);
         self.events.conversations_changed(&self.id);
-        let (s, room) = (self.clone(), room.clone());
-        self.spawn(async move { s.tell_mark(&room).await });
+        self.keep_telling_mark(room);
     }
 
-    async fn tell_mark(&self, room: &Room) {
+    fn keep_telling_mark(self: &Arc<Self>, room: &Room) {
+        let (s, room) = (self.clone(), room.clone());
+        self.spawn(async move { while s.tell_mark(&room).await && s.still_online().await {} });
+    }
+
+    /// Answers whether it has to be tried again.
+    async fn tell_mark(&self, room: &Room) -> bool {
         let _one = self.telling.lock().await;
-        let Some(on) = self.marks.lock().unwrap().get(room.room_id()).copied() else { return };
-        // From here on another client's change counts again. Sync brings our own within moments.
-        if room.set_unread_flag(on).await.is_ok() {
-            let _ = timeout(LOCAL, async {
-                while room.is_marked_unread() != on {
-                    sleep(Duration::from_millis(50)).await;
-                }
-            }).await;
-            self.refresh(room.room_id(), now_ms()).await;
-            let mut marks = self.marks.lock().unwrap();
-            if marks.get(room.room_id()) == Some(&on) {
-                marks.remove(room.room_id());
-            }
+        let Some(on) = self.marks.lock().unwrap().get(room.room_id()).copied() else { return false };
+        if let Err(e) = room.set_unread_flag(on).await {
+            return may_pass(&e);
         }
+        // From here on another client's change counts again. Sync brings our own within moments.
+        let _ = timeout(LOCAL, async {
+            while room.is_marked_unread() != on {
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        self.refresh(room.room_id(), now_ms()).await;
+        let mut marks = self.marks.lock().unwrap();
+        if marks.get(room.room_id()) == Some(&on) {
+            marks.remove(room.room_id());
+        }
+        false
     }
 
     pub fn receipts(&self) -> bool {
@@ -965,11 +1250,12 @@ impl Session {
     }
 
     fn local<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
-        self.rt.block_on(async { timeout(LOCAL, work).await }).unwrap_or_else(|_| Err(Error::new(Code::Unavailable, "Still loading.")))
+        self.rt.block_on(async { timeout(LOCAL, work).await }).unwrap_or_else(|_| Err(still_loading()))
     }
 
     fn remote<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
-        self.rt.block_on(async { timeout(REMOTE, work).await })
+        self.rt
+            .block_on(async { timeout(REMOTE, work).await })
             .unwrap_or_else(|_| Err(Error::new(Code::Unavailable, "The server didn't answer in time.")))
     }
 
@@ -982,7 +1268,11 @@ impl Session {
 
     async fn refresh_all(self: &Arc<Self>, first_seen: u64) {
         let rooms = self.client.rooms();
-        stream::iter(&rooms).for_each_concurrent(16, |r| async { self.refresh(r.room_id(), first_seen).await; }).await;
+        stream::iter(&rooms)
+            .for_each_concurrent(16, |r| async {
+                self.refresh(r.room_id(), first_seen).await;
+            })
+            .await;
         let s = self.clone();
         self.spawn(async move {
             for room in rooms {
@@ -1069,7 +1359,8 @@ impl Session {
 
     /// Follows which threads have unread replies.
     async fn watch_threads(
-        self: Arc<Self>, mut updates: tokio::sync::broadcast::Receiver<matrix_sdk::sync::RoomUpdates>,
+        self: Arc<Self>,
+        mut updates: tokio::sync::broadcast::Receiver<matrix_sdk::sync::RoomUpdates>,
         mut cache: tokio::sync::broadcast::Receiver<matrix_sdk::event_cache::RoomEventCacheGenericUpdate>,
     ) {
         for room in self.client.joined_rooms() {
@@ -1118,12 +1409,15 @@ impl Session {
         for root in roots {
             let Ok(Some(info)) = cache.thread_info(id, &root).await else { continue };
             let count = |n: u64| n.try_into().unwrap_or(u32::MAX);
-            threads.insert(root, ThreadRow {
-                // The message it hangs from may be counted too.
-                unread: count(info.read_receipts.num_unread).min(info.number_of_replies),
-                mentions: count(info.read_receipts.num_mentions).min(info.number_of_replies),
-                read_to: info.read_receipts.latest_active.map(|r| r.event_id),
-            });
+            threads.insert(
+                root,
+                ThreadRow {
+                    // The message it hangs from may be counted too.
+                    unread: count(info.read_receipts.num_unread).min(info.number_of_replies),
+                    mentions: count(info.read_receipts.num_mentions).min(info.number_of_replies),
+                    read_to: info.read_receipts.latest_active.map(|r| r.event_id),
+                },
+            );
         }
         let changed: Vec<_> = threads.iter().filter(|(root, t)| known.get(*root) != Some(t)).map(|(root, _)| root.clone()).collect();
         if changed.is_empty() {
@@ -1140,9 +1434,16 @@ impl Session {
 
     /// The SDK can't list the threads it knows, so those with unread replies are noted in its store, for the next start.
     async fn remember_threads(&self) {
-        let unread: HashMap<OwnedRoomId, Vec<OwnedEventId>> = self.threads.lock().unwrap().iter()
-            .map(|(id, threads)| (id.clone(), threads.iter().filter(|(_, t)| t.unread > 0).map(|(root, _)| root.clone()).collect::<Vec<_>>()))
-            .filter(|(_, roots)| !roots.is_empty()).collect();
+        let unread: HashMap<OwnedRoomId, Vec<OwnedEventId>> = self
+            .threads
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, threads)| {
+                (id.clone(), threads.iter().filter(|(_, t)| t.unread > 0).map(|(root, _)| root.clone()).collect::<Vec<_>>())
+            })
+            .filter(|(_, roots)| !roots.is_empty())
+            .collect();
         if let Ok(json) = serde_json::to_vec(&unread) {
             let _ = self.client.state_store().set_custom_value(UNREAD_THREADS, json).await;
         }
@@ -1151,7 +1452,8 @@ impl Session {
     async fn recall_threads(&self) {
         let Ok(Some(json)) = self.client.state_store().get_custom_value(UNREAD_THREADS).await else { return };
         let unread: HashMap<OwnedRoomId, Vec<OwnedEventId>> = serde_json::from_slice(&json).unwrap_or_default();
-        *self.threads.lock().unwrap() = unread.into_iter().map(|(id, roots)| (id, roots.into_iter().map(|r| (r, ThreadRow::default())).collect())).collect();
+        *self.threads.lock().unwrap() =
+            unread.into_iter().map(|(id, roots)| (id, roots.into_iter().map(|r| (r, ThreadRow::default())).collect())).collect();
     }
 
     /// Reads one room's row again. Answers whether it changed.
@@ -1186,12 +1488,24 @@ impl Session {
         let peer = if direct { peer(room, &self.me).await } else { None };
         let (activity, preview) = match room.latest_event().await {
             LatestEventValue::Remote { timestamp, sender, is_own, profile, content } => {
-                let who = if is_own { Some("You".into()) } else if direct { None } else { Some(translate::name(&profile, &sender).unwrap_or_else(|| sender.to_string())) };
+                let who = if is_own {
+                    Some("You".into())
+                } else if direct {
+                    None
+                } else {
+                    Some(translate::name(&profile, &sender).unwrap_or_else(|| sender.to_string()))
+                };
                 (Some(timestamp), translate::preview(&content).map(|p| who.map_or(p.clone(), |w| format!("{w}: {p}"))))
             }
-            LatestEventValue::Local { timestamp, content, .. } => (Some(timestamp), translate::preview(&content).map(|p| format!("You: {p}"))),
-            LatestEventValue::RemoteInvite { inviter, inviter_profile } =>
-                (None, inviter.map(|i| format!("Invited by {}", translate::name(&inviter_profile, &i).map_or(i.to_string(), |n| format!("{n} ({i})"))))),
+            LatestEventValue::Local { timestamp, content, .. } => {
+                (Some(timestamp), translate::preview(&content).map(|p| format!("You: {p}")))
+            }
+            LatestEventValue::RemoteInvite { inviter, inviter_profile } => (
+                None,
+                inviter.map(|i| {
+                    format!("Invited by {}", translate::name(&inviter_profile, &i).map_or(i.to_string(), |n| format!("{n} ({i})")))
+                }),
+            ),
             LatestEventValue::None => (None, None),
         };
         let invited = room.state() == RoomState::Invited;
@@ -1216,7 +1530,15 @@ impl Session {
             EncryptionState::Unknown => UNKNOWN,
         };
         // The server's own counts would include threads, and can't tell what is said in encrypted rooms.
-        let count = |n: u64| if invited { 1 } else if joined { n.try_into().unwrap_or(u32::MAX) } else { 0 };
+        let count = |n: u64| {
+            if invited {
+                1
+            } else if joined {
+                n.try_into().unwrap_or(u32::MAX)
+            } else {
+                0
+            }
+        };
         Row {
             conversation: Conversation {
                 id: room.room_id().to_string(),
@@ -1229,7 +1551,13 @@ impl Session {
                     _ => String::new(),
                 },
                 // `conversations` knows about spaces.
-                kind: if direct { Kind::Direct } else if room.is_public() == Some(true) { Kind::Channel } else { Kind::Group },
+                kind: if direct {
+                    Kind::Direct
+                } else if room.is_public() == Some(true) {
+                    Kind::Channel
+                } else {
+                    Kind::Group
+                },
                 peer: peer.map(|p| p.0.to_string()),
                 security: security.into(),
                 unread: count(room.num_unread_messages()),
@@ -1256,7 +1584,9 @@ impl Session {
             let mut next = updates.recv().await;
             loop {
                 match next {
-                    Ok(update) => { ids.insert(update.room_id); }
+                    Ok(update) => {
+                        ids.insert(update.room_id);
+                    }
                     Err(RecvError::Lagged(_)) => lost = true,
                     Err(RecvError::Closed) => return,
                 }
@@ -1272,7 +1602,10 @@ impl Session {
             }
             let mut changed = false;
             for id in ids {
-                let (rights, new) = { let rows = self.rows.lock().unwrap(); (rows.get(&id).map(|r| r.rights), !rows.contains_key(&id)) };
+                let (rights, new) = {
+                    let rows = self.rows.lock().unwrap();
+                    (rows.get(&id).map(|r| r.rights), !rows.contains_key(&id))
+                };
                 changed |= self.refresh(&id, now_ms()).await;
                 if new {
                     self.follow(&id).await;
@@ -1333,7 +1666,9 @@ impl Session {
             }
             if matches!(state, Sync::Error(_) | Sync::Terminated) {
                 sleep(RETRY).await;
-                self.sync.start().await;
+                if self.link() != Link::Revoked {
+                    self.sync.start().await;
+                }
             }
             tokio::select! {
                 Some(_) = sync.next() => {}
@@ -1346,11 +1681,17 @@ impl Session {
     /// Does what had to wait for the server.
     async fn back_online(self: &Arc<Self>) {
         self.client.send_queue().set_enabled(true).await;
-        if self.name.lock().unwrap().is_none() && let Ok(Some(name)) = self.client.account().get_display_name().await {
+        // The SDK keeps the answer, so that chats with messages it can't decrypt open without asking, offline too.
+        let client = self.client.clone();
+        self.spawn(async move { drop(client.encryption().backups().exists_on_server().await) });
+        if self.name.lock().unwrap().is_none()
+            && let Ok(Some(name)) = self.client.account().get_display_name().await
+        {
             *self.name.lock().unwrap() = Some(name);
             self.events.accounts_changed();
         }
-        if self.device_name.lock().unwrap().is_none() && let Some(id) = self.client.device_id()
+        if self.device_name.lock().unwrap().is_none()
+            && let Some(id) = self.client.device_id()
             && let Ok(device) = self.client.send(get_device::v3::Request::new(id.to_owned())).await
         {
             *self.device_name.lock().unwrap() = device.device.display_name;
@@ -1364,15 +1705,15 @@ impl Session {
                 self.load_older(&chat);
             }
         }
-        let read: Vec<_> = self.read.lock().unwrap().keys().cloned().collect();
+        let read: Vec<_> = self.read.lock().unwrap().iter().filter(|(_, r)| !r.told_server).map(|(at, _)| at.clone()).collect();
         for at in read {
             if let Some(room) = self.client.get_room(&at.room) {
-                self.tell_read(&at, &room).await;
+                self.keep_telling_read(&at, &room);
             }
         }
         let marks: Vec<_> = self.marks.lock().unwrap().keys().cloned().collect();
         for room in marks.iter().filter_map(|id| self.client.get_room(id)) {
-            self.tell_mark(&room).await;
+            self.keep_telling_mark(&room);
         }
     }
 
@@ -1410,8 +1751,7 @@ impl Session {
 
 /// Whether this is a direct chat `user` invited us to.
 async fn invited_by(room: &Room, user: &UserId) -> bool {
-    room.is_direct().await.unwrap_or(false)
-        && room.invite_details().await.is_ok_and(|i| i.inviter_id == user)
+    room.is_direct().await.unwrap_or(false) && room.invite_details().await.is_ok_and(|i| i.inviter_id == user)
 }
 
 /// The other person in a direct chat, and their name.

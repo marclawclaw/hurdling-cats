@@ -3,9 +3,15 @@
 //! On disk, `account.json` names the account and the directory that holds everything else of it:
 //! `session` and `store/`, both encrypted, and `key` when there is no keyring to keep it in.
 
-use crate::{Events, interface::{contract::*, *}, secrets::{self, Key, KeyIn}, session::{Link, Session}, verify::Verification};
+use crate::{
+    Events,
+    interface::{contract::*, *},
+    secrets::{self, Key, KeyIn},
+    session::{Link, Session},
+    verify::Verification,
+};
 use matrix_sdk::{
-    Client,
+    Client, ThreadingSupport,
     authentication::{
         AuthSession, SessionTokens,
         matrix::MatrixSession,
@@ -15,17 +21,29 @@ use matrix_sdk::{
         },
     },
     cross_process_lock::CrossProcessLockConfig,
-    encryption::{BackupDownloadStrategy, EncryptionSettings, recovery::{RecoveryError, RecoveryState}, secret_storage::SecretStorageError},
+    encryption::{
+        BackupDownloadStrategy, EncryptionSettings,
+        recovery::{RecoveryError, RecoveryState},
+        secret_storage::SecretStorageError,
+    },
     reqwest::Url,
-    ruma::{UserId, api::{client::{room::create_room, session::get_login_types::v3::LoginType}, error::ErrorKind},
-        events::{InitialStateEvent, room::encryption::RoomEncryptionEventContent}, serde::Raw},
+    ruma::{
+        UserId,
+        api::{
+            client::{room::create_room, session::get_login_types::v3::LoginType},
+            error::ErrorKind,
+        },
+        events::{InitialStateEvent, room::encryption::RoomEncryptionEventContent},
+        serde::Raw,
+    },
     sliding_sync::{Version as SlidingSyncVersion, VersionBuilder},
     store::RoomLoadSettings,
-    ThreadingSupport,
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    fs, path::{Path, PathBuf}, sync::{Arc, Mutex},
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{runtime::Runtime, sync::watch, time::timeout};
@@ -191,14 +209,20 @@ impl Adapter {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().map_err(text)?;
         let known: Option<Known> = match fs::read(dir.join("account.json")) {
             Ok(json) => Some(serde_json::from_slice(&json).map_err(|e| format!("account.json is damaged: {e}"))?),
-            Err(_) => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            // Taking this for "no account" would remove its files as leftovers.
+            Err(e) => return Err(format!("account.json can't be read: {e}")),
         };
         let inner = Arc::new(Inner {
             dir: dir.to_owned(),
             events,
             state: Mutex::new(State {
                 phase: known.clone().map_or(Phase::Empty, Phase::Opening),
-                login: Login::Server, busy: None, error: None, keyring: None, hub_read: None,
+                login: Login::Server,
+                busy: None,
+                error: None,
+                keyring: None,
+                hub_read: None,
             }),
             cancel: watch::Sender::new(()),
         });
@@ -256,14 +280,30 @@ impl Adapter {
         }
     }
 
+    /// What an account that is open holds. One that isn't has nothing to list yet, and its state says why: an error
+    /// here would mean that the adapter isn't running.
+    fn list<T>(&self, account: &str, read: impl FnOnce(&Session) -> Vec<T>) -> Result<Vec<T>> {
+        let closed = matches!(&self.inner.state.lock().unwrap().phase, Phase::Opening(a) | Phase::Shut(a, _) if a.user == account);
+        if closed { Ok(vec![]) } else { Ok(read(&*self.session(account)?)) }
+    }
+
     // The settings app's calls. They answer at once; `settings` shows how far the work is.
 
     pub fn settings(&self) -> Settings {
         let state = self.inner.state.lock().unwrap();
         let shut = |a: &Known, account_state| LoggedIn {
-            id: a.user.clone(), name: None, state: account_state, open: false,
-            homeserver: None, device: None, method: None, verified: None, recovery: None,
-            device_name: None, verification: None, receipts: a.receipts,
+            id: a.user.clone(),
+            name: None,
+            state: account_state,
+            open: false,
+            homeserver: None,
+            device: None,
+            method: None,
+            verified: None,
+            recovery: None,
+            device_name: None,
+            verification: None,
+            receipts: a.receipts,
         };
         let (account, key_in) = match &state.phase {
             Phase::Empty => (None, state.keyring.map(|k| if k { KeyIn::Keyring } else { KeyIn::File })),
@@ -271,25 +311,28 @@ impl Adapter {
             Phase::Shut(a, why) => (Some(shut(a, AccountState::Attention(why.clone()))), Some(a.key_in)),
             Phase::In(a, s) => {
                 let account = s.account();
-                (Some(LoggedIn {
-                    id: account.id,
-                    name: account.name,
-                    state: account.state,
-                    open: true,
-                    homeserver: Some(s.client.homeserver().to_string()),
-                    device: s.client.device_id().map(|d| d.to_string()),
-                    method: Some(if s.client.oauth().client_id().is_some() { Method::Oauth } else { Method::Password }),
-                    verified: s.verified(),
-                    recovery: Some(match s.client.encryption().recovery().state() {
-                        RecoveryState::Unknown => Recovery::Unknown,
-                        RecoveryState::Disabled => Recovery::None,
-                        RecoveryState::Incomplete => Recovery::Needed,
-                        RecoveryState::Enabled => Recovery::Done,
+                (
+                    Some(LoggedIn {
+                        id: account.id,
+                        name: account.name,
+                        state: account.state,
+                        open: true,
+                        homeserver: Some(s.client.homeserver().to_string()),
+                        device: s.client.device_id().map(|d| d.to_string()),
+                        method: Some(if s.client.oauth().client_id().is_some() { Method::Oauth } else { Method::Password }),
+                        verified: s.verified(),
+                        recovery: Some(match s.client.encryption().recovery().state() {
+                            RecoveryState::Unknown => Recovery::Unknown,
+                            RecoveryState::Disabled => Recovery::None,
+                            RecoveryState::Incomplete => Recovery::Needed,
+                            RecoveryState::Enabled => Recovery::Done,
+                        }),
+                        device_name: s.device_name(),
+                        verification: s.verification(),
+                        receipts: s.receipts(),
                     }),
-                    device_name: s.device_name(),
-                    verification: s.verification(),
-                    receipts: s.receipts(),
-                }), Some(a.key_in))
+                    Some(a.key_in),
+                )
             }
         };
         let in_hub = state.hub_read.is_some_and(|at| at.elapsed() < HUB_READS);
@@ -303,10 +346,12 @@ impl Adapter {
         let inner = self.inner.clone();
         self.start(Busy::Looking, async move {
             inner.state.lock().unwrap().login = Login::Server;
-            let found = inner.cancellable(async {
-                let keyring = secrets::keyring_present().await;
-                Ok((find_server(&server).await?, keyring))
-            }).await?;
+            let found = inner
+                .cancellable(async {
+                    let keyring = secrets::keyring_present().await;
+                    Ok((find_server(&server).await?, keyring))
+                })
+                .await?;
             let mut state = inner.state.lock().unwrap();
             state.keyring = Some(found.1);
             state.login = Login::Ready { homeserver: found.0.0, method: found.0.1, user };
@@ -321,16 +366,19 @@ impl Adapter {
         }
         let inner = self.inner.clone();
         self.start(Busy::LoggingIn, async move {
-            inner.log_in(&homeserver, async |client| {
-                let login = client.matrix_auth().login_username(user.trim(), &password).initial_device_display_name(APP);
-                // The SDK waits as long as a server that has seen too many logins tells it to.
-                let done = timeout(SERVER, async { login.send().await }).await
-                    .map_err(|_| "The server didn't answer. It may want you to wait before trying again.")?;
-                done.map(drop).map_err(|e| match e.client_api_error_kind() {
-                    Some(ErrorKind::Forbidden) => "The server refused this user name and password.".into(),
-                    _ => server_error(e),
+            inner
+                .log_in(&homeserver, async |client| {
+                    let login = client.matrix_auth().login_username(user.trim(), &password).initial_device_display_name(APP);
+                    // The SDK waits as long as a server that has seen too many logins tells it to.
+                    let done = timeout(SERVER, async { login.send().await })
+                        .await
+                        .map_err(|_| "The server didn't answer. It may want you to wait before trying again.")?;
+                    done.map(drop).map_err(|e| match e.client_api_error_kind() {
+                        Some(ErrorKind::Forbidden) => "The server refused this user name and password.".into(),
+                        _ => server_error(e),
+                    })
                 })
-            }).await
+                .await
         })
     }
 
@@ -339,24 +387,27 @@ impl Adapter {
         let inner = self.inner.clone();
         self.start(Busy::LoggingIn, async move {
             let ready = inner.state.lock().unwrap().login.clone();
-            let done = inner.log_in(&homeserver, async |client| {
-                let login = timeout(SERVER, async { client.oauth().login_with_device_code(None, Some(registration().into()), None).await })
-                    .await.map_err(|_| "The server didn't answer.".to_owned())?.map_err(oauth_error)?;
-                let url = login.verification_uri_complete().unwrap_or(login.verification_uri());
-                // The page is opened in a browser, which would also open other things.
-                if !matches!(url.scheme(), "https" | "http") {
-                    return Err("The server's login page has no web address.".into());
-                }
-                let expires = SystemTime::now() + login.expires_in();
-                inner.state.lock().unwrap().login = Login::Approve {
-                    homeserver: homeserver.clone(),
-                    url: url.to_string(),
-                    code: login.user_code().to_owned(),
-                    expires_ms: expires.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64),
-                };
-                inner.events.settings_changed();
-                login.finish().await.map_err(oauth_error)
-            }).await;
+            let done = inner
+                .log_in(&homeserver, async |client| {
+                    let login =
+                        timeout(SERVER, async { client.oauth().login_with_device_code(None, Some(registration().into()), None).await })
+                            .await
+                            .map_err(|_| "The server didn't answer.".to_owned())?
+                            .map_err(oauth_error)?;
+                    let url = login.verification_uri_complete().unwrap_or(login.verification_uri());
+                    // The person types their password there. Nor may it be something else that a browser opens.
+                    safe(url).map_err(|_| "The server's login page has no secure web address (https).")?;
+                    let expires = SystemTime::now() + login.expires_in();
+                    inner.state.lock().unwrap().login = Login::Approve {
+                        homeserver: homeserver.clone(),
+                        url: url.to_string(),
+                        code: login.user_code().to_owned(),
+                        expires_ms: expires.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64),
+                    };
+                    inner.events.settings_changed();
+                    login.finish().await.map_err(oauth_error)
+                })
+                .await;
             if done.is_err() {
                 inner.state.lock().unwrap().login = ready;
             }
@@ -383,9 +434,12 @@ impl Adapter {
             let recovery = session.client.encryption().recovery();
             match timeout(SERVER, recovery.recover(recovery_key.trim())).await {
                 Ok(done) => done.map_err(|e| match e {
-                    RecoveryError::SecretStorage(SecretStorageError::SecretStorageKey(_)) => "That isn't this account's recovery key.".into(),
-                    RecoveryError::SecretStorage(SecretStorageError::MissingKeyInfo { .. }) =>
-                        "This account has no recovery key yet. Set one up in another Matrix app, such as Element.".into(),
+                    RecoveryError::SecretStorage(SecretStorageError::SecretStorageKey(_)) => {
+                        "That isn't this account's recovery key.".into()
+                    }
+                    RecoveryError::SecretStorage(SecretStorageError::MissingKeyInfo { .. }) => {
+                        "This account has no recovery key yet. Set one up in another Matrix app, such as Element.".into()
+                    }
                     e => format!("The recovery failed: {e}"),
                 }),
                 Err(_) => Err("The server didn't answer.".into()),
@@ -419,7 +473,10 @@ impl Adapter {
             let Phase::In(account, session) = &mut state.phase else {
                 return Err(Error::new(Code::NotPossible, "No account is open."));
             };
-            let account = { account.receipts = on; account.clone() };
+            let account = {
+                account.receipts = on;
+                account.clone()
+            };
             session.set_receipts(on);
             self.inner.mark(&account).map_err(|e| Error::new(Code::Failed, format!("This couldn't be saved: {e}")))?;
         }
@@ -434,15 +491,20 @@ impl Adapter {
         if name.is_empty() {
             return Err(Error::new(Code::Invalid, "The room needs a name."));
         }
-        let people = invite.split([' ', ',', '\n']).filter(|p| !p.is_empty())
-            .map(|p| UserId::parse(p).map_err(|_| Error::new(Code::Invalid, format!("{p} isn't a Matrix address: it looks like @user:server."))))
+        let people = invite
+            .split([' ', ',', '\n'])
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                UserId::parse(p).map_err(|_| Error::new(Code::Invalid, format!("{p} isn't a Matrix address: it looks like @user:server.")))
+            })
             .collect::<Result<Vec<_>>>()?;
         self.start(Busy::CreatingRoom, async move {
             let mut request = create_room::v3::Request::new();
             request.name = Some(name);
             request.invite = people;
             request.preset = Some(create_room::v3::RoomPreset::PrivateChat);
-            request.initial_state = vec![InitialStateEvent::with_empty_state_key(RoomEncryptionEventContent::with_recommended_defaults()).to_raw_any()];
+            request.initial_state =
+                vec![InitialStateEvent::with_empty_state_key(RoomEncryptionEventContent::with_recommended_defaults()).to_raw_any()];
             match timeout(SERVER, session.client.create_room(request)).await {
                 Ok(done) => done.map(drop).map_err(server_error),
                 Err(_) => Err("The server didn't answer. The room may have been made: look in your chats first.".into()),
@@ -476,10 +538,11 @@ impl Adapter {
             }
             inner.state.lock().unwrap().phase = Phase::Empty;
             inner.events.accounts_changed();
-            // The marker goes first: without it the rest is only leftovers.
-            fs::remove_file(inner.dir.join("account.json")).map_err(text)?;
+            // The marker goes first: without it the rest is only leftovers. One failure doesn't keep the others from going.
+            let marker = fs::remove_file(inner.dir.join("account.json"));
+            let files = fs::remove_dir_all(inner.dir.join(&account.id));
             let key = if account.key_in == KeyIn::Keyring { secrets::delete(&account.id).await } else { Ok(()) };
-            fs::remove_dir_all(inner.dir.join(&account.id)).map_err(text)?;
+            marker.and(files).map_err(|e| format!("Logged out, but not all files could be removed: {e}"))?;
             key.map_err(|e| format!("Logged out, but the old key is still in the keyring. {e}"))
         })
     }
@@ -492,7 +555,8 @@ impl Adapter {
         }
         let account = {
             let mut state = self.inner.state.lock().unwrap();
-            let Phase::Shut(account, _) = &state.phase else {
+            // It may be being removed.
+            let (Phase::Shut(account, _), None) = (&state.phase, state.busy) else {
                 return Err(Error::new(Code::NotPossible, "There is nothing to try again."));
             };
             let account = account.clone();
@@ -553,11 +617,11 @@ impl Provider for Adapter {
     }
 
     fn conversations(&self, account: &str) -> Result<Vec<Conversation>> {
-        Ok(self.session(account)?.conversations())
+        self.list(account, Session::conversations)
     }
 
     fn spaces(&self, account: &str) -> Result<Vec<Space>> {
-        Ok(self.session(account)?.spaces())
+        self.list(account, Session::spaces)
     }
 
     fn threads(&self, account: &str, conversation: &str) -> Result<Vec<Message>> {
@@ -613,7 +677,8 @@ impl Inner {
         let opened = async {
             let dir = self.dir.join(&account.id);
             let key = secrets::load(&dir, &account.id, account.key_in).await?;
-            let saved: Saved = secrets::unseal(&dir.join("session"), &key).map_err(|e| format!("This account's session can't be read: {e}"))?;
+            let saved: Saved =
+                secrets::unseal(&dir.join("session"), &key).map_err(|e| format!("This account's session can't be read: {e}"))?;
             // Not looked up again, so that this works offline.
             let sync = if saved.stable_sync { VersionBuilder::Stable } else { VersionBuilder::Unstable };
             let client = client(&dir, &key, &saved.homeserver, sync).await?;
@@ -621,9 +686,11 @@ impl Inner {
             match saved.session {
                 SavedSession::Password(s) => client.matrix_auth().restore_session(s, RoomLoadSettings::default()).await,
                 SavedSession::Oauth(s) => client.oauth().restore_session(s, RoomLoadSettings::default()).await,
-            }.map_err(text)?;
+            }
+            .map_err(text)?;
             Session::start(client, self.events.clone(), account.receipts).await
-        }.await;
+        }
+        .await;
         self.state.lock().unwrap().phase = match opened {
             Ok(session) => Phase::In(account.clone(), session),
             Err(why) => Phase::Shut(account.clone(), why),
@@ -636,29 +703,30 @@ impl Inner {
         let id = format!("account-{:016x}", SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64));
         let dir = self.dir.join(&id);
         fs::create_dir_all(&dir).map_err(text)?;
-        let mut key_in = None;
+        let (mut key_in, mut made) = (None, None);
         let done = async {
-            let (key, place, client) = self.cancellable(async {
-                let (key, place) = secrets::create(&dir, &id).await?;
-                key_in = Some(place);
-                let client = client(&dir, &key, homeserver, VersionBuilder::Discover).await?;
-                log_in(&client).await?;
-                Ok((key, place, client))
-            }).await?;
-            let finish = async {
-                keep_session(&client, &dir, key)?;
-                save(&client, &dir, &key)?;
-                let user = client.user_id().ok_or("The server didn't say who logged in.")?.to_string();
-                let account = Known { user, id: id.clone(), key_in: place, receipts: true };
-                let session = Session::start(client.clone(), self.events.clone(), account.receipts).await?;
-                self.mark(&account)?;
-                Ok::<_, String>((account, session))
-            }.await;
-            if finish.is_err() {
-                let _ = timeout(Duration::from_secs(20), client.logout()).await;
+            let (key, place, client) = self
+                .cancellable(async {
+                    let (key, place) = secrets::create(&dir, &id).await?;
+                    key_in = Some(place);
+                    let client = client(&dir, &key, homeserver, VersionBuilder::Discover).await?;
+                    made = Some(client.clone());
+                    log_in(&client).await?;
+                    Ok((key, place, client))
+                })
+                .await?;
+            keep_session(&client, &dir, key)?;
+            save(&client, &dir, &key)?;
+            let user = client.user_id().ok_or("The server didn't say who logged in.")?.to_string();
+            let account = Known { user, id: id.clone(), key_in: place, receipts: true };
+            let session = Session::start(client, self.events.clone(), account.receipts).await?;
+            if let Err(why) = self.mark(&account) {
+                session.stop().await;
+                return Err(why);
             }
-            finish
-        }.await;
+            Ok((account, session))
+        }
+        .await;
         match done {
             Ok((account, session)) => {
                 let user = account.user.clone();
@@ -671,6 +739,10 @@ impl Inner {
                 Ok(())
             }
             Err(why) => {
+                // The server may have logged us in before it was cancelled or went wrong.
+                if let Some(client) = made.filter(|c: &Client| c.session_tokens().is_some()) {
+                    let _ = timeout(Duration::from_secs(20), client.logout()).await;
+                }
                 let _ = fs::remove_dir_all(&dir);
                 if key_in != Some(KeyIn::File) {
                     let _ = secrets::delete(&id).await;
@@ -699,6 +771,8 @@ async fn client(dir: &Path, key: &Key, homeserver: &str, sync: VersionBuilder) -
         .sliding_sync_version_builder(sync)
         .cross_process_store_config(CrossProcessLockConfig::SingleProcess)
         .handle_refresh_tokens()
+        // The server was found and checked before. The answer to a login could name an address that isn't secure.
+        .respect_login_well_known(false)
         // Keeps threads apart from the rest of their room, and counts what is unread in each.
         .with_threading_support(ThreadingSupport::Enabled { with_subscriptions: false })
         .with_encryption_settings(EncryptionSettings {
@@ -707,16 +781,20 @@ async fn client(dir: &Path, key: &Key, homeserver: &str, sync: VersionBuilder) -
             backup_download_strategy: BackupDownloadStrategy::AfterDecryptionFailure,
             auto_enable_backups: false,
         })
-        .build().await.map_err(text)
+        .build()
+        .await
+        .map_err(text)
 }
 
 /// Saves the session whenever its tokens are renewed: the old ones stop working.
 fn keep_session(client: &Client, dir: &Path, key: Key) -> Told<()> {
     let dir = dir.to_owned();
-    client.set_session_callbacks(
-        Box::new(|client| -> std::result::Result<SessionTokens, _> { client.session_tokens().ok_or_else(|| "not logged in".into()) }),
-        Box::new(move |client| save(&client, &dir, &key).map_err(Into::into)),
-    ).map_err(text)
+    client
+        .set_session_callbacks(
+            Box::new(|client| -> std::result::Result<SessionTokens, _> { client.session_tokens().ok_or_else(|| "not logged in".into()) }),
+            Box::new(move |client| save(&client, &dir, &key).map_err(Into::into)),
+        )
+        .map_err(text)
 }
 
 fn save(client: &Client, dir: &Path, key: &Key) -> Told<()> {
@@ -750,12 +828,19 @@ fn server_of(address: &str) -> Result<(String, String)> {
 /// Passwords and tokens travel to this address.
 fn safe(url: &Url) -> Told<()> {
     let here = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-    if url.scheme() == "https" || url.scheme() == "http" && here { Ok(()) } else { Err("That server's address isn't secure (https).".into()) }
+    if url.scheme() == "https" || url.scheme() == "http" && here {
+        Ok(())
+    } else {
+        Err("That server's address isn't secure (https).".into())
+    }
 }
 
 async fn find_server(server: &str) -> Told<(String, Method)> {
     let look = async {
-        let client = Client::builder().server_name_or_homeserver_url(server).build().await
+        let client = Client::builder()
+            .server_name_or_homeserver_url(server)
+            .build()
+            .await
             .map_err(|_| format!("No Matrix server was found at {server}."))?;
         let homeserver = client.homeserver();
         safe(&homeserver)?;

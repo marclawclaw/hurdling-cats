@@ -43,7 +43,12 @@ pub struct Rights {
 
 /// The messages among `items[range]`, or only those that `thread` finds one for.
 pub fn messages<'a, I>(
-    items: I, range: std::ops::Range<usize>, keys: &Keys, me: &UserId, rights: Rights, threads_only: bool,
+    items: I,
+    range: std::ops::Range<usize>,
+    keys: &Keys,
+    me: &UserId,
+    rights: Rights,
+    threads_only: bool,
     thread: &dyn Fn(&EventTimelineItem) -> Option<Thread>,
 ) -> Vec<Message>
 where
@@ -72,12 +77,16 @@ where
                 TimelineDetails::Ready(e) => (Some(e.sender.to_string()), preview(&e.content)),
                 _ => (None, None),
             };
-            let held = items.clone().filter_map(|i| i.as_event())
+            let held = items
+                .clone()
+                .filter_map(|i| i.as_event())
                 // What a thread hangs from isn't in it.
                 .any(|e| e.event_id() == Some(&*r.event_id) && (rights.threads || e.content().thread_root().is_some()));
             Quote { key: held.then(|| keys.of_event(&r.event_id)), sender, preview }
         });
-        let reactions = ev.reactions().iter()
+        let reactions = ev
+            .reactions()
+            .iter()
             .map(|(emoji, who)| Reaction { emoji: emoji.clone(), count: who.len() as u32, mine: who.contains_key(me) })
             .collect();
         messages.push(Message {
@@ -144,7 +153,7 @@ pub fn real_name(name: Option<&str>, of: &UserId) -> Option<String> {
     name.filter(|n| !n.trim().is_empty() && *n != of).map(Into::into)
 }
 
-fn body(content: &TimelineItemContent) -> (Body, bool) {
+pub(crate) fn body(content: &TimelineItemContent) -> (Body, bool) {
     let unsupported = |what: &str| Body::Unsupported(what.to_string());
     let body = match content {
         TimelineItemContent::MsgLike(m) => match &m.kind {

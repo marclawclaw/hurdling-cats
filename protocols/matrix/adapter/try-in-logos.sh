@@ -55,14 +55,9 @@ set_up alice settings | jq -c .ok
 
 echo "-- nobody else may ask"
 code() { jq -r '.error.code'; }
-for call in "accounts" "conversations json:\"@alice:localhost\"" "settings" "log_out true"; do
-  # shellcheck disable=SC2086
-  [[ $(call alice call $A $call | code) == not_allowed ]] || fail "logosctl may call $call"
-done
-for call in "spaces json:\"@alice:localhost\"" "verify" "create_room x json:\"\""; do
-  # shellcheck disable=SC2086
-  [[ $(call alice call $A $call | code) == not_allowed ]] || fail "logosctl may call $call"
-done
+refused() { [[ $(call alice call $A "$@" | code) == not_allowed ]] || fail "logosctl may call $1"; }
+refused accounts; refused settings; refused verify; refused log_out true; refused create_room x 'json:""'
+refused conversations 'json:"@alice:localhost"'; refused spaces 'json:"@alice:localhost"'
 for method in accounts provider_info; do
   [[ $(set_up alice $method | code) == not_allowed ]] || fail "the settings app may call $method"
 done

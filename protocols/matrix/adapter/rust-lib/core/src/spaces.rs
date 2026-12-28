@@ -1,7 +1,10 @@
 //! The account's spaces: from the state of those joined, and from what the server says about rooms in them
 //! that aren't.
 
-use crate::{interface::contract::{Conversation, ConversationState, Kind, Section, Space}, session::{ENCRYPTED, UNKNOWN}};
+use crate::{
+    interface::contract::{Conversation, ConversationState, Kind, Section, Space},
+    session::{ENCRYPTED, UNKNOWN},
+};
 use matrix_sdk::{
     Client, HttpError, RoomState,
     deserialized_responses::RawSyncOrStrippedState,
@@ -56,7 +59,8 @@ pub struct Node {
 impl Node {
     /// Children that name no servers don't count, and neither do those that can't be read.
     fn new(name: String, children: impl IntoIterator<Item = Raw<HierarchySpaceChildEvent>>) -> Self {
-        let mut children: Vec<_> = children.into_iter().filter_map(|c| c.deserialize().ok()).filter(|c| !c.content.via.is_empty()).collect();
+        let mut children: Vec<_> =
+            children.into_iter().filter_map(|c| c.deserialize().ok()).filter(|c| !c.content.via.is_empty()).collect();
         // Its own order is the specification's.
         children.sort();
         Node { name, children }
@@ -78,8 +82,13 @@ pub async fn read(client: &Client) -> Vec<(OwnedRoomId, Node)> {
             RawSyncOrStrippedState::Stripped(_) => None,
         });
         let name = room.display_name().await.map(|n| n.to_string()).unwrap_or_default();
-        let order = room.account_data_static::<SpaceOrderEventContent>().await.ok().flatten()
-            .and_then(|o| o.deserialize().ok()).map(|o| o.content.order);
+        let order = room
+            .account_data_static::<SpaceOrderEventContent>()
+            .await
+            .ok()
+            .flatten()
+            .and_then(|o| o.deserialize().ok())
+            .map(|o| o.content.order);
         spaces.push(((order.is_none(), order, room.room_id().to_owned()), Node::new(name, children)));
     }
     // Those without an order come last.
@@ -120,8 +129,9 @@ impl Spaces {
         let state = |id: &RoomId| client.get_room(id).map(|r| r.state());
         let open = |chunk: &SpaceHierarchyRoomsChunk| match &chunk.summary.join_rule {
             JoinRuleSummary::Public => true,
-            JoinRuleSummary::Restricted(r) | JoinRuleSummary::KnockRestricted(r) =>
-                r.allowed_room_ids.iter().any(|id| state(id) == Some(RoomState::Joined)),
+            JoinRuleSummary::Restricted(r) | JoinRuleSummary::KnockRestricted(r) => {
+                r.allowed_room_ids.iter().any(|id| state(id) == Some(RoomState::Joined))
+            }
             _ => false,
         };
         // What we have joined is known better from its own state.
@@ -141,8 +151,8 @@ impl Spaces {
         }
         nodes.extend(self.joined.iter().cloned());
 
-        let inner: HashSet<&RoomId> = self.joined.iter()
-            .flat_map(|(id, node)| node.children.iter().map(|c| &*c.state_key).filter(move |c| c != id)).collect();
+        let inner: HashSet<&RoomId> =
+            self.joined.iter().flat_map(|(id, node)| node.children.iter().map(|c| &*c.state_key).filter(move |c| c != id)).collect();
         let (top, below): (Vec<&OwnedRoomId>, Vec<_>) = self.joined.iter().map(|(id, _)| id).partition(|id| !inner.contains(&***id));
         let mut outline = Outline::default();
         let mut shown = HashSet::new();
@@ -160,7 +170,8 @@ impl Spaces {
             let id = &child.state_key;
             outline.rooms.insert(id.to_string());
             let Some(chunk) = rooms.get(id).filter(|c| open(c) && state(id) != Some(RoomState::Banned)) else { continue };
-            let joinable = outline.joinable.entry(id.clone()).or_insert_with(|| Joinable { conversation: conversation(chunk), via: Vec::new() });
+            let joinable =
+                outline.joinable.entry(id.clone()).or_insert_with(|| Joinable { conversation: conversation(chunk), via: Vec::new() });
             for server in &child.content.via {
                 if joinable.via.len() < 5 && !joinable.via.contains(server) {
                     joinable.via.push(server.clone());
@@ -172,7 +183,13 @@ impl Spaces {
 }
 
 /// Adds the rooms directly in a space, then each space in it.
-fn section(nodes: &HashMap<OwnedRoomId, Node>, id: &RoomId, name: Option<String>, seen: &mut HashSet<OwnedRoomId>, sections: &mut Vec<Section>) {
+fn section(
+    nodes: &HashMap<OwnedRoomId, Node>,
+    id: &RoomId,
+    name: Option<String>,
+    seen: &mut HashSet<OwnedRoomId>,
+    sections: &mut Vec<Section>,
+) {
     let Some(node) = nodes.get(id) else { return };
     seen.insert(id.to_owned());
     let (spaces, rooms): (Vec<_>, Vec<_>) = node.children.iter().map(|c| &c.state_key).partition(|c| nodes.contains_key(*c));
