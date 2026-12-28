@@ -1,3 +1,0 @@
-The release pipeline skips this directory. These packages are under the AGPL-3.0, unlike the rest of the
-repository, and nobody has tried them with a real Signal account yet. They are published once the owner
-decides so and removes this file.

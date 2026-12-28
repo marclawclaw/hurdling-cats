@@ -68,7 +68,7 @@ jobs:
       - name: Draft the release
         run: |
           gh release create "$TAG" --draft --verify-tag --title "Hurdling Cats $TAG" \
-            --notes-file packages/NOTES.md packages/*.lgx packages/SHA256SUMS
+            --notes-file packages/NOTES.md $(find packages -type f ! -name NOTES.md)
         env:
           TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}

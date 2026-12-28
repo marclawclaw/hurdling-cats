@@ -395,7 +395,7 @@ Rectangle {
             Note {
                 objectName: "licence"
                 text: "The Signal adapter is free software under the AGPL-3.0, built on presage and libsignal. "
-                      + "It is not made or supported by Signal."
+                      + "You may pass it on with its source, which comes with each release, and there is no warranty. It is not made or supported by Signal."
             }
 
             Heading { text: "Leave" }

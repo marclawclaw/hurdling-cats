@@ -71,8 +71,12 @@ one list; Matrix spaces and Discord servers are in another.
    workflow by hand.
 3. Look at the draft release that the workflow makes, then publish it.
 
+Releases also have what the licences ask for (`ci/release.sh legal <dir>` makes it): the notices of all code by
+others, and the complete source of the Signal packages, which are under the AGPL-3.0. Publish these files with
+the packages, always.
+
 Releases have x86-64 Linux packages for a released Basecamp. An adapter with a file `NO_RELEASE` in its
 directory is left out, and test modules are refused. Packages aren't signed: no key exists. Once one does, keep it
 as the secret `LOGOS_SIGNING_KEY` of a protected environment, and run `lgx sign` in `ci/release.sh` where it says so.
 
-Licensed under MIT or Apache-2.0, at your option.
+Licensed under MIT or Apache-2.0, at your option, except `protocols/signal/`, which is AGPL-3.0 only.

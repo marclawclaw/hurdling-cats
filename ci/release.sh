@@ -2,7 +2,8 @@
 # What a release consists of: the project modules of scaffold.toml, as portable packages.
 #
 #   ci/release.sh check [tag]    that versions agree, with the tag if given, and nothing is test-only
-#   ci/release.sh build <dir>    builds the packages into dir, with SHA256SUMS and NOTES.md
+#   ci/release.sh build <dir>    builds the packages into dir, with licences, sources, SHA256SUMS and NOTES.md
+#   ci/release.sh legal <dir>    only the licences and sources
 #
 # An adapter is left out, with its settings app, if there is a file named NO_RELEASE anywhere in protocols/<name>/.
 set -euo pipefail
@@ -74,9 +75,70 @@ build() { # directory
     chmod 644 "$out/$name-$version.lgx"
   done < <(released)
   no_held_back ls "$out"
+  legal "$out"
   # Once there is a key, sign here with `lgx sign`, before the checksums. See README.md.
-  (cd "$out" && sha256sum ./*.lgx | sed 's|\./||' >SHA256SUMS)
+  (cd "$out" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum | sed 's|\./||' >SHA256SUMS)
   notes "$version" >"$out/NOTES.md"
+}
+
+# What the licences of the code in the packages ask for: the notices of every crate, and for an adapter
+# under the AGPL (it has a LICENSE of its own) its licence and complete source. The source goes along
+# with the package, because a link to a private repository would not do.
+legal() { # directory
+  local out=$1 version name dir whole vendor sdk stage texts
+  version=$(jq -r .version hub/metadata.json)
+  from() { nix build --impure --no-link --print-out-paths --file ci/sources.nix --argstr nixpkgs "$nixpkgs" --argstr adapter "$repo/$1" "$2"; }
+  {
+    echo "The packages contain this code by others. Crates under the MPL-2.0 are unchanged; their source is at"
+    echo "https://crates.io/crates/<name>/<version>/download. matrix-sdk is changed, as its HURDLING-CATS.md says."
+    while read -r name dir; do
+      [[ -f $dir/rust-lib/Cargo.lock ]] || continue
+      vendor=$(from "$dir" vendor) sdk=$(from "$dir" sdk)
+      printf '\n######## %s\n' "$name"
+      notices "$sdk" "$vendor"/*/ "$dir"/rust-lib/matrix-sdk
+    done < <(released)
+    # For the crates that come without a text of their own.
+    texts=$(tool spdx-license-list-data.text)/text
+    for name in MIT Apache-2.0 BSD-3-Clause ISC Zlib MPL-2.0; do printf '\n######## The text of %s\n' "$name"; cat "$texts/$name.txt"; done
+  } >"$out/THIRD-PARTY-LICENCES.txt"
+  while read -r name dir; do
+    whole=$(cut -d/ -f1,2 <<<"$dir")
+    [[ $dir == */adapter && -f $whole/LICENSE ]] || continue
+    vendor=$(from "$dir" vendor) sdk=$(from "$dir" sdk)
+    stage=$(mktemp -d)/$name-$version-source
+    mkdir "$stage"
+    git archive HEAD "$whole" interface LICENSE-MIT LICENSE-APACHE-v2 | tar -x -C "$stage"
+    cp -rL "$vendor" "$stage/vendor"
+    cp -r "$sdk" "$stage/logos-rust-sdk"
+    chmod -R u+w "$stage"
+    cat >"$stage/SOURCE.md" <<END
+The complete source of \`$name-$version.lgx\` and its settings app, built from commit $(git rev-parse HEAD).
+
+- \`$whole/\` and \`interface/\` are ours. To build, make a git repository of this directory (Nix builds
+  only files that git knows), then run \`nix build ./$dir#lgx-portable\` and the same for the settings app.
+- \`vendor/\` has every crate in \`$dir/rust-lib/Cargo.lock\`, and \`logos-rust-sdk/\` the Logos SDK. Nix
+  fetches the same by itself, and the build tools, as the \`flake.lock\` files pin them.
+END
+    tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C "$(dirname "$stage")" -c "${stage##*/}" |
+      xz -T0 >"$out/$name-$version-source.tar.xz"
+    cp "$whole/LICENSE" "$out/$name-LICENSE.txt"
+  done < <(released)
+}
+notices() { # directories of crates
+  local crate file found
+  for crate; do
+    crate=${crate%/}
+    [[ -f $crate/Cargo.toml ]] || continue
+    printf '\n==== %s\n' "$(crate_line "$crate/Cargo.toml")"
+    found=
+    while read -r file; do printf -- '---- %s\n' "${file#"$crate"/}"; cat "$file"; echo; found=1; done < <(
+      find -L "$crate" -maxdepth 2 -type f \( -iname 'licen[sc]e*' -o -iname 'copying*' -o -iname 'notice*' -o -iname 'copyright*' \) ! -name '*.rs' | sort)
+    [[ $found ]] || echo "(comes without the text of its licence: see the end)"
+  done
+}
+crate_line() { # Cargo.toml
+  awk -F' *= *' '/^\[/ { on = ($0 == "[package]") } on && /^(name|version|license|repository) *=/ { gsub(/"/, "", $2); v[$1] = $2 }
+    END { print v["name"], v["version"] "," , v["license"] ",", v["repository"] }' "$1"
 }
 
 notes() { # version
@@ -94,6 +156,10 @@ END
   if grep -q '^hurdling_cats_logos_module ' <<<"$names"; then
     echo "- Logos Chat also needs \`chat_module\` $(jq -r '.dependencies[] | select(.name? == "chat_module").version' protocols/logos/adapter/metadata.json) and the modules it depends on, which are not included."
   fi
+  if grep -q '^hurdling_cats_signal_module ' <<<"$names"; then
+    echo "- The Signal packages are under the AGPL-3.0, unlike the others: see \`hurdling_cats_signal_module-LICENSE.txt\`. Their source is \`hurdling_cats_signal_module-$1-source.tar.xz\`. Whoever passes them on has to pass that on too. Not made, supported or endorsed by Signal."
+  fi
+  echo "- What the packages contain by others, and its licences: \`THIRD-PARTY-LICENCES.txt\`."
   held=$(modules project | while read -r name dir _; do held_back "$dir" && echo "$name"; done | paste -sd' ' || true)
   [[ -z $held ]] || echo "- Not released yet: $held."
 }
@@ -101,5 +167,6 @@ END
 case ${1:-} in
   check) check "${2:-}" ;;
   build) check; build "${2:?a directory}" ;;
+  legal) mkdir -p "${2:?a directory}"; legal "$(cd "$2" && pwd)" ;;
   *) sed -n '2,/^set/s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
 esac

@@ -199,7 +199,8 @@ Its `HURDLING-CATS.md` says when to drop it.
 ### Signal
 
 - A linked device, as Signal Desktop is, through presage. No official library exists for this.
-- **AGPL-3.0,** so it stays in its own directory, and out of releases until the owner decides (`NO_RELEASE`).
+- **AGPL-3.0,** so it stays in its own directory. It is released with its licence and complete source, which
+  `ci/release.sh` packs.
 - Disappearing messages are honoured: a chat stays read-only until its timer is known.
 
 ### Freenet (River)

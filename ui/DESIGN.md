@@ -346,6 +346,7 @@ Hub:
 2. Channels show no unread number, only bold text. Muted chats still show `@1` on their row, but never on a tab.
 3. The account you send as is always visible only if a protocol has several accounts; else only in the placeholder. PLAN.md says always.
 4. No avatars until images work.
-5. Drafts are lost when the app closes, rather than written to disk unencrypted.
+5. Drafts are lost when the app closes, rather than written to disk unencrypted. Decided: keep them, encrypted on disk.
+   Not built yet.
 6. Thread replies never show in the chat itself.
 7. Creating groups stays in the settings apps.
