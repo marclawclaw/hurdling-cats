@@ -1,0 +1,18 @@
+{
+  "name": "hurdling_cats_signal_ui",
+  "display_name": "Signal Settings",
+  "version": "0.0.1",
+  "type": "ui_qml",
+  "category": "chat",
+  "description": "Links Hurdling Cats to a Signal account. AGPL-3.0-only",
+  "view": "Main.qml",
+  "icon": "icon.png",
+  "dependencies": ["hurdling_cats_signal_module"],
+  "uses": [{ "intent": "chat.adapter.register" }],
+  "provides": [{ "intent": "chat.account.add" }],
+  "nix": {
+    "packages": { "build": [], "runtime": [] },
+    "external_libraries": [],
+    "cmake": { "find_packages": [], "extra_sources": [], "extra_include_dirs": [], "extra_link_libraries": [] }
+  }
+}

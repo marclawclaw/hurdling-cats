@@ -1,0 +1,36 @@
+[package]
+name = "hurdling-cats-signal"
+version = "0.0.1"
+edition = "2024"
+license = "AGPL-3.0-only"
+description = "What hurdling_cats_signal_module does, without Logos."
+
+[workspace]
+
+[dependencies]
+futures-channel = "0.3"
+futures-util = "0.3"
+hex = "0.4"
+hurdling-cats-interface = { path = "../interface" }
+# SQLCipher with Rust's own crypto, so that no OpenSSL is linked.
+libsqlite3-sys = { version = "0.36", features = ["bundled-sqlcipher-custom-crypto"] }
+# Not the latest release: 0.7.0, of May 2025, neither encrypts its store nor speaks the post-quantum protocol.
+presage = { git = "https://github.com/whisperfish/presage", rev = "ce0802f90" }
+presage-store-sqlite = { git = "https://github.com/whisperfish/presage", rev = "ce0802f90" }
+rusqlite = { git = "https://github.com/whisperfish/rusqlite", rev = "2a42b3354c9194700d08aa070f70a131a470e7dc" }
+secret-service = { version = "6", default-features = false, features = ["rt-tokio", "crypto-rust"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+chrono = "0.4"
+hurdling-cats-interface = { path = "../interface", features = ["conformance"] }
+
+# What presage itself builds with; a patch counts only where the build starts.
+[patch.crates-io]
+libsqlite3-sys = { version = "0.36.0", git = "https://github.com/whisperfish/rusqlite", rev = "2a42b3354c9194700d08aa070f70a131a470e7dc" }
+
+# Without it, ML-KEM can overflow the stack. As in presage.
+[profile.dev.package.libcrux-ml-kem]
+opt-level = 3

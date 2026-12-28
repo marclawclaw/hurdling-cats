@@ -1,0 +1,7 @@
+  ; For the settings app. These answer {"ok": null} at once and `settings` shows how the work goes.
+  method settings() -> tstr
+  method link_device(name: tstr) -> tstr
+  method cancel_link() -> tstr
+  method unlink(force: bool) -> tstr
+  method retry() -> tstr
+  event settings_changed()
