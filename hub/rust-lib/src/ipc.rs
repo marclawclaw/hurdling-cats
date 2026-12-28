@@ -3,7 +3,7 @@
 use crate::chat_provider::ChatProviderClient;
 use hurdling_cats_hub::{AdapterEvent, Connector};
 use hurdling_cats_interface::contract::*;
-use hurdling_cats_interface::{Sender, Window};
+use hurdling_cats_interface::{Message, Sender, Window};
 use logos_rust_sdk::{EventData, EventSubscription, LogosError, SubStatus};
 use serde::de::DeserializeOwned;
 use std::any::Any;
@@ -58,6 +58,10 @@ impl Provider for Ipc {
 
     fn spaces(&self, account: &str) -> Result<Vec<Space>> {
         self.ask(QUICK, |c, f| c.spaces_async_with_timeout(account, QUICK, f))
+    }
+
+    fn threads(&self, account: &str, conversation: &str) -> Result<Vec<Message>> {
+        self.ask(QUICK, |c, f| c.threads_async_with_timeout(account, conversation, QUICK, f))
     }
 
     fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {

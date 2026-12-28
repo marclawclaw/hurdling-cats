@@ -24,5 +24,8 @@ pub fn window(w: &Window) -> Result<(), String> {
             }
         }
     }
+    if let Some(key) = w.read_to.as_ref().filter(|k| !keys.contains(k)) {
+        return Err(format!("read_to {key:?} is not in the window"));
+    }
     Ok(())
 }

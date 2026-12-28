@@ -12,7 +12,7 @@
 //! the `changed` event. Its window leaves out the message it hangs from, and the parent's leaves out the
 //! thread's. A thread's `changed` goes with one for its parent, whose summary of it is now old.
 
-use crate::{Sender, Window};
+use crate::{Message, Sender, Window};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// The contract's version. While it is 0.x, hub and adapter must agree on the first two numbers.
@@ -20,6 +20,8 @@ pub const VERSION: &str = "0.2.0";
 
 /// The most messages one window holds. A larger `limit` is treated as this.
 pub const MAX_WINDOW: u32 = 200;
+
+pub const MAX_THREADS: usize = 50;
 
 /// One protocol. Implemented by adapters, by the mock, and by the hub's calls to another module.
 ///
@@ -31,6 +33,8 @@ pub trait Provider: Send + Sync {
     fn conversations(&self, account: &str) -> Result<Vec<Conversation>>;
     /// The spaces the account is in, in the order the protocol shows them. Empty where it has none.
     fn spaces(&self, account: &str) -> Result<Vec<Space>>;
+    /// The conversation's messages that have threads, the latest active first, at most `MAX_THREADS`.
+    fn threads(&self, account: &str, conversation: &str) -> Result<Vec<Message>>;
     fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>>;
     /// The newest `limit` messages, or the newest that come before the message `before`.
     fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window>;
@@ -80,8 +84,11 @@ pub enum AccountState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conversation {
     pub id: String,
+    /// Empty when it has none. Never an address put in a name's place: the UI has its own way to show those.
     pub name: String,
     pub kind: Kind,
+    /// The other person's address, in a direct chat where it is known.
+    pub peer: Option<String>,
     pub state: ConversationState,
     /// Who can read this chat, in the protocol's own words: "End-to-end encrypted".
     pub security: String,
@@ -135,8 +142,10 @@ pub enum ConversationState {
     Invited,
     /// In one of our spaces, and open to us, but not joined.
     Joinable,
-    /// Can only be read, and why.
+    /// We can't write here, and why. Others may.
     ReadOnly(String),
+    /// Nothing new will ever arrive, and why. `leave` deletes what is kept of it.
+    Ended(String),
 }
 
 /// Something done to a conversation. The `key` is a message's.

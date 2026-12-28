@@ -14,6 +14,17 @@ pub struct Saved {
     pub adapters: BTreeMap<String, Info>,
     #[serde(with = "pairs")]
     pub marks: BTreeMap<Place, Mark>,
+    /// Marks of direct chats, by the other person's address in place of the conversation. Without names.
+    #[serde(default, with = "pairs")]
+    pub direct: BTreeMap<Place, Mark>,
+    /// Marks of spaces, by the space's id in place of the conversation.
+    #[serde(default, with = "pairs")]
+    pub spaces: BTreeMap<Place, Mark>,
+    /// By module, then address.
+    #[serde(default)]
+    pub people: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default)]
+    pub ui_state: String,
     /// Marked unread, where the protocol can't remember that.
     #[serde(default)]
     pub unread: BTreeSet<Place>,

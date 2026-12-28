@@ -267,8 +267,9 @@ fn a_refused_send_can_be_retried() {
 fn old_chats_are_read_only_and_a_new_one_can_be_started() {
     let fake = fake();
     let (a, _) = open(&fake, &dir("old"));
-    let ConversationState::ReadOnly(why) = find(&a, "old").state else { panic!() };
-    assert!(why.contains(BOB), "{why}");
+    let old = find(&a, "old");
+    assert!(matches!(&old.state, ConversationState::Ended(why) if why.contains("start a new chat")), "{:?}", old.state);
+    assert_eq!((old.name.as_str(), old.peer.as_deref()), ("Bob", Some(BOB)));
     assert_eq!(a.act(ME, "old", say("hi", "r")).unwrap_err().code, Code::NotPossible);
     let w = a.window(ME, "old", None, 200).unwrap();
     assert_eq!(w.messages.len(), 22);
@@ -349,7 +350,7 @@ fn starts_only_what_was_started_here_and_is_not_running() {
     fake.held.lock().unwrap().running = false;
     a.changed(None);
     until("shut", || matches!(a.accounts().unwrap()[0].state, AccountState::Attention(_)));
-    assert!(matches!(find(&a, "direct").state, ConversationState::ReadOnly(_)));
+    assert_eq!(a.act(ME, "direct", say("hi", "r")).unwrap_err().code, Code::NotPossible);
 }
 
 #[test]

@@ -16,7 +16,7 @@ const UNKNOWN: &str = "conformance-no-such-id";
 
 /// Every check that only reads. Answers all that failed.
 pub fn reading(p: &dyn Provider) -> std::result::Result<(), Vec<String>> {
-    collect([info(p), ids(p), paging(p), limits(p), not_found(p), closed_offer_nothing(p), spaces(p), threads(p)])
+    collect([info(p), ids(p), paging(p), limits(p), not_found(p), closed_offer_nothing(p), spaces(p), names(p), threads(p)])
 }
 
 /// Every check that sends. The conversation must be joined.
@@ -93,14 +93,33 @@ pub fn spaces(p: &dyn Provider) -> Check {
     Ok(())
 }
 
-/// Threads can be read, and are left out of the list.
+/// Names are not addresses, and only direct chats have a peer.
+pub fn names(p: &dyn Provider) -> Check {
+    for (a, c) in everything(p)? {
+        let at = format!("{a}/{}", c.id);
+        ensure!(c.peer.is_none() || c.kind == Kind::Direct, "{at}: a peer outside a direct chat");
+        ensure!(c.peer.as_ref() != Some(&c.name), "{at}: its name is the peer's address");
+        for m in p.members(&a, &c.id).context(format_args!("members {at}"))? {
+            ensure!(m.name.as_ref() != Some(&m.address), "{at}: {}'s name is the address", m.address);
+        }
+    }
+    Ok(())
+}
+
+/// Threads can be read, are listed by `threads`, and are left out of `conversations`.
 pub fn threads(p: &dyn Provider) -> Check {
     let all = everything(p)?;
     for (a, c) in &all {
+        let listed = p.threads(a, &c.id).context(format_args!("threads {a}/{}", c.id))?;
+        ensure!(listed.len() <= MAX_THREADS, "{a}/{}: {} threads, more than {MAX_THREADS}", c.id, listed.len());
+        let activity: Option<Vec<u64>> = listed.iter().map(|m| m.thread.as_ref().map(|t| t.activity_ms)).collect();
+        let activity = activity.ok_or(format!("{a}/{}: threads lists a message without one", c.id))?;
+        ensure!(activity.is_sorted_by(|x, y| x >= y), "{a}/{}: threads are not latest first", c.id);
         for m in newest(p, a, &c.id)?.messages {
             let Some(t) = m.thread else { continue };
             let at = format!("{a}/{}: the thread on {}", c.id, m.key);
             ensure!(t.count > 0, "{at} has no replies");
+            ensure!(listed.len() == MAX_THREADS || listed.iter().any(|l| l.key == m.key), "{at} is not among its threads");
             ensure!(!all.iter().any(|(b, c)| (a, &t.conversation) == (b, &c.id)), "{at} is listed as a conversation");
             let w = newest(p, a, &t.conversation).map_err(|e| format!("{at}: {e}"))?;
             ensure!(w.messages.iter().all(|r| r.key != m.key), "{at} repeats the message it hangs from");
@@ -184,6 +203,7 @@ pub fn not_found(p: &dyn Provider) -> Check {
     for a in p.accounts().context("accounts")? {
         let a = a.id.as_str();
         expect_code(p.members(a, UNKNOWN), nf, "members of an unknown conversation")?;
+        expect_code(p.threads(a, UNKNOWN), nf, "threads of an unknown conversation")?;
         expect_code(p.window(a, UNKNOWN, None, 1), nf, "window of an unknown conversation")?;
         expect_code(p.act(a, UNKNOWN, mark()), nf, "act in an unknown conversation")?;
         expect_code(p.accept_invite(a, UNKNOWN), nf, "accept_invite of an unknown conversation")?;

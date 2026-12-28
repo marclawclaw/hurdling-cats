@@ -1,7 +1,7 @@
 //! An in-memory `Provider` with a few seeded conversations, and controls that make it misbehave.
 //!
 //! One account, `ACCOUNT`. The conversations are `direct` (every `Sent`), `group` (more history
-//! than one window, every `Body`), `invite`, `archive` (read-only, older history gone), and in the space
+//! than one window, every `Body`), `invite`, `archive` (read-only, older history gone), `ended`, and in the space
 //! `club` the channels `general` (a thread, a mention), `kittens` and `lobby` (not joined).
 
 use crate::contract::*;
@@ -444,6 +444,7 @@ impl Provider for Mock {
                 id: c.id.clone(),
                 name: c.name.clone(),
                 kind: c.kind,
+                peer: c.others.first().filter(|_| c.kind == Kind::Direct).map(|(address, _)| address.clone()),
                 state: c.state.clone(),
                 security: c.security.into(),
                 unread: c.unread,
@@ -467,6 +468,15 @@ impl Provider for Mock {
         Ok(vec![Space { id: "club".into(), name: format!("{} cat club", s.config.protocol), sections }])
     }
 
+    fn threads(&self, account: &str, conversation: &str) -> Result<Vec<Message>> {
+        let s = self.answer();
+        let c = s.conv(account, conversation)?;
+        let mut all: Vec<Message> = c.rows.iter().map(|r| s.message(c, r)).filter(|m| m.thread.is_some()).collect();
+        all.sort_by_key(|m| std::cmp::Reverse(m.thread.as_ref().map(|t| t.activity_ms)));
+        all.truncate(MAX_THREADS);
+        Ok(all)
+    }
+
     fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
         let s = self.answer();
         let c = s.conv(account, conversation)?;
@@ -487,7 +497,12 @@ impl Provider for Mock {
             (0, true) => Older::Gone,
             _ => Older::More,
         };
-        Ok(Window { messages: c.rows[start..end].iter().map(|r| s.message(c, r)).collect(), older })
+        // Read up to where only the unread ones from others come after.
+        let read = c.rows.iter().enumerate().rev().filter(|(_, r)| r.from.is_some()).nth(c.unread as usize);
+        let read = if c.unread == 0 { c.rows.last() } else { read.map(|(_, r)| r) };
+        let shown = &c.rows[start..end];
+        let read_to = read.filter(|read| shown.iter().any(|r| r.key == read.key)).map(|r| r.key.clone());
+        Ok(Window { messages: shown.iter().map(|r| s.message(c, r)).collect(), older, read_to })
     }
 
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>> {
@@ -507,14 +522,14 @@ impl Provider for Mock {
             return Err(Error::new(Code::Invalid, "an address is @name or #room"));
         }
         let found = s.conversations.iter().find(|c| {
-            if direct { c.kind == Kind::Direct && c.others.iter().any(|(a, _)| a == address) } else { c.name == address }
+            if direct { c.kind == Kind::Direct && c.state == ConversationState::Joined && c.others.iter().any(|(a, _)| a == address) } else { c.name == address }
         });
         if let Some(c) = found {
             return Ok(c.id.clone());
         }
         let id = address.to_owned();
         let others = if direct { vec![(address.to_owned(), None)] } else { Vec::new() };
-        s.conversations.push(conv(&id, address, if direct { Kind::Direct } else { Kind::Channel }, ConversationState::Joined, others));
+        s.conversations.push(conv(&id, if direct { "" } else { address }, if direct { Kind::Direct } else { Kind::Channel }, ConversationState::Joined, others));
         drop(s);
         self.emit(&[list_changed()]);
         Ok(id)
@@ -637,6 +652,10 @@ fn seed(config: Config) -> State {
     archive.rows.push(row(&mut s, Some(&alice), Body::text("We are moving")));
     archive.rows.push(row(&mut s, None, Body::text("See you there")));
 
+    let gone = ConversationState::Ended("Mock was restarted, which ends its chats.".into());
+    let mut ended = conv("ended", "Alice", Kind::Direct, gone, vec![alice.clone()]);
+    ended.rows.push(row(&mut s, Some(&alice), Body::text("Talk tomorrow")));
+
     let both = vec![alice.clone(), bob.clone()];
     let mut general = conv("general", "general", Kind::Channel, ConversationState::Joined, both.clone());
     let root = row(&mut s, Some(&alice), Body::text("Who feeds the cats this week?"));
@@ -652,6 +671,6 @@ fn seed(config: Config) -> State {
     kittens.rows.push(row(&mut s, Some(&bob), Body::text("Six weeks old today")));
     let lobby = conv("lobby", "lobby", Kind::Channel, ConversationState::Joinable, Vec::new());
 
-    s.conversations = vec![direct, group, invite, archive, general, feeding, kittens, lobby];
+    s.conversations = vec![direct, group, invite, archive, ended, general, feeding, kittens, lobby];
     s
 }

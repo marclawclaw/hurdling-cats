@@ -3,7 +3,7 @@
 use hurdling_cats_interface::conformance::{self as suite, Check};
 use hurdling_cats_interface::contract::*;
 use hurdling_cats_interface::mock::{ACCOUNT, Mock};
-use hurdling_cats_interface::{Can, Older, Sender, Window};
+use hurdling_cats_interface::{Can, Message, Older, Sender, Window};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Fault {
@@ -26,6 +26,7 @@ enum Fault {
     HidesAChannel,
     ListsThreads,
     ThreadsLeak,
+    NamesByAddress,
 }
 
 struct Broken {
@@ -56,6 +57,7 @@ impl Provider for Broken {
         }
         match self.fault {
             Fault::HidesAChannel => all.retain(|c| c.id != "general"),
+            Fault::NamesByAddress => all.iter_mut().for_each(|c| c.name = c.peer.clone().unwrap_or_default()),
             Fault::ListsThreads => {
                 let root = &self.mock.window(ACCOUNT, "general", None, 9)?.messages[0];
                 let id = root.thread.as_ref().unwrap().conversation.clone();
@@ -68,6 +70,10 @@ impl Provider for Broken {
 
     fn spaces(&self, account: &str) -> Result<Vec<Space>> {
         self.mock.spaces(account)
+    }
+
+    fn threads(&self, account: &str, conversation: &str) -> Result<Vec<Message>> {
+        self.mock.threads(account, conversation)
     }
 
     fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
@@ -189,6 +195,7 @@ catches! {
     empty_for_unknown_account: EmptyForUnknownAccount, not_found, "unknown account";
     hides_a_channel: HidesAChannel, spaces, "not listed";
     lists_threads: ListsThreads, threads, "listed as a conversation";
+    names_by_address: NamesByAddress, names, "is the peer's address";
     offers_where_closed: OffersWhereClosed, closed_offer_nothing, "not joined";
 }
 

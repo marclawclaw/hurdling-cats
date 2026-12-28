@@ -26,6 +26,7 @@ pub trait HurdlingCatsModule: Send + Sync + 'static {
     /// Pinned first, then newest first.
     fn conversations(&self) -> String;
     fn spaces(&self) -> String;
+    fn threads(&self, place: String) -> String;
     fn members(&self, place: String) -> String;
     /// An empty `before` asks for the newest messages.
     fn window(&self, place: String, before: String, limit: i64) -> String;
@@ -35,6 +36,11 @@ pub trait HurdlingCatsModule: Send + Sync + 'static {
     fn accept_invite(&self, place: String) -> String;
     fn leave(&self, place: String) -> String;
     fn set_mark(&self, place: String, mark: String) -> String;
+    fn set_space_mark(&self, module: String, account: String, space: String, mark: String) -> String;
+    fn people(&self) -> String;
+    fn name_person(&self, module: String, address: String, name: String) -> String;
+    fn ui_state(&self) -> String;
+    fn set_ui_state(&self, state: String) -> String;
     fn on_context_ready(&self, _ctx: &RustModuleContext) {}
 }
 
@@ -106,6 +112,10 @@ impl HurdlingCatsModule for Module {
         self.answer(|h| Ok(h.spaces()))
     }
 
+    fn threads(&self, at: String) -> String {
+        self.answer(|h| h.threads(&place(&at)?))
+    }
+
     fn members(&self, at: String) -> String {
         self.answer(|h| h.members(&place(&at)?))
     }
@@ -133,6 +143,26 @@ impl HurdlingCatsModule for Module {
 
     fn set_mark(&self, at: String, mark: String) -> String {
         self.answer(|h| h.set_mark(&place(&at)?, argument(&mark)?))
+    }
+
+    fn set_space_mark(&self, module: String, account: String, space: String, mark: String) -> String {
+        self.answer(|h| h.set_space_mark(&module, &account, &space, argument(&mark)?))
+    }
+
+    fn people(&self) -> String {
+        self.answer(|h| Ok(h.people()))
+    }
+
+    fn name_person(&self, module: String, address: String, name: String) -> String {
+        self.answer(|h| h.name_person(&module, &address, &name))
+    }
+
+    fn ui_state(&self) -> String {
+        self.answer(|h| Ok(h.ui_state()))
+    }
+
+    fn set_ui_state(&self, state: String) -> String {
+        self.answer(|h| h.set_ui_state(state))
     }
 }
 

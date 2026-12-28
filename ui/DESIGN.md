@@ -1,0 +1,349 @@
+# Hurdling Cats: UI design
+
+What the chat app looks like, says and does. Written against contract 0.2 (`interface/src`). What it needs beyond 0.2 is listed under "Needed from the
+contract and the hub" and marked **[C1]** to **[H3]** where used.
+
+## Principles
+1. **People and places first, protocols second.** Titles are names. The protocol is small text, never a grouping.
+2. **Say a thing once.** Address, account, send state and protocol appear where they help a decision, not on every row.
+3. **Orange means "for you".** Orange counts are direct messages and mentions. Everything else is white or grey.
+4. **Never lose anything quietly.** Failed sends, ended chats, offline accounts and unreadable messages stay in sight until dealt with.
+5. **Nothing depends on which protocol it is.** The UI reads `kind`, `state`, `can`, `security`, `info`. Words that only one protocol needs come from its
+   adapter or live in its settings app.
+
+## Where things are
+The sidebar has two tabs, **Chats** and **Spaces**, and one search over both. The main pane shows one conversation and, beside it, one panel: Details or a
+thread. **Settings** is a page in place of both. Sign-in, keys, networks and group administration are in each protocol's own settings app.
+
+**What goes in Chats:** every `direct` and `group`; every invitation; a `channel` that is pinned or is in no space. **What goes in Spaces:** everything a
+space lists. A group that is in a space shows in both.
+
+**Order in Chats:** invitations, pinned, the rest by `activity_ms`, then one "Earlier chats" row. **Order in Spaces:** pinned, then alphabetical by shown
+name. Spaces must not move about, so activity never reorders them. Sections and channels keep the adapter's order.
+
+**No merging.** The same person or server on two protocols is two rows, because encryption, account and history differ. Giving both the same local name puts
+them together in search.
+
+## Layout
+`LogosListDetail { list: Sidebar; detail: LogosSidePanel { content: Conversation; panel: Details or Thread } }`. Both measure themselves. Basecamp's window
+can be 360 wide, which leaves the app 280.
+
+| App width | Shows |
+|---|---|
+| under 600 | One thing at a time: sidebar, conversation or panel, with a back arrow |
+| 600 to 839 | Sidebar 260 and conversation; a panel covers the conversation |
+| 840 and up | Sidebar 320 and conversation; the panel (320) sits beside it if the conversation pane is 600 or more |
+
+Wide, with a thread open. Orange counts are drawn `(2)`, bold is `*name*`:
+```
++--------------------------+----------------------------------+-----------------------+
+| Chats 3   Spaces 2   + ⋯ | Core dev                    i  ⋯ | Thread             x  |
+| [ Search          Ctrl+K]| End-to-end encrypted · Matrix    | Core dev              |
+|--------------------------|----------------------------------|-----------------------|
+| Bob                    • |              Today               | Alice           13:40 |
+|   Matrix · Invited you   | Alice                      13:40 | Ship it on Monday?    |
+| Alice ^pin     14:02 (2) | Ship it on Monday?               |-----------------------|
+|   Matrix · see you there |   3 replies · 14:02 · 1 new      | You             13:52 |
+| Core dev       13:58 (@1)| ------------- New -------------- | Tests are green       |
+|   Matrix · Bob: @fry can | Carol @carol:example.org   13:55 | Bob             14:02 |
+| a2a5fa09…989d60    13:20 | I can review                     | Then yes              |
+|   Draft: hello, about    | tomorrow morning                 |                       |
+| Dave               Sun   | You                        13:58 |                       |
+|   Logos Chat · Ended     | Great, thanks                    |                       |
+| Earlier chats (12)     > | Sent                             |                       |
+|--------------------------|----------------------------------|-----------------------|
+| ! Logos Chat: offline  > | [ Message Core dev as fry ][Send]| [ Reply in thread ][Send]
++--------------------------+----------------------------------+-----------------------+
+```
+
+The Spaces tab, then two pages of the same app under 600 wide:
+```
++--------------------------+     +---------------------------+   +---------------------------+
+| Chats 3   Spaces 2   + ⋯ |     | Chats 3   Spaces 2    + ⋯ |   | <  Core dev          i  ⋯ |
+| [ Search          Ctrl+K]|     | [ Search                 ]|   |    End-to-end encrypted…  |
+|--------------------------|     |---------------------------|   |---------------------------|
+| v Logos          Matrix  |     | Alice         14:02   (2) |   | Alice               13:40 |
+|     general         (@1) |     |   Matrix · see you there  |   | Ship it on Monday?        |
+|     *random*             |     | Core dev      13:58  (@1) |   |   3 replies · 1 new       |
+|   v Engineering          |     |   Matrix · Bob: @fry can  |   | ---------- New ---------- |
+|     *nix*                |     | a2a5fa09…989d60    13:20  |   | Carol @carol:example.org  |
+|   4 more to join       > |     | Earlier chats (12)      > |   | I can review              |
+| > Rust           Discord |     |---------------------------|   | [ Message Core dev…  ][>] |
+| > Rust            Matrix |     | ! Logos Chat: offline   > |   |                           |
++--------------------------+     +---------------------------+   +---------------------------+
+```
+
+## Names and addresses
+One function, `Logic.title`, used everywhere (rows, headers, senders, members, notices). First that exists:
+1. The local name: the person's **[H1]**, or the mark's name for a group or channel.
+2. The protocol's own name **[C2]**.
+3. The short address, for a direct chat's `peer` **[C1]** or a sender; else "Unnamed group" / "Unnamed channel".
+
+**Short address:** up to 32 characters is shown whole; longer is the first 8, `…`, the last 6. `@fry:example.org` stays whole, a Logos address becomes
+`a2a5fa09…989d60`. A short address always has the full one on hover (`LogosToolTip`) and copies in full.
+
+**Trust:** a name people chose for themselves proves nothing. So a person with no local name has the short address beside their name: in the header of a
+direct chat, in Details, and once per message group in groups and channels. A person you named shows only that name; Details keeps their own name and address.
+If two rows in a list have the same title, both get the short address, or the account if there is no address, after the title.
+
+**Naming** is one step: a direct chat with no local name has a "Name this person" link in its header, which opens `RenameDialog`. Names belong to the person,
+so they survive a new chat and show in groups too.
+
+## Sidebar
+**Top bar:** `LogosTabBar` with two `LogosTabButton`, then `+` and `⋯` (`LogosIconButton`, flat). No app title: Basecamp's tab says it. `+` opens New chat.
+`⋯` is a `LogosMenu`: "Unread only" (check mark when on), one entry per account if there are several ("Only fry · Matrix"), "Settings", "Keyboard shortcuts".
+With a filter on, a line sits under the search: "Unread only" and a `LogosLink` "Clear".
+
+**Search:** `LogosSearchBar`, 36 high, `shortcutHint: "Ctrl+K"`. While it holds text, results replace the list, from both tabs, under the headings "Chats",
+"Channels", "Spaces", "Earlier chats". It matches local name, own name, address, protocol and space name, not the messages. Names that start with the text
+come first. Enter opens the first, Down moves into the results, Esc clears. If the text could be an address (no spaces, 8 or more characters) and nothing
+matches, the only row is "Start a chat with <text>…".
+
+**Chat row**, 44 high (touch: 52), two lines, no avatars, no chips:
+- Line 1: title (14, bold when unread), pin glyph if pinned, mute glyph if muted, time (11, grey).
+- Line 2 (12, grey), then the badge at the right. The first that applies: "Not sent" in red, if a send failed here; "Draft: …"; "Invited you" or the adapter's
+  preview; "Ended"; the preview.
+- The last three start with the protocol: `Matrix · see you there`. It is left out when only one adapter is connected. With two accounts on one protocol it is
+  `Matrix (work) · …`, using the account's name or short address.
+
+**Space row**, 32 high: chevron, name (bold when something in it is unread), protocol, badge. **Section row**, 28 high: chevron, name. **Channel row**, 28
+high: name and badge only. Open or closed state is remembered **[H3]**; new spaces start closed. A closed space or section still shows its channels with
+mentions, and the open channel. Sections without a name have no row. `Joinable` channels are left out; the space's last row is "4 more to join", which shows
+them in grey, and opening one offers "Join".
+
+**Hundreds of channels:** one flat `ListView` over a `ListModel` built from the tree, so only visible rows exist. Reuse `Logic.sync`. Read the list from the
+hub at most every 300 ms, however many events arrive.
+
+**Row menu** (right click, long press, Menu key; `LogosMenu.contextFor`): Mark as unread / Mark as read, Pin / Unpin, Mute / Unmute, Name this person… /
+Rename for me…, Copy address (direct), Details, Leave… . A space has: Pin, Mute, Rename for me… **[H2]**.
+
+**Foot:** one row per account that is not online, at most two, then "3 accounts need attention" which opens Settings > Accounts: "Matrix: connecting…",
+"Matrix: offline", "Matrix needs attention", "Matrix isn't running". It replaces the notices across the top. Tapping a row does its fix: opens that settings
+app, or reconnects.
+
+## Conversation
+**Header:** `LogosPageBar` with a two-line `leading`, actions Details (`LogosIcons.info`) and `⋯` (the row menu). Line 2 is, in this order and cut at the end:
+security, short address with a copy button (direct), "Name this person", protocol, account if there are several. Tapping the title opens Details. Security is
+first so that it survives narrow widths.
+
+**Messages** run left, without bubbles, newest at the bottom.
+- Consecutive messages from one sender within 5 minutes are a group. Only the first shows name and time; the others show their time on hover.
+- "You" is orange, with no background behind your messages. A line between days says "Today", "Yesterday", "Mon 21 December".
+- Two or more notices in a row (joins, renames) fold into "5 events", which opens on a tap.
+- `Locked`: "Encrypted. This device can't read it." Several in a row fold into "12 messages this device can't read", with the link "Open Matrix settings"
+  (from `info.protocol`).
+- Quotes, reactions and plain-text rendering stay as now. Actions float over the row on hover or focus, as icons with tooltips: React, Reply, Thread, `⋯`. The
+  `⋯` menu, also on right click and long press, holds everything `can` allows, plus "Copy text" and "Message info" (full time, address, send state). Nothing
+  is hover-only.
+
+**Send state** is a line under a message only when it says something new:
+
+| State | Shown |
+|---|---|
+| `accepted` / `delivered` | "Sent" / "Delivered", under your newest message only |
+| `handed_off` | "Sent, arrival not confirmed" and a `LogosInfoButton`, under your newest message only |
+| `queued` | "Sending…" after 2 seconds, on every such message |
+| `failed` | "Not sent" in red with "Send again" (if it can be) on every such message |
+| our own call failed | As now: "Not sent: <reason>", "Send again", "Discard" |
+
+The info button says: "This network doesn't tell Hurdling Cats whether a message arrived. If it matters, ask for a reply."
+
+**Composer:** `LogosTextArea`, one to five lines, and Send. The placeholder says who is speaking: "Message Alice as fry". If the protocol has more than one
+account, "as fry" also stays above the field while you type. The sender is fixed by the chat; to write as another account, open that account's chat. Drafts
+are kept per chat and per thread while the app runs, never on disk.
+
+**In place of the composer.** Invited: "You're invited to this chat.", Accept, Decline. Joinable: "You haven't joined this channel.", Join. Read-only and
+ended: the adapter's reason, and on an ended direct chat the button "Continue in a new chat".
+
+## Ended chats
+A chat is ended when nothing new can ever arrive in it **[C3]**, as with every Logos chat after a restart. A read-only channel is not.
+- **One row per person.** With an ended direct chat and no live one, the newest ended chat is that person's row, in its normal place, with "Ended" on line 2.
+- When a live chat with the same `peer` on the same account exists, the ended ones leave the list. At the start of the live chat a line links back: "Earlier
+  chat, until Sun 23:51 · Open".
+- Ended groups, and older ended chats, are under "Earlier chats (12)" at the end of the list, newest first. Unread or pinned ones stay in the main list.
+  "Leave…" reads "Delete chat…" on every ended chat.
+- "Continue in a new chat" calls `open_chat(module, account, peer)`, shows "Starting a new chat. This can take a minute.", moves the draft across and focuses
+  the composer. Name, pin and mute carry over because they belong to the person **[H1]**.
+
+## Threads
+- A message with a thread shows one line under it: "3 replies · 14:02 · 1 new". Tapping opens the thread panel.
+- "Reply in thread" shows where `can` has `thread`. It calls `Action::Thread` and opens the panel, empty. The first send starts the thread. Where both exist,
+  Reply stays the default.
+- The panel: title "Thread", the chat's name under it, the parent message, a line, the replies, and a composer with "Reply in thread as fry". It is a second
+  instance of the same timeline and composer, on `Place { …, conversation: thread.conversation }`.
+- Replies never appear in the main timeline. `unread_threads > 0` shows as a grey badge with the thread glyph on the row. In the chat, a bar under the header
+  says "2 threads with new replies"; it opens the list of threads in the panel **[C5]**.
+- A thread follows its chat's mute and has no row, pin or name. Only one panel shows at a time; opening another chat closes it.
+
+## Unread, mentions and mute
+| What | Direct | Group | Channel | Counts on its tab |
+|---|---|---|---|---|
+| New messages | bold, orange `2` | bold, grey `2` | bold, no badge | Chats: 1 per chat. Spaces: no |
+| Mentions (`mentions`) | same thing | orange `@1` instead | orange `@1` | 1 per chat or channel |
+| Only threads unread | | grey thread badge | grey thread badge | no |
+| Marked unread | bold, orange dot | same | same | yes |
+| Invitation | orange dot | same | same | Chats |
+| Muted | grey `2`, not bold | grey `2`, orange `@1` | nothing, orange `@1` | never |
+| Muted space | | | its channels as muted | never |
+
+A tab's number counts chats, not messages. Counts stop at `99+`. A space's badge is the sum of its unmuted channels' mentions. "Marked unread" shows only when
+there is no count.
+
+| Event | Result |
+|---|---|
+| Open a chat with unread | Goes to the "New" line, a quarter down the pane. If everything new fits, to the bottom |
+| The "New" line | Set when the chat opens, from `Window.read_to` **[C4]**. Stays until you leave the chat |
+| More unread than one window (200) | Opens at the newest, with "312 new · Go to first" at the top, which loads back to it |
+| Reading | `MarkRead` for the newest message that was on screen for 1 second, with the app shown and active. At most once a second. Reading a thread marks only the thread |
+| Scrolled up when something arrives | Nothing moves. A button at the bottom right: "3 new", or a down arrow if none are new |
+| Send a message | Goes to the bottom; everything is read |
+| Mark as unread | `MarkUnread { on: true }`. If the chat is open it stays open, and reading pauses until it is opened again. Opening it sends `on: false` |
+| Mark as read, from a row | Reads the newest key with `window(place, "", 1)`, then `MarkRead` |
+| "Mark chats read when I see them" is off | Only sending and "Mark as read" do it |
+
+## Panels and dialogs
+**Details** (replaces Members), a `LogosSidePanel` with one scrolling page: name with "Name this person" or "Rename for me", and "Calls themselves <name>" if
+that differs; "Address" in full, wrapped, in a `LogosCopyableText` (direct only); "Protocol", "Your account", "Who can read this" (`security`), "In spaces";
+`LogosListRow` with `LogosSwitch` for "Pinned" and "Muted"; "Members (24)", with a filter field from 20 up, and per member a menu: Message, Name this person…,
+Copy address; last "Leave…" or "Delete chat…".
+
+**New chat**, `LogosDialog`: "From" (account; hidden if there is one, else the last used), "Address" (`address_hint` as placeholder), "Name, only for you"
+(optional, sets the local name). Under a line: "Your address, to give to others" with a copy button. Last line: "To make a group, open Logos Chat settings.",
+a link to the chosen account's settings app. Main button "Start chat".
+
+**Settings**, `LogosSections`:
+- *Accounts.* A card per adapter: protocol, state, and per account its name, address with a copy button, state. Buttons "Open settings" and, in `⋯`,
+  "Disconnect…". Page button "Add account". "Reconnect" when one isn't running. The module name is small print.
+- *Chats.* "Send with" (Enter / Ctrl+Enter), "Mark chats read when I see them" (on), "Show message previews in the list" (on). A third section, *Keyboard*, is
+  the table below.
+
+## First run and more accounts
+With nothing connected, one `LogosStateView` fills the app, with no empty panes. "Add account" opens Basecamp's chooser, then the protocol's settings app.
+Back here comes the connect dialog, then the Chats tab with "Loading chats…". With no chats yet it says "No chats yet", with "New chat" and every account's
+address with a copy button. A second account is the same button in Settings > Accounts, for the same or another protocol. From then on rows name their
+protocol. The settings app says so if its protocol allows only one account.
+
+## States
+| Where | When | Shown |
+|---|---|---|
+| App | hub not answering | `LogosStateView.Loading`: "Starting…"; after 10 s `.Error`: "Hurdling Cats isn't answering." "Try again" |
+| Chats | none, and an account is connecting / none | "Loading chats…" with a spinner / "No chats yet" and the addresses, as above |
+| Spaces, lists | none; filter or search finds nothing | "No spaces" / "Spaces you join show up here."; "Nothing unread" / "No match for <text>" |
+| Main pane | nothing open | "Select a chat" and "Ctrl+K to search" |
+| Messages | `older` is `start` / `gone` / `more` | "Start of the chat" / "Older messages are no longer available." / spinner. The first load shows a spinner after 300 ms |
+| Messages | reading failed | `LogosNotice` Error above the messages, which stay: "Couldn't read the messages. <reason>" "Try again" |
+| Chat | account `connecting` | nothing for 5 s, then a thin line "Connecting…" |
+| Chat | account `offline` / `attention` | thin line: "Offline: <reason>. You can read; sending may fail.", composer usable / the adapter's text and "Open settings" |
+| Chat | adapter not running | "Matrix isn't running." "Reconnect". Messages on screen stay; composer off |
+| Any action | failed | `LogosToast`, stays 8 s: "Couldn't leave: <reason>" |
+
+When there was no answer, keep today's wording: "No answer. It may or may not have happened."
+
+## Exact wording
+| Place | Text |
+|---|---|
+| First run | **Your chats, in one list** / Add an account to begin. You sign in in the protocol's own settings app, then come back here. / *Add account* |
+| No settings app installed | No installed app can add a chat account. Install a protocol's settings app in Basecamp first. |
+| Connect dialog | **Connect Matrix?** / Hurdling Cats will read and send in all Matrix chats, for the accounts it has now and later. / Module: … · Asked by: … / Names aren't signed, so connect only what you installed yourself. / *Cancel* *Connect* |
+| Disconnect | **Disconnect Matrix?** / Its chats leave this list. Your account and its messages stay. / *Cancel* *Disconnect* |
+| Name a person | **Name this person** / Only you see it. Leave it empty to use their own name or address. / *Cancel* *Save*. For the rest: **Rename for me** / Only you see it. Leave it empty to use its own name. |
+| Leave | **Leave Core dev?** / You may need an invitation to come back. / *Cancel* *Leave* |
+| Delete an ended chat, a message | **Delete this chat?** / Its messages are removed from this computer. / *Cancel* *Delete*. **Delete this message?** / This can't be undone, and others may have seen it. / *Cancel* *Delete* |
+
+Sentence case, contractions, no exclamation marks. Say "chat" for direct chats and groups, "channel" and "space" for the rest; never "room", "server",
+"conversation" or "adapter" outside Settings > Accounts.
+
+## Keyboard
+| Keys | Does |
+|---|---|
+| Ctrl+K, Ctrl+N, Ctrl+1, Ctrl+2 | Search, new chat, Chats, Spaces |
+| Alt+Down, Alt+Up; with Shift | Next, previous in the list; the same, unread only |
+| Ctrl+Shift+R, Ctrl+I, Ctrl+End | Mark as unread or read, Details, newest message |
+| Ctrl+, and Ctrl+/ | Settings, keyboard list |
+| Enter, Shift+Enter | Send, new line (swapped by the setting: Ctrl+Enter sends, Enter is a new line) |
+| Up, in an empty composer | Edit your last message, if `can` has `edit` |
+| Shift+Tab, in the composer | To the messages. Then Up/Down moves, R reply, T thread, E edit, Del delete, C copy, Menu the menu, Esc back |
+| Up/Down, Enter, Menu, in the list | Move, open, row menu. In Spaces, Left/Right close and open |
+| Esc | The first that applies: close the menu or dialog, stop editing or replying, clear the search, close the panel, go back (narrow), go to the newest message |
+
+- Declare the Ctrl and Alt ones as `Shortcut` items directly in `Main.qml`, never in a `Loader` or delegate: Basecamp copies an app's shortcuts when its tab
+  is shown and misses later ones. Turn them off with `enabled` while a dialog is open. Single letters are `Keys` handlers on the message list, or they would
+  fire while typing.
+- Basecamp uses Ctrl+Q, Ctrl+M (minimise) and Ctrl+Shift+L. Linux input methods use Ctrl+Shift+U.
+- Tab order: tabs, search, list, header, messages, composer. The focused row has a visible ring (`Theme.palette.focus`). Every icon button has an
+  `Accessible.name`.
+
+## Design-system components
+All in the local clone and in what Basecamp 0.4.2 ships:
+- `LogosListDetail`, `LogosSidePanel`, `LogosPageBar`, `LogosSections`, `LogosFormLayout`, `LogosFormField`, `LogosTabBar`, `LogosTabButton`,
+  `LogosSearchBar`, `LogosListRow` (Details, Settings), `LogosSwitch`, `LogosMenu`, `LogosMenuItem`, `LogosMenuSeparator`, `LogosIconButton`, `LogosButton`,
+  `LogosLink`, `LogosDialog`, `LogosWarningDialog` (leave, delete), `LogosNotice`, `LogosToast`, `LogosStateView`, `LogosSpinner`, `LogosInfoButton`,
+  `LogosToolTip`, `LogosCopyableText`, `LogosCopyButton`, `LogosTextArea`, `LogosTextField`, `LogosComboBox`, `LogosScrollBar`.
+- Ours, in `qml/HurdlingCats/`: `ChatRow`, `TreeRow`, `CountBadge`, `Timeline`, `MessageRow`, `Composer`, `DetailsPanel`, `ThreadPanel`. `Chip` goes.
+  `LogosListRow` is too tall (52 to 64) for the sidebar.
+- `LogosIcons` has info, more, search, copy, close, back, arrows, check, warning, trash and refresh. Ship our own SVGs for plus, pin, mute, reply, thread,
+  react and arrow-down in `qml/icons/`.
+
+## What the settings apps contain
+Same order in each, on one `LogosFormLayout` page with headings, so that the second one feels known. The chat app never shows any of this.
+
+| Section | Every app | Matrix | Logos Chat |
+|---|---|---|---|
+| Request | Who asks for an account, and the answer | | |
+| Account | Address with copy, own name (editable if the protocol allows), state and its fix | Sign in: server, then browser or password | Start account; "Give this address to people who should be able to write to you." |
+| Hurdling Cats | "Connected", or the button "Add to Hurdling Cats" if not | | |
+| Security | Is this device trusted; how messages are kept on this computer | Recovery key, verified or not, keyring warning; later emoji verification and device list | "Messages are kept here without real encryption." |
+| Privacy | What others learn from you | "Send read receipts" (on). Off sends private ones | Nothing yet: say that no read receipts exist |
+| Network | Where it connects | Homeserver | Network, with "Everyone you talk to must be on the same one." |
+| Groups | What the chat app can't do | Create a room; later invite and room settings | Create a group, invite, members and who is still joining ("about two minutes") |
+| Limits | What will surprise you, in two or three sentences | Images show as names only; one account | Restarts end chats; if the other person restarted, what you send in the old chat is lost; shared with the Logos Chat app |
+| Leave | Sign out, and what is lost | As now | "Delete all ended chats"; stopping the account |
+
+For later apps: **Discord** needs a choice of servers to show, and must say before sign-in what Discord's terms allow for other clients (check them when
+building). **Signal** needs linking by QR code, the linked device's name and safety numbers.
+
+## Needed from the contract and the hub
+Contract:
+- **[C1]** `Conversation.peer: Option<String>`: the other person's address in a direct chat.
+- **[C2]** `Conversation.name` and `Sender.name` hold only real names: `name` is empty when there is none, never an address or a shortened one.
+- **[C3]** `ConversationState::Ended(String)`: nothing new will ever arrive, and why. `ReadOnly` keeps meaning "you can't write here". An account that is only
+  stopped is `Attention` on the account, and leaves its chats `Joined`. The reason must not repeat the address.
+- **[C4]** `Window.read_to: Option<String>`: the key of the newest message already read, if it is in this window.
+- **[C5]** `threads(account, conversation) -> Vec<Message>`: up to 50 messages that have threads, latest activity first. Without it `unread_threads` counts
+  things nobody can find.
+
+Hub:
+- **[H1]** A direct chat's name is stored by module and `peer`, its pin and mute by module, account and `peer`, none by conversation. `people()` lists the
+  named ones and `name_person(module, address, name)` sets one, so names also show on senders and members.
+- **[H2]** `Mark` for spaces: pinned, muted, name.
+- **[H3]** `ui_state()` and `set_ui_state(json)`, up to 64 KB: open spaces, last tab and account, the three settings. No message text.
+
+## Order of work
+**Now**, each step usable by itself:
+1. Move the UI to contract 0.2: `CONTRACT = "0.2"` in `logic.js` (it refuses every adapter until then), `kind` for `direct`, `mentions`, `marked_unread`,
+   `Joinable`.
+2. `logic.js`: title, short address, line 2, badges, message grouping, as pure functions with tests. Use them everywhere. Until [C1] and [C2], treat a name
+   that is 40 or more hex digits as an address.
+3. The new `ChatRow`, message groups, day lines and send state. This fixes most of what is ugly today.
+4. The shell: `LogosListDetail`, `LogosSidePanel`, top bar, foot, `LogosPageBar`, states, first run. Settings page in place of Adapters.
+5. Unread: rules above, the "New" line [C4], the jump button, "Mark as unread" and "Mark as read". `_markRead` must also act when only `marked_unread` is set.
+6. People: [C1], [C2], [H1], "Name this person", the name in New chat, Details.
+7. Ended chats [C3]: one row per person, "Continue in a new chat", Earlier chats.
+8. Spaces tab: tree, badges, join, mute [H2], remembered state [H3]. Read `spaces()` with `conversations()`.
+9. Search over both tabs and the keyboard table.
+10. Threads: first split the window handling out of `Store.qml` into a `Timeline` object used twice, then the summary line, the panel, and the list [C5].
+11. Settings apps: the common order, "Connected" state, Matrix read receipts, Logos limits and deleting ended chats.
+
+**Later:**
+- Images and avatars (spike S3), files, link opening. Desktop notifications and a count on Basecamp's icon: neither turned up in Basecamp's source. Raise it upstream.
+- "Mark space as read", sending from an ended chat straight into a new one, `@` completion (needs mentions in `Send`), a full emoji picker, search in messages
+  (needs a contract method), making groups from the chat app.
+
+## Choices the owner may want to overturn
+1. The same person on two protocols stays two rows.
+2. Channels show no unread number, only bold text. Muted chats still show `@1` on their row, but never on a tab.
+3. The account you send as is always visible only if a protocol has several accounts; else only in the placeholder. PLAN.md says always.
+4. No avatars until images work.
+5. Drafts are lost when the app closes, rather than written to disk unencrypted.
+6. Thread replies never show in the chat itself.
+7. Creating groups stays in the settings apps.

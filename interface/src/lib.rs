@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 pub struct Window {
     pub messages: Vec<Message>,
     pub older: Older,
+    /// The newest message already read, if it is in this window.
+    pub read_to: Option<String>,
 }
 
 /// What lies before the first message of a window.
@@ -56,6 +58,7 @@ pub struct Message {
 pub struct Sender {
     /// The protocol's own address: what a name is shown beside, since people pick their names.
     pub address: String,
+    /// The name they chose. `None` when they have none, never the address again.
     pub name: Option<String>,
     pub me: bool,
 }

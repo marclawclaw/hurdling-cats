@@ -9,7 +9,7 @@ mod store;
 
 use hurdling_cats_interface::contract::*;
 use hurdling_cats_interface::hub::*;
-use hurdling_cats_interface::{Sender, Window, check};
+use hurdling_cats_interface::{Message, Older, Sender, Window, check};
 use link::{Link, View};
 use std::any::Any;
 use std::collections::{BTreeMap, HashSet};
@@ -19,6 +19,7 @@ use std::time::Duration;
 use store::{Saved, Store};
 
 const MAX_LOCAL_NAME: usize = 200;
+const MAX_ADDRESS: usize = 500;
 
 /// The way to adapters.
 pub trait Connector: Send + Sync + 'static {
@@ -203,9 +204,9 @@ impl Hub {
     }
 
     pub fn conversations(&self) -> Vec<Listed> {
-        let (links, marks, unread) = {
+        let (links, saved) = {
             let state = lock(&self.0.state);
-            (state.links.values().cloned().collect::<Vec<_>>(), state.saved.marks.clone(), state.saved.unread.clone())
+            (state.links.values().cloned().collect::<Vec<_>>(), state.saved.clone())
         };
         let mut all = Vec::new();
         for link in links {
@@ -214,8 +215,8 @@ impl Hub {
                 all.extend(list.into_iter().map(|mut conversation| {
                     let place =
                         Place { module: link.module.clone(), account: account.clone(), conversation: conversation.id.clone() };
-                    conversation.marked_unread |= unread.contains(&place);
-                    let mark = marks.get(&place).cloned().unwrap_or_default();
+                    conversation.marked_unread |= saved.unread.contains(&place);
+                    let mark = saved.mark(&place, &conversation);
                     Listed { place, protocol: info.protocol.clone(), conversation, mark }
                 }));
             }
@@ -229,6 +230,7 @@ impl Hub {
 
     /// Channels a space names but doesn't list are left out.
     pub fn spaces(&self) -> Vec<ListedSpace> {
+        let marks = lock(&self.0.state).saved.spaces.clone();
         let mut all = Vec::new();
         for link in self.links() {
             let View { info, conversations, spaces, .. } = link.view();
@@ -236,11 +238,20 @@ impl Hub {
                 let listed: HashSet<&str> = conversations.get(&account).into_iter().flatten().map(|c| c.id.as_str()).collect();
                 all.extend(spaces.into_iter().map(|mut space| {
                     space.sections.iter_mut().for_each(|s| s.conversations.retain(|id| listed.contains(id.as_str())));
-                    ListedSpace { module: link.module.clone(), account: account.clone(), protocol: info.protocol.clone(), space }
+                    let mark = marks.get(&place(&link.module, &account, &space.id)).cloned().unwrap_or_default();
+                    ListedSpace { module: link.module.clone(), account: account.clone(), protocol: info.protocol.clone(), space, mark }
                 }));
             }
         }
         all
+    }
+
+    pub fn threads(&self, place: &Place) -> Result<Vec<Message>> {
+        let all = self.link(&place.module)?.call(|p| p.threads(&place.account, &place.conversation))?;
+        // The same rules as in a window, which this is not.
+        check::window(&Window { messages: all.clone(), older: Older::More, read_to: None })
+            .map_err(|why| Error::new(Code::Failed, format!("{} answered with broken threads: {why}", place.module)))?;
+        Ok(all.into_iter().filter(|m| m.thread.is_some()).take(MAX_THREADS).collect())
     }
 
     pub fn members(&self, place: &Place) -> Result<Vec<Sender>> {
@@ -306,21 +317,100 @@ impl Hub {
         self.link(&place.module)?.call(|p| p.leave(&place.account, &place.conversation))
     }
 
-    pub fn set_mark(&self, place: &Place, mut mark: Mark) -> Result<()> {
-        self.link(&place.module)?;
-        mark.name = mark.name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
-        if mark.name.as_ref().is_some_and(|n| n.len() > MAX_LOCAL_NAME) {
-            return Err(Error::new(Code::Invalid, "that name is too long"));
-        }
-        lock(&self.0.state).save(&self.0.store, |s| {
-            if mark == Mark::default() {
-                s.marks.remove(place);
-            } else {
-                s.marks.insert(place.clone(), mark);
+    pub fn set_mark(&self, at: &Place, mark: Mark) -> Result<()> {
+        let view = self.link(&at.module)?.view();
+        let mut mark = checked(mark)?;
+        let listed = view.conversations.get(&at.account).into_iter().flatten().find(|c| c.id == at.conversation);
+        let peer = listed.and_then(|c| c.peer.clone());
+        self.save(|s| match peer {
+            Some(peer) => {
+                s.marks.remove(at);
+                s.name(&at.module, &peer, mark.name.take());
+                put(&mut s.direct, place(&at.module, &at.account, &peer), mark);
             }
-        })?;
+            None => put(&mut s.marks, at.clone(), mark),
+        })
+    }
+
+    pub fn set_space_mark(&self, module: &str, account: &str, space: &str, mark: Mark) -> Result<()> {
+        self.link(module)?;
+        let mark = checked(mark)?;
+        self.save(|s| put(&mut s.spaces, place(module, account, space), mark))
+    }
+
+    pub fn people(&self) -> Vec<Person> {
+        let people = lock(&self.0.state).saved.people.clone();
+        let of = |(module, names): (String, BTreeMap<String, String>)| {
+            names.into_iter().map(move |(address, name)| Person { module: module.clone(), address, name })
+        };
+        people.into_iter().flat_map(of).collect()
+    }
+
+    pub fn name_person(&self, module: &str, address: &str, name: &str) -> Result<()> {
+        self.link(module)?;
+        if address.is_empty() || address.len() > MAX_ADDRESS {
+            return Err(Error::new(Code::Invalid, "not an address"));
+        }
+        let name = checked(Mark { name: Some(name.into()), ..Mark::default() })?.name;
+        self.save(|s| s.name(module, address, name))
+    }
+
+    pub fn ui_state(&self) -> String {
+        lock(&self.0.state).saved.ui_state.clone()
+    }
+
+    pub fn set_ui_state(&self, state: String) -> Result<()> {
+        if state.len() > MAX_UI_STATE {
+            return Err(Error::new(Code::Invalid, "too much to keep"));
+        }
+        lock(&self.0.state).save(&self.0.store, |s| s.ui_state = state)
+    }
+
+    fn save(&self, change: impl FnOnce(&mut Saved)) -> Result<()> {
+        lock(&self.0.state).save(&self.0.store, change)?;
         (self.0.emit)(Event::ConversationsChanged);
         Ok(())
+    }
+}
+
+fn place(module: &str, account: &str, conversation: &str) -> Place {
+    Place { module: module.into(), account: account.into(), conversation: conversation.into() }
+}
+
+fn put(marks: &mut BTreeMap<Place, Mark>, at: Place, mark: Mark) {
+    if mark == Mark::default() {
+        marks.remove(&at);
+    } else {
+        marks.insert(at, mark);
+    }
+}
+
+fn checked(mut mark: Mark) -> Result<Mark> {
+    mark.name = mark.name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
+    if mark.name.as_ref().is_some_and(|n| n.len() > MAX_LOCAL_NAME) {
+        return Err(Error::new(Code::Invalid, "that name is too long"));
+    }
+    Ok(mark)
+}
+
+impl Saved {
+    fn mark(&self, at: &Place, conversation: &Conversation) -> Mark {
+        // Before 0.2, a direct chat's mark was kept like any other's.
+        let own = self.marks.get(at).cloned().unwrap_or_default();
+        let Some(peer) = &conversation.peer else { return own };
+        let mut mark = self.direct.get(&place(&at.module, &at.account, peer)).cloned().unwrap_or(own);
+        let name = self.people.get(&at.module).and_then(|p| p.get(peer));
+        mark.name = name.cloned().or(mark.name);
+        mark
+    }
+
+    fn name(&mut self, module: &str, address: &str, name: Option<String>) {
+        let people = self.people.entry(module.into()).or_default();
+        match name {
+            Some(name) => drop(people.insert(address.into(), name)),
+            None => drop(people.remove(address)),
+        }
+        self.people.retain(|_, people| !people.is_empty());
     }
 }
 

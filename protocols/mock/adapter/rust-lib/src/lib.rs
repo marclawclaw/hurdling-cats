@@ -57,6 +57,10 @@ impl HurdlingCatsMockModule for Module {
         contract::write(self.0.spaces(&account))
     }
 
+    fn threads(&mut self, account: String, conversation: String) -> String {
+        contract::write(self.0.threads(&account, &conversation))
+    }
+
     fn members(&mut self, account: String, conversation: String) -> String {
         contract::write(self.0.members(&account, &conversation))
     }

@@ -10,9 +10,16 @@
 //!   `leave(place)`: as in the contract, with a `Place` as JSON for the account and conversation. `MarkUnread`
 //!   always works: what the protocol can't keep, the hub does
 //! - `open_chat(module, account, address)`: `Place`
-//! - `set_mark(place, mark)`: `null`
+//! - `threads(place)`: as in the contract
+//! - `set_mark(place, mark)`: `null`. In a direct chat it marks the person: every chat with them on that
+//!   account has the same mark, and the name is also in `people`
+//! - `set_space_mark(module, account, space, mark)`: `null`
+//! - `people()`: `Vec<Person>`, the ones given a name
+//! - `name_person(module, address, name)`: `null`. An empty name takes it away
+//! - `ui_state()`, `set_ui_state(state)`: a string the UI keeps here, at most `MAX_UI_STATE` bytes. Not
+//!   encrypted, so nothing people wrote belongs in it
 //!
-//! Events: `adapters_changed()`, `conversations_changed()` (spaces too), `changed(place)`.
+//! Events: `adapters_changed()`, `conversations_changed()` (spaces, marks and people too), `changed(place)`.
 
 use crate::contract::{Account, Conversation, Info, Space};
 use serde::{Deserialize, Serialize};
@@ -60,9 +67,20 @@ pub struct ListedSpace {
     pub account: String,
     pub protocol: String,
     pub space: Space,
+    pub mark: Mark,
 }
 
-/// What the person set on a conversation, kept by the hub and told to nobody.
+/// Someone given a name by the person using the app, who alone sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Person {
+    pub module: String,
+    pub address: String,
+    pub name: String,
+}
+
+pub const MAX_UI_STATE: usize = 64 << 10;
+
+/// What the person set on a conversation, another person or a space, kept by the hub and told to nobody.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mark {
     pub pinned: bool,

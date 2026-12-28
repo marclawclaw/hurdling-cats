@@ -155,10 +155,6 @@ fn address(typed: &str) -> Result<String> {
     }
 }
 
-fn short(id: &str) -> String {
-    id.chars().take(8).collect()
-}
-
 /// A key per message, in `messages`' order. chat_module gives received messages no id, so sender,
 /// time and text name them, and a count tells apart two that agree on all three.
 fn keys(messages: &[chat::Message], outbox: &HashMap<&str, &str>) -> Vec<String> {
@@ -222,25 +218,17 @@ impl State {
             return n;
         }
         match (&c.peer, c.group) {
-            (_, true) => c.name.clone().unwrap_or_else(|| format!("Group {}", short(&c.id))),
-            (Some(peer), _) => match self.name(peer) {
-                Some(n) => format!("{n} ({})", short(peer)),
-                None => peer.clone(),
-            },
-            (None, _) => format!("Chat {}", short(&c.id)),
+            (_, true) => c.name.clone(),
+            (Some(peer), _) => self.name(peer),
+            (None, _) => None,
         }
+        .unwrap_or_default()
     }
 
     fn state_of(&self, c: &chat::Conversation) -> ConversationState {
         if c.history_only {
-            let next = match &c.peer {
-                _ if c.group => "Ask a member to invite you again.".to_string(),
-                Some(peer) => format!("To go on, start a new chat with {peer}"),
-                None => "Ask them to write to you again.".to_string(),
-            };
-            ConversationState::ReadOnly(format!("This chat is from before Logos Chat restarted, so it can only be read. {next}"))
-        } else if !self.running() {
-            ConversationState::ReadOnly(STOPPED.into())
+            let next = if c.group { "Ask a member to invite you again." } else { "To go on, start a new chat." };
+            ConversationState::Ended(format!("Logos Chat restarted, which ends its chats. {next}"))
         } else {
             ConversationState::Joined
         }
@@ -302,6 +290,7 @@ impl State {
         Conversation {
             id: c.info.id.clone(),
             name: self.title(&c.info),
+            peer: c.info.peer.clone().filter(|_| !c.info.group),
             kind: if c.info.group { Kind::Group } else { Kind::Direct },
             state: self.state_of(&c.info),
             security: SECURITY.into(),
@@ -729,6 +718,10 @@ impl Provider for Adapter {
         Ok(vec![])
     }
 
+    fn threads(&self, account: &str, conversation: &str) -> Result<Vec<Message>> {
+        self.inner.lock().conv(account, conversation).map(|_| vec![])
+    }
+
     fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
         let s = self.inner.lock();
         Ok(members(&s, s.conv(account, conversation)?))
@@ -749,11 +742,14 @@ impl Provider for Adapter {
             _ if gone => Older::Gone,
             _ => Older::Start,
         };
-        Ok(Window { messages: all.split_off(from), older })
+        let messages = all.split_off(from);
+        let read = s.saved.read.get(conversation).copied().unwrap_or(s.saved.since);
+        let read_to = messages.iter().rev().find(|m| m.timestamp_ms <= read).map(|m| m.key.clone());
+        Ok(Window { messages, older, read_to })
     }
 
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>> {
-        let (found, state, again) = {
+        let (found, state, again, running) = {
             let s = self.inner.lock();
             let c = s.conv(account, conversation)?;
             let key = match &action {
@@ -769,14 +765,15 @@ impl Provider for Adapter {
                 }
                 _ => None,
             };
-            (found.transpose(), s.state_of(&c.info), again)
+            (found.transpose(), s.state_of(&c.info), again, s.running())
         };
         if again.is_some() {
             return Ok(again);
         }
         let found = found?;
         let writable = || match &state {
-            ConversationState::ReadOnly(why) => Err(not_possible(why.clone())),
+            ConversationState::ReadOnly(why) | ConversationState::Ended(why) => Err(not_possible(why.clone())),
+            _ if !running => Err(not_possible(STOPPED)),
             _ => Ok(()),
         };
         match action {
