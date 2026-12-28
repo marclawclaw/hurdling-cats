@@ -356,7 +356,7 @@ impl World {
 }
 
 fn content(from: Uuid, ts: u64, body: impl Into<ContentBody>) -> Content {
-    let at = presage_chrono(ts);
+    let at = (std::time::UNIX_EPOCH + std::time::Duration::from_millis(ts)).into();
     Content {
         metadata: Metadata {
             sender: sid(from),
@@ -372,10 +372,6 @@ fn content(from: Uuid, ts: u64, body: impl Into<ContentBody>) -> Content {
         },
         body: body.into(),
     }
-}
-
-fn presage_chrono(ts: u64) -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::from_timestamp_millis(ts as i64).unwrap()
 }
 
 fn until(what: &str, done: impl Fn() -> bool) {

@@ -26,7 +26,6 @@ serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
-chrono = "0.4"
 hurdling-cats-interface = { path = "../interface", features = ["conformance"] }
 
 # What presage itself builds with; a patch counts only where the build starts.
