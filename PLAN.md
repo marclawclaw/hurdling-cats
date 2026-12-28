@@ -176,6 +176,10 @@ Thin translation, but these behaviours shape it:
 Uses `matrix-sdk` and `matrix-sdk-ui` 0.21 (Apache-2.0, needs Rust 1.96). It is the most demanding
 adapter and the real test of the model.
 
+`matrix-sdk` is carried in the repository with a fix for
+[a bug](https://github.com/matrix-org/matrix-rust-sdk/issues/7661) that stops an account from getting messages.
+Its `HURDLING-CATS.md` says when to drop it.
+
 - **Login:** OAuth device code, added in 0.21. The user opens a link and enters a code, so there is no
   callback server. Fall back to password where the homeserver lacks it.
 - **Sync:** the UI crate's room list and timeline. It keeps the merged timeline itself, so a window is a
