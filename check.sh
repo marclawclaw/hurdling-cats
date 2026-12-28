@@ -77,9 +77,9 @@ clippy() { (cd "$1" && cargo clippy --quiet --locked --all-targets --all-feature
 tests() { (cd "$1" && cargo test --quiet --locked --all-features); }
 rust() {
   local group dir protobuf
-  # With its include files, which distributions package apart.
+  # With its include files, which distributions package apart. libsignal looks for it in PATH only.
   protobuf=$(tool protobuf)
-  export PROTOC=$protobuf/bin/protoc PROTOC_INCLUDE=$protobuf/include
+  export PATH=$protobuf/bin:$PATH PROTOC=$protobuf/bin/protoc PROTOC_INCLUDE=$protobuf/include
   # shellcheck disable=SC2046
   (($#)) || set -- $(crates | groups_of)
   for group; do
