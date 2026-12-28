@@ -6,5 +6,5 @@ This is the crate from crates.io without its integration tests, plus the two cha
 later sync fail, and the account gets no more messages.
 
 `git log -p -- src` shows the changes. Remove this directory and the `[patch.crates-io]` sections of
-`../Cargo.toml` and `../core/Cargo.toml` once a release has the fix. Until then, `cargo audit` and
+`../Cargo.toml`, `../core/Cargo.toml` and `experiments/matrix/Cargo.toml` once a release has the fix. Until then, `cargo audit` and
 `cargo deny` don't report advisories about this crate, because it doesn't come from the registry.

@@ -6,6 +6,10 @@ publish = false
 
 [workspace]
 
+# As the adapter does, because Cargo only heeds this in the crate it builds.
+[patch.crates-io]
+matrix-sdk = { path = "../../protocols/matrix/adapter/rust-lib/matrix-sdk" }
+
 [dependencies]
 hurdling-cats-matrix = { path = "../../protocols/matrix/adapter/rust-lib/core" }
 
