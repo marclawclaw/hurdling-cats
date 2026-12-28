@@ -26,6 +26,14 @@ const UNREACHABLE: &str = "Discord can't be reached. Trying again.";
 const FETCHES: usize = 4;
 /// A wait worth telling the person about.
 const LONG: Duration = Duration::from_secs(3);
+/// A gateway session that lasts this long ended for no fault of ours.
+const STEADY: Duration = Duration::from_secs(600);
+
+/// How long to wait before the next gateway session, after some in a row that didn't last. Discord allows one in
+/// five seconds and 1000 a day, and resets the token of a bot that starts more.
+fn pause(short: u32) -> Duration {
+    Duration::from_secs(5 << short.min(7))
+}
 
 pub struct Session {
     pub api: Arc<Api>,
@@ -34,7 +42,8 @@ pub struct Session {
     account: String,
     file: Mutex<PathBuf>,
     gate: Semaphore,
-    orders: mpsc::UnboundedSender<Order>,
+    /// `None` once stopped, which ends the task that carries them out.
+    orders: Mutex<Option<mpsc::UnboundedSender<Order>>>,
     /// Conversations that a task is sending the messages of.
     sending: Mutex<HashSet<Id>>,
     rt: Handle,
@@ -97,7 +106,7 @@ impl Session {
             account: known.user.id.to_string(),
             file: Mutex::new(state),
             gate: Semaphore::new(FETCHES),
-            orders,
+            orders: Mutex::new(Some(orders)),
             sending: Mutex::default(),
             rt: rt.clone(),
             gateway: Mutex::new(None),
@@ -150,6 +159,8 @@ impl Session {
     /// Ends it. Nothing is written or told afterwards.
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Relaxed);
+        self.api.end(true);
+        lock(&self.orders).take();
         if let Some(task) = lock(&self.gateway).take() {
             task.abort();
         }
@@ -169,6 +180,7 @@ impl Session {
 
     /// Connects, in place of an earlier connection.
     pub fn connect(self: &Arc<Self>) {
+        self.api.end(false);
         let task = self.rt.spawn(self.clone().stay_connected());
         if let Some(old) = lock(&self.gateway).replace(task) {
             old.abort();
@@ -178,6 +190,7 @@ impl Session {
     async fn stay_connected(self: Arc<Self>) {
         self.set_state(AccountState::Connecting);
         let mut failures = 0;
+        let mut short = 0;
         loop {
             let gateway: Gateway = match self.api.get("/gateway/bot").await {
                 Ok(g) => g,
@@ -203,14 +216,25 @@ impl Session {
                 | Intents::DIRECT_MESSAGE_REACTIONS | Intents::MESSAGE_CONTENT;
             let token = self.api.token().to_owned();
             let config = ConfigBuilder::new(token, intents).proxy_url(gateway.url).queue(queue).build();
-            let why = self.listen(Shard::with_config(ShardId::ONE, config)).await;
-            return self.set_state(AccountState::Attention(why));
+            let began = Instant::now();
+            if let Some(why) = self.listen(Shard::with_config(ShardId::ONE, config)).await {
+                return self.set_state(AccountState::Attention(why));
+            }
+            short = if began.elapsed() < STEADY { short } else { 0 };
+            let wait = pause(short);
+            short += 1;
+            self.set_state(match short {
+                1 => AccountState::Connecting,
+                _ => AccountState::Offline(format!("Discord keeps ending the connection. Trying again in {}.", span(wait))),
+            });
+            sleep(wait).await;
         }
     }
 
-    /// Follows the gateway, which reconnects by itself, until Discord ends it for good. Answers why.
-    async fn listen(self: &Arc<Self>, mut shard: Shard) -> String {
+    /// Follows a gateway session, which resumes by itself, until it is over. Answers why if there can be no other.
+    async fn listen(self: &Arc<Self>, mut shard: Shard) -> Option<String> {
         let mut closed = None;
+        let (mut since, mut cuts) = (Instant::now(), 0);
         while let Some(told) = shard.next().await {
             match told {
                 Ok(twilight_gateway::Message::Text(json)) => self.told(&json),
@@ -218,6 +242,15 @@ impl Session {
                     closed = frame.map(|f| f.code);
                     if shard.state() != ShardState::FatallyClosed {
                         self.set_state(AccountState::Connecting);
+                        // The library would try to resume these for ever.
+                        if matches!(closed, Some(4003 | 4007 | 4009)) || shard.session().is_none() {
+                            return None;
+                        }
+                        cuts = if since.elapsed() < Duration::from_secs(60) { cuts + 1 } else { 0 };
+                        if cuts > 0 {
+                            sleep(Duration::from_secs(1 << (cuts - 1).min(6))).await;
+                        }
+                        since = Instant::now();
                     }
                 }
                 // The errors quote what was received, so they aren't printed.
@@ -226,12 +259,16 @@ impl Session {
                 }
                 Err(_) => eprintln!("hurdling_cats_discord: an unreadable gateway event"),
             }
+            // Discord ended the session. Going on would start another without a look at how many are left.
+            if shard.session().is_none() && matches!(shard.state(), ShardState::Disconnected { reconnect_attempts: 0 }) {
+                return None;
+            }
         }
-        match closed {
+        Some(match closed {
             Some(4004) => BAD_TOKEN.into(),
             Some(4013 | 4014) => NO_INTENT.into(),
             code => format!("Discord ended the connection (code {}).", code.unwrap_or_default()),
-        }
+        })
     }
 
     fn told(self: &Arc<Self>, json: &str) {
@@ -268,6 +305,7 @@ impl Session {
                 let id = g.id;
                 self.change(|w| w.guild(g));
                 self.catch_up(Some(id));
+                self.await_timeout(id);
             }
             "GUILD_UPDATE" => {
                 let g = serde_json::from_value(d)?;
@@ -282,6 +320,7 @@ impl Session {
             "GUILD_MEMBER_UPDATE" => {
                 let member: Member = serde_json::from_value(d)?;
                 self.change(|w| w.member(guild, member));
+                self.await_timeout(guild);
             }
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => {
                 let c = serde_json::from_value(d)?;
@@ -320,6 +359,18 @@ impl Session {
         Ok(())
     }
 
+    /// Tells when the bot may write again in a server that timed it out. Discord doesn't.
+    fn await_timeout(self: &Arc<Self>, guild: Id) {
+        let Some(wait) = self.world(|w| w.timeout(guild)) else { return };
+        let session = Arc::downgrade(self);
+        self.rt.spawn(async move {
+            sleep(wait).await;
+            if let Some(s) = session.upgrade() {
+                s.change(|w| w.changes.insert(Change::List));
+            }
+        });
+    }
+
     // --- fetching ---
 
     /// Discord doesn't list a bot's direct chats, so the known ones are asked for one by one.
@@ -327,7 +378,8 @@ impl Session {
         for id in self.world(|w| w.saved.dms.clone()) {
             match self.api.get::<Channel>(&format!("/channels/{id}")).await {
                 Ok(c) => self.change(|w| w.channel(c)),
-                Err(Fail::Refused(..)) => self.change(|w| w.dm_gone(id)),
+                // Only if it is this chat that is refused: once forgotten, there is no finding it again.
+                Err(Fail::Refused(404, _) | Fail::Refused(_, 50001)) => self.change(|w| w.dm_gone(id)),
                 Err(_) => {}
             }
         }
@@ -401,7 +453,10 @@ impl Session {
                 }
             }
         };
-        self.change(|w| w.no_page(id, matches!(failed, Fail::Refused(..))));
+        if failed == Fail::Unreachable {
+            sleep(Duration::from_secs(1)).await;
+        }
+        self.change(|w| w.no_page(id, matches!(failed, Fail::Refused(..) | Fail::Token)));
         false
     }
 
@@ -409,8 +464,10 @@ impl Session {
         let mut found = Vec::new();
         for post in posts {
             let Ok(_turn) = self.gate.acquire().await else { return };
-            if let Ok(m) = self.api.get::<Message>(&format!("/channels/{post}/messages/{post}")).await {
-                found.push(m);
+            match self.api.get::<Message>(&format!("/channels/{post}/messages/{post}")).await {
+                Ok(m) => found.push(m),
+                Err(Fail::Refused(..)) => {}
+                Err(_) => self.change(|w| w.unask(forum, post)),
             }
             // So that a long list fills in as it comes.
             if found.len() == 10 {
@@ -440,7 +497,7 @@ impl Session {
         let (answer, job) = self.change(|w| w.act(conversation, action))?;
         match job {
             Some(Job::Send(id)) => self.send_all(id),
-            Some(Job::Order(order)) => drop(self.orders.send(order)),
+            Some(Job::Order(order)) => drop(lock(&self.orders).as_ref().map(|o| o.send(order))),
             None => {}
         }
         Ok(answer)
@@ -460,7 +517,7 @@ impl Session {
             match self.api.get::<Message>(message).await {
                 Ok(m) => self.change(|w| w.reread(o.place, o.message, Some(m))),
                 Err(Fail::Refused(404, _)) => self.change(|w| w.reread(o.place, o.message, None)),
-                Err(_) => {}
+                Err(_) => self.change(|w| w.stale(o.place)),
             }
         }
     }
@@ -570,4 +627,21 @@ fn read<T: serde::de::DeserializeOwned>(value: Value) -> std::result::Result<T, 
 fn failed(e: Fail) -> Error {
     let code = if e == Fail::Unreachable { Code::Unavailable } else { Code::Failed };
     Error::new(code, e.text())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_day_of_short_sessions_stays_far_below_discords_limit() {
+        let day = Duration::from_secs(24 * 3600);
+        let (mut at, mut sessions) = (Duration::ZERO, 0);
+        while at < day {
+            at += pause(sessions);
+            sessions += 1;
+        }
+        assert!(sessions < 200, "{sessions}");
+        assert!(day.as_secs() / (STEADY + pause(0)).as_secs() < 200);
+    }
 }

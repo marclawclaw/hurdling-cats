@@ -84,6 +84,9 @@ pub struct Member {
     pub nick: Option<String>,
     #[serde(default)]
     pub roles: Vec<Id>,
+    /// When a timeout ends. May have passed.
+    #[serde(default)]
+    pub communication_disabled_until: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -161,6 +164,11 @@ impl Channel {
 
     pub fn is_thread(&self) -> bool {
         matches!(self.kind, 10..=12)
+    }
+
+    /// The bot can't see it, and what Discord tells of it isn't true.
+    pub fn is_obscured(&self) -> bool {
+        self.flags & (1 << 17) != 0
     }
 
     pub fn needs_tag(&self) -> bool {

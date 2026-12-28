@@ -39,6 +39,8 @@ pub struct World {
     guilds: BTreeMap<Id, Server>,
     /// Every channel, category, thread and direct chat known.
     channels: HashMap<Id, Channel>,
+    /// The threads among them, by the channel they are in.
+    threads: HashMap<Id, BTreeSet<Id>>,
     timelines: HashMap<Id, Timeline>,
     people: HashMap<Id, User>,
     nicks: HashMap<(Id, Id), String>,
@@ -62,6 +64,8 @@ struct Server {
     roles: HashMap<Id, (String, Permissions)>,
     my_roles: Vec<Id>,
     joined: Id,
+    /// When the bot's timeout here ends.
+    timeout_ms: u64,
     available: bool,
 }
 
@@ -143,6 +147,10 @@ enum Row<'a> {
     Out(&'a Outgoing),
 }
 
+fn ms(time: Option<&str>) -> Option<u64> {
+    twilight_model::util::Timestamp::parse(time?).ok().map(|t| t.as_micros() as u64 / 1000)
+}
+
 fn not_found(what: &str) -> Error {
     Error::new(Code::NotFound, format!("no such {what}"))
 }
@@ -160,7 +168,7 @@ impl Names for In<'_> {
     }
 
     fn channel(&self, id: Id) -> Option<String> {
-        self.0.channels.get(&id).map(|c| c.name.clone())
+        self.0.channels.get(&id).filter(|c| !c.is_obscured()).map(|c| c.name.clone())
     }
 
     fn role(&self, id: Id) -> Option<String> {
@@ -177,6 +185,7 @@ impl World {
             saved,
             guilds: BTreeMap::new(),
             channels: HashMap::new(),
+            threads: HashMap::new(),
             timelines: HashMap::new(),
             people,
             nicks: HashMap::new(),
@@ -218,13 +227,13 @@ impl World {
     pub fn guild(&mut self, g: Guild) {
         let me = self.me.id;
         let member = g.members.iter().find(|m| m.user.as_ref().is_some_and(|u| u.id == me));
-        let joined = g.joined_at.as_deref().and_then(|t| twilight_model::util::Timestamp::parse(t).ok());
         let server = Server {
             name: g.name,
             owner: g.owner_id,
             roles: g.roles.into_iter().map(|r| (r.id, (r.name, r.permissions))).collect(),
             my_roles: member.map(|m| m.roles.clone()).unwrap_or_default(),
-            joined: joined.map_or(Id(0), |t| Id::at(t.as_micros() as u64 / 1000)),
+            joined: ms(g.joined_at.as_deref()).map_or(Id(0), Id::at),
+            timeout_ms: member.and_then(|m| ms(m.communication_disabled_until.as_deref())).unwrap_or_default(),
             available: true,
         };
         if let Some(m) = member.cloned() {
@@ -272,9 +281,16 @@ impl World {
         let Some(user) = m.user.clone() else { return };
         if let Some(s) = self.guilds.get_mut(&guild).filter(|_| user.id == self.me.id) {
             s.my_roles = m.roles.clone();
+            s.timeout_ms = ms(m.communication_disabled_until.as_deref()).unwrap_or_default();
             self.changes.insert(Change::List);
         }
         self.met(Some(guild), &user, Some(&m));
+    }
+
+    /// How long the bot may still not write in a server.
+    pub fn timeout(&self, guild: Id) -> Option<std::time::Duration> {
+        let left = self.guilds.get(&guild)?.timeout_ms.checked_sub(now_ms())?;
+        Some(std::time::Duration::from_millis(left + 1))
     }
 
     pub fn channel(&mut self, c: Channel) {
@@ -292,6 +308,9 @@ impl World {
         for u in &c.recipients {
             self.people.insert(u.id, u.clone());
         }
+        if let Some(parent) = c.parent_id.filter(|_| c.is_thread()) {
+            self.threads.entry(parent).or_default().insert(c.id);
+        }
         self.channels.insert(c.id, c);
     }
 
@@ -305,7 +324,10 @@ impl World {
     }
 
     fn forget(&mut self, id: Id) {
-        self.channels.remove(&id);
+        if let Some(parent) = self.channels.remove(&id).and_then(|c| c.parent_id)
+            && let Some(threads) = self.threads.get_mut(&parent) {
+                threads.remove(&id);
+            }
         self.timelines.remove(&id);
         self.outbox.retain(|o| o.conversation != id);
     }
@@ -388,7 +410,9 @@ impl World {
         if c.id != m.id {
             c.message_count += 1;
         }
-        t.arrived.insert(m.id);
+        if t.loading {
+            t.arrived.insert(m.id);
+        }
         t.held.insert(m.id, m);
         self.news(home);
     }
@@ -404,7 +428,9 @@ impl World {
         self.learn(&m);
         let home = self.home(m.channel_id, m.id);
         let Some(t) = self.timelines.get_mut(&home) else { return };
-        t.touched.insert(m.id);
+        if t.loading {
+            t.touched.insert(m.id);
+        }
         if let Some(old) = t.held.get_mut(&m.id).filter(|old| !old.deleted) {
             m.reactions = m.reactions.or(old.reactions.take());
             m.member = m.member.or(old.member.take());
@@ -416,7 +442,9 @@ impl World {
     pub fn deleted(&mut self, channel: Id, message: Id) {
         let home = self.home(channel, message);
         let Some(t) = self.timelines.get_mut(&home) else { return };
-        t.touched.insert(message);
+        if t.loading {
+            t.touched.insert(message);
+        }
         if let Some(old) = t.held.get_mut(&message).filter(|old| !old.deleted) {
             *old = Message { id: old.id, channel_id: old.channel_id, author: old.author.clone(), deleted: true, webhook_id: old.webhook_id, ..Message::default() };
             if let Some(c) = self.channels.get_mut(&channel).filter(|_| channel != message) {
@@ -441,7 +469,9 @@ impl World {
         let home = self.home(channel, message);
         let mine = user == Some(self.me.id);
         let Some(t) = self.timelines.get_mut(&home) else { return };
-        t.touched.insert(message);
+        if t.loading {
+            t.touched.insert(message);
+        }
         let Some(m) = t.held.get_mut(&message).filter(|m| !m.deleted) else { return };
         let all = m.reactions.get_or_insert_default();
         match emoji {
@@ -476,6 +506,14 @@ impl World {
             }
             None => self.deleted(self.channel_of(place, id), id),
         }
+    }
+
+    /// What was shown may not be so, and can't be asked for now: it is fetched when next looked at.
+    pub fn stale(&mut self, place: Id) {
+        if let Some(t) = self.timelines.get_mut(&place) {
+            t.fetched = None;
+        }
+        self.news(place);
     }
 
     // --- history ---
@@ -592,6 +630,13 @@ impl World {
         missing.into_iter().filter(|p| t.asked.insert(*p)).collect()
     }
 
+    /// A post's first message couldn't be fetched, and may be asked for again.
+    pub fn unask(&mut self, forum: Id, post: Id) {
+        if let Some(t) = self.timelines.get_mut(&forum) {
+            t.asked.remove(&post);
+        }
+    }
+
     pub fn first_message(&mut self, forum: Id, m: Message) {
         self.learn(&m);
         self.timelines.entry(forum).or_default().held.entry(m.id).or_insert(m);
@@ -634,6 +679,9 @@ impl World {
         };
         let p = PermissionCalculator::new(guild, me, everyone, &roles).owner_id(owner)
             .in_channel(ChannelType::from(c.kind), &c.permission_overwrites);
+        // A timeout takes all but reading, except from who has every permission.
+        let timed_out = s.timeout_ms > now_ms() && !p.contains(Permissions::ADMINISTRATOR);
+        let p = if timed_out { p & (Permissions::VIEW_CHANNEL | Permissions::READ_MESSAGE_HISTORY) } else { p };
         let view = p.contains(Permissions::VIEW_CHANNEL);
         let open = s.available;
         let thread = self.channels.get(&place.id).filter(|c| c.is_thread());
@@ -662,7 +710,7 @@ impl World {
     }
 
     fn threads_in(&self, parent: Id) -> impl Iterator<Item = &Channel> {
-        self.channels.values().filter(move |c| c.is_thread() && c.parent_id == Some(parent))
+        self.threads.get(&parent).into_iter().flatten().filter_map(|t| self.channels.get(t))
     }
 
     // --- rows ---
@@ -928,19 +976,19 @@ impl World {
         let mut guilds: Vec<(&Id, &Server)> = self.guilds.iter().collect();
         guilds.sort_by_key(|(id, s)| (s.name.to_lowercase(), **id));
         guilds.into_iter().map(|(id, s)| {
-            let here = || self.channels.values().filter(|c| c.guild_id == Some(*id));
+            let here: Vec<&Channel> = self.channels.values().filter(|c| c.guild_id == Some(*id) && !c.is_thread()).collect();
             let ordered = |mut all: Vec<&Channel>| {
                 all.sort_by_key(|c| (c.position, c.id));
                 all.into_iter().map(|c| c.id.to_string()).collect::<Vec<String>>()
             };
-            let shown = |c: &&Channel| !c.is_thread() && self.place(&c.id.to_string()).is_ok();
-            let mut categories: Vec<&Channel> = here().filter(|c| c.is_category()).collect();
+            let shown: Vec<&Channel> = here.iter().copied().filter(|c| self.place(&c.id.to_string()).is_ok()).collect();
+            let mut categories: Vec<&Channel> = here.iter().copied().filter(|c| c.is_category()).collect();
             categories.sort_by_key(|c| (c.position, c.id));
             let known = |id: Option<Id>| id.is_some_and(|id| categories.iter().any(|c| c.id == id));
-            let mut sections = vec![Section { name: None, conversations: ordered(here().filter(shown).filter(|c| !known(c.parent_id)).collect()) }];
+            let mut sections = vec![Section { name: None, conversations: ordered(shown.iter().copied().filter(|c| !known(c.parent_id)).collect()) }];
             sections.extend(categories.iter().map(|category| Section {
                 name: Some(category.name.clone()),
-                conversations: ordered(here().filter(shown).filter(|c| c.parent_id == Some(category.id)).collect()),
+                conversations: ordered(shown.iter().copied().filter(|c| c.parent_id == Some(category.id)).collect()),
             }));
             sections.retain(|s| !s.conversations.is_empty());
             Space { id: id.to_string(), name: s.name.clone(), sections }
@@ -1127,7 +1175,9 @@ impl World {
 
     fn change(&mut self, place: Id, id: Id, change: impl FnOnce(&mut Message)) {
         if let Some(t) = self.timelines.get_mut(&place) {
-            t.touched.insert(id);
+            if t.loading {
+                t.touched.insert(id);
+            }
             t.held.get_mut(&id).map(change);
         }
         self.news(place);

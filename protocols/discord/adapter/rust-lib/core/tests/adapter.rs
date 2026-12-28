@@ -605,3 +605,125 @@ fn the_token_is_kept_privately() {
     }
     assert!(!std::fs::read_to_string(dir.0.join("account.json")).unwrap().contains("GabcdE"));
 }
+
+#[test]
+fn a_session_that_cannot_be_resumed_is_replaced() {
+    for code in [4007, 4009] {
+        let (fake, dir) = (club(), Dir::new());
+        let (a, _) = signed_in(&fake, &dir);
+        fake.held().close_resume = Some(code);
+        fake.cut(true);
+        fake.held().says(GENERAL, "meanwhile");
+        until("a new session", || (fake.held().identified == 2).then_some(()));
+        until("read", || texts(&all(&a, GENERAL)).contains(&"meanwhile".into()).then_some(()));
+        until("online", || (state(&a) == Some(AccountState::Online)).then_some(()));
+    }
+}
+
+#[test]
+fn sessions_that_end_at_once_come_ever_slower() {
+    let (fake, dir) = (club(), Dir::new());
+    fake.held().close = Some(4000);
+    let (a, _) = open(&fake, &dir);
+    a.sign_in(TOKEN).unwrap();
+    until("said", || matches!(state(&a), Some(AccountState::Offline(why)) if why.contains("keeps ending")).then_some(()));
+    assert_eq!(fake.held().identified, 2);
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(fake.held().identified, 2);
+}
+
+#[test]
+fn a_reset_token_is_not_tried_again() {
+    let (fake, dir) = (club(), Dir::new());
+    let (a, _) = signed_in(&fake, &dir);
+    {
+        let mut h = fake.held();
+        h.revoked = true;
+        h.requests.clear();
+        // Something new to fetch in several places.
+        for c in [GENERAL, NEWS, MUTE] {
+            h.post(c, ann(), now_ms(), false, json!({ "content": "new" }));
+        }
+        let guild = h.guild();
+        h.event("GUILD_CREATE", guild);
+    }
+    until("asked", || (fake.held().asked("GET") > 0).then_some(()));
+    std::thread::sleep(Duration::from_millis(500));
+    // As many as may be under way at once.
+    assert!(fake.held().requests.len() <= 4, "{}", fake.held().requests.len());
+    drop(a);
+}
+
+#[test]
+fn a_timeout_takes_writing_until_it_ends() {
+    let (fake, dir) = (club(), Dir::new());
+    let (a, heard) = signed_in(&fake, &dir);
+    all(&a, GENERAL);
+    let end = (now_ms() + 3000) * 1000;
+    let end = twilight_model::util::Timestamp::from_micros(end as i64).unwrap().iso_8601().to_string();
+    fake.held().event("GUILD_MEMBER_UPDATE", json!({ "guild_id": GUILD, "user": bot(), "nick": "Hurdler", "roles": ["700000000000000001"], "communication_disabled_until": end }));
+    until("timed out", || matches!(row(&a, GENERAL).state, ConversationState::ReadOnly(_)).then_some(()));
+    assert_eq!(a.act(BOT, GENERAL, say("x")).unwrap_err().code, Code::NotPossible);
+    assert!(all(&a, GENERAL).messages.iter().all(|m| m.can.is_empty()));
+    // Whatever was being fetched has come by then.
+    std::thread::sleep(Duration::from_millis(1000));
+    heard.0.lock().unwrap().clear();
+    assert!(matches!(row(&a, GENERAL).state, ConversationState::ReadOnly(_)));
+    until("told of its end", || heard.0.lock().unwrap().contains(&"list".into()).then_some(()));
+    assert_eq!(row(&a, GENERAL).state, ConversationState::Joined);
+}
+
+#[test]
+fn a_used_up_limit_is_not_run_into() {
+    let (fake, dir) = (club(), Dir::new());
+    let (a, _) = signed_in(&fake, &dir);
+    until("quiet", || Some(all(&a, GENERAL)));
+    std::thread::sleep(Duration::from_millis(300));
+    fake.held().used_up = Some(1.5);
+    send(&a, GENERAL, "one");
+    send(&a, GENERAL, "two");
+    let h = fake.held();
+    let times: Vec<Instant> = h.requests.iter().filter(|(_, r, _)| r.starts_with("POST")).map(|r| r.0).collect();
+    assert!(times.len() == 2 && times[1] - times[0] >= Duration::from_millis(1400), "{times:?}");
+}
+
+#[test]
+fn an_account_that_is_not_in_has_empty_lists() {
+    let (fake, dir) = (club(), Dir::new());
+    drop(signed_in(&fake, &dir));
+    let known = std::fs::read_to_string(dir.0.join("account.json")).unwrap();
+    std::fs::write(dir.0.join("account.json"), known.replace("\"keyring\"", "\"file\"")).unwrap();
+    let _ = std::fs::remove_file(dir.0.join("token"));
+    let (a, _) = open(&fake, &dir);
+    let empty = |a: &Adapter| (a.conversations(BOT).unwrap(), a.spaces(BOT).unwrap()) == (vec![], vec![]);
+    assert!(empty(&a));
+    until("shut", || matches!(a.accounts().unwrap()[0].state, AccountState::Attention(_)).then_some(()));
+    assert!(empty(&a));
+    assert_eq!(a.conversations("1").unwrap_err().code, Code::NotFound);
+}
+
+#[test]
+fn an_unseen_channels_name_is_not_made_up() {
+    let (fake, dir) = (club(), Dir::new());
+    let (a, _) = signed_in(&fake, &dir);
+    fake.held().says(GENERAL, &format!("see <#{SECRET}>"));
+    until("there", || texts(&all(&a, GENERAL)).contains(&"see #unknown channel".into()).then_some(()));
+}
+
+#[test]
+fn many_channels_are_listed_quickly() {
+    let (fake, dir) = (club(), Dir::new());
+    {
+        let mut h = fake.held();
+        for n in 0..5000u64 {
+            h.channel(&(830000000000000000 + n).to_string(), 0, "one of many", json!({ "parent_id": CATS }));
+            h.channel(&(840000000000000000 + n).to_string(), 11, "a thread", json!({ "parent_id": (830000000000000000 + n).to_string(), "thread_metadata": {} }));
+        }
+    }
+    let (a, _) = signed_in(&fake, &dir);
+    until("all there", || (a.conversations(BOT).unwrap().len() > 5000).then_some(()));
+    let began = Instant::now();
+    a.conversations(BOT).unwrap();
+    a.spaces(BOT).unwrap();
+    assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+}

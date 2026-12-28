@@ -3,6 +3,7 @@
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -53,6 +54,8 @@ pub struct Api {
     waits: Mutex<HashMap<String, Instant>>,
     /// Told when Discord makes us wait, and for how long.
     limited: Box<dyn Fn(Duration) + Send + Sync>,
+    /// The bot was disconnected or its token refused: nothing more is asked. Discord shuts out who goes on.
+    ended: AtomicBool,
 }
 
 struct Reply {
@@ -72,11 +75,16 @@ impl Api {
             agent: config.build().into(),
             waits: Mutex::default(),
             limited: Box::new(limited),
+            ended: AtomicBool::new(false),
         })
     }
 
     pub fn token(&self) -> &str {
         &self.token
+    }
+
+    pub fn end(&self, ended: bool) {
+        self.ended.store(ended, Ordering::Relaxed);
     }
 
     pub async fn get<T: DeserializeOwned>(self: &Arc<Self>, path: &str) -> Result<T, Fail> {
@@ -98,6 +106,9 @@ impl Api {
         let repeatable = method != "POST" || body.as_ref().is_some_and(|b| b.get("enforce_nonce").is_some());
         let mut tries = 0;
         loop {
+            if self.ended.load(Ordering::Relaxed) {
+                return Err(Fail::Token);
+            }
             let until = {
                 let waits = self.waits.lock().unwrap();
                 waits.get("").max(waits.get(&limit)).copied()
@@ -131,7 +142,10 @@ impl Api {
                     let answer: Value = serde_json::from_str(&r.body).unwrap_or_default();
                     return match r.status {
                         200..300 => Ok(answer),
-                        401 => Err(Fail::Token),
+                        401 => {
+                            self.end(true);
+                            Err(Fail::Token)
+                        }
                         status => Err(Fail::Refused(status, answer["code"].as_u64().unwrap_or_default())),
                     };
                 }

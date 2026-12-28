@@ -8,6 +8,7 @@ use crate::saved::{self, Known};
 use crate::secrets::{self, TokenIn};
 use crate::session::{Session, tls};
 use crate::wire::{Id, User};
+use crate::world::World;
 use crate::Events;
 use hurdling_cats_interface::{Message, Sender, Window, contract::*};
 use serde::{Deserialize, Serialize};
@@ -155,6 +156,16 @@ impl Adapter {
         }
     }
 
+    /// Empty while the bot is being signed in or can't be: `accounts` says why, and the hub would take an error
+    /// for the adapter having stopped.
+    fn listed<T>(&self, account: &str, f: impl FnOnce(&World) -> Vec<T>) -> Result<Vec<T>> {
+        match self.session(account) {
+            Ok(s) => Ok(s.world(f)),
+            Err(e) if e.code == Code::Unavailable => Ok(vec![]),
+            Err(e) => Err(e),
+        }
+    }
+
     /// The hub read our chats, so it is connected.
     pub fn hub_reads(&self) {
         self.inner.lock().hub_read = Some(Instant::now());
@@ -210,6 +221,9 @@ impl Adapter {
     /// Connects again, after the person changed what was wrong.
     pub fn retry(&self) -> Result<()> {
         let mut state = self.inner.lock();
+        if state.busy {
+            return Err(Error::new(Code::NotPossible, "Something else is still being done."));
+        }
         match &state.phase {
             Phase::In(_, s) => {
                 let s = s.clone();
@@ -300,12 +314,14 @@ impl Inner {
         };
         if before.is_some_and(|id| id != user.id) {
             self.forget().await?;
-        } else if let Phase::In(_, s) = &self.lock().phase {
-            s.stop();
         }
         let token_in = secrets::keep(&self.dir, &user.id.to_string(), &token).await?;
         let known = Known { user, application: application.id, token_in };
         saved::write(&self.dir.join("account.json"), &known).map_err(|e| format!("The account can't be saved: {e}"))?;
+        // Only now, so that the old one goes on if the new token can't be kept.
+        if let Phase::In(_, s) = &self.lock().phase {
+            s.stop();
+        }
         let account = known.user.id;
         let session = Session::start(&self.base, &token, &known, self.dir.join("state.json"), self.events.clone(), rt);
         self.lock().phase = Phase::In(known, session);
@@ -324,7 +340,7 @@ impl Inner {
         };
         self.lock().keyring = Some(known.token_in == TokenIn::Keyring);
         self.announce(known.user.id);
-        for file in ["account.json", "state.json"] {
+        for file in ["account.json", "state.json", "token.new"] {
             let _ = fs::remove_file(self.dir.join(file));
         }
         let gone = secrets::delete(&self.dir, &known.user.id.to_string(), known.token_in).await;
@@ -353,11 +369,11 @@ impl Provider for Adapter {
     }
 
     fn conversations(&self, account: &str) -> Result<Vec<Conversation>> {
-        Ok(self.session(account)?.world(|w| w.conversations()))
+        self.listed(account, World::conversations)
     }
 
     fn spaces(&self, account: &str) -> Result<Vec<Space>> {
-        Ok(self.session(account)?.world(|w| w.spaces()))
+        self.listed(account, World::spaces)
     }
 
     fn threads(&self, account: &str, conversation: &str) -> Result<Vec<Message>> {

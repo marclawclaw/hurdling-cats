@@ -46,6 +46,14 @@ pub struct Held {
     /// Close the gateway with this code after identifying.
     pub close: Option<u16>,
     pub starts_left: u32,
+    /// Close the gateway with this code when it is asked to resume.
+    pub close_resume: Option<u16>,
+    /// The token was reset.
+    pub revoked: bool,
+    /// When the bot's timeout ends.
+    pub timeout: Option<String>,
+    /// Say with the next answer that its limit is used up for so many seconds.
+    pub used_up: Option<f32>,
     /// Answer the next requests whose method and path begin so with a status and a body.
     pub answers: Vec<(String, u16, Value)>,
     /// Do what the next POST asks for, and never say so.
@@ -104,9 +112,18 @@ impl Held {
         self.messages.get_mut(channel)?.iter_mut().find(|m| m["id"] == id)
     }
 
-    fn guild(&self) -> Value {
+    pub fn guild(&self) -> Value {
         let (threads, channels): (Vec<Value>, Vec<Value>) =
             self.channels.values().filter(|c| c["guild_id"] == GUILD).cloned().partition(|c| c["type"].as_u64() >= Some(10) && c["type"].as_u64() <= Some(12));
+        let channels: Vec<Value> = channels.into_iter().map(|mut c| {
+            // Discord leaves this out here, and tells next to nothing of channels the bot can't see.
+            c.as_object_mut().unwrap().remove("guild_id");
+            let denied = |o: &Value| o["id"] == GUILD && o["deny"].as_str().unwrap().parse::<u64>().unwrap() & 1 << 10 != 0;
+            if c["permission_overwrites"].as_array().unwrap().iter().any(denied) {
+                (c["name"], c["flags"], c["last_message_id"]) = (json!("___hidden___"), json!(1 << 17), Value::Null);
+            }
+            c
+        }).collect();
         let threads: Vec<Value> = threads.into_iter().filter(|t| t["thread_metadata"]["archived"] != true).collect();
         json!({
             "id": GUILD, "name": "Cat club", "owner_id": ANN, "joined_at": "2020-01-01T00:00:00.000000+00:00",
@@ -114,7 +131,7 @@ impl Held {
                 { "id": GUILD, "name": "@everyone", "permissions": self.everyone.to_string() },
                 { "id": "700000000000000001", "name": "herders", "permissions": "0" },
             ],
-            "members": [{ "user": bot(), "nick": "Hurdler", "roles": ["700000000000000001"] }],
+            "members": [{ "user": bot(), "nick": "Hurdler", "roles": ["700000000000000001"], "communication_disabled_until": self.timeout }],
             "channels": channels, "threads": threads,
         })
     }
@@ -183,7 +200,7 @@ impl Fake {
                         2 => {
                             let mut h = self.held();
                             h.identified += 1;
-                            let code = if v["d"]["token"] != format!("Bot {TOKEN}") { Some(4004) } else { h.close };
+                            let code = if h.revoked || v["d"]["token"] != format!("Bot {TOKEN}") { Some(4004) } else { h.close };
                             if let Some(code) = code {
                                 ws.close(Some(CloseFrame { code: code.into(), reason: "".into() })).ok()?;
                                 while ws.read().is_ok() {}
@@ -199,6 +216,11 @@ impl Fake {
                         }
                         6 => {
                             let mut h = self.held();
+                            if let Some(code) = h.close_resume {
+                                ws.close(Some(CloseFrame { code: code.into(), reason: "".into() })).ok()?;
+                                while ws.read().is_ok() {}
+                                return None;
+                            }
                             if h.session.is_none() || v["d"]["session_id"] != *h.session.as_ref().unwrap() {
                                 drop(h);
                                 say(&mut ws, json!({ "op": 9, "d": false }))?;
@@ -237,8 +259,8 @@ impl Fake {
             head.push(byte[0]);
         }
         let head = String::from_utf8(head).unwrap();
-        let length = head.to_lowercase().lines().find_map(|l| l.strip_prefix("content-length: ")?.parse().ok()).unwrap_or(0);
-        let mut body = vec![0; length];
+        let length: Option<usize> = head.to_lowercase().lines().find_map(|l| l.strip_prefix("content-length: ")?.parse().ok());
+        let mut body = vec![0; length.unwrap_or(0)];
         c.read_exact(&mut body).ok()?;
         let body: Value = serde_json::from_slice(&body).unwrap_or_default();
         let mut line = head.lines().next()?.split(' ');
@@ -249,16 +271,37 @@ impl Fake {
         let canned = h.answers.iter().position(|(p, ..)| format!("{method} {path}").starts_with(p.as_str()));
         let (status, reply) = match canned.map(|i| h.answers.remove(i)) {
             Some((_, status, reply)) => (status, reply),
-            None if !authorized => (401, json!({ "message": "401: Unauthorized", "code": 0 })),
+            None if matches!(method.as_str(), "POST" | "PUT" | "PATCH") && length.is_none() => (411, Value::Null),
+            None if h.revoked || !authorized => (401, json!({ "message": "401: Unauthorized", "code": 0 })),
             None => rest(&mut h, &method, &path, body, gateway).unwrap_or((404, json!({ "message": "Unknown", "code": 10003 }))),
         };
         if method == "POST" && std::mem::take(&mut h.swallow) {
             return None;
         }
+        let limit = h.used_up.take().map(|s| format!("x-ratelimit-remaining: 0\r\nx-ratelimit-reset-after: {s:.3}\r\n")).unwrap_or_default();
         drop(h);
         let text = if status == 204 { String::new() } else { reply.to_string() };
-        write!(c, "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}", text.len()).ok()
+        write!(c, "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{limit}content-length: {}\r\nconnection: close\r\n\r\n{text}", text.len()).ok()
     }
+}
+
+/// A message as the REST API gives it: without what only the gateway adds, and with the thread it has.
+fn over_http(h: &Held, m: &Value) -> Value {
+    let mut m = m.clone();
+    for field in ["guild_id", "member"] {
+        m.as_object_mut().unwrap().remove(field);
+    }
+    let thread = h.channels.get(m["id"].as_str().unwrap()).filter(|_| m["id"] != m["channel_id"]);
+    if let Some(t) = thread {
+        m["thread"] = t.clone();
+    }
+    m
+}
+
+/// What Discord takes as a message's text, and never a way to notify everyone.
+fn check(message: &Value) -> bool {
+    assert_eq!(message["allowed_mentions"], json!({ "parse": ["users"], "replied_user": true }));
+    message["content"].as_str().is_some_and(|t| !t.trim().is_empty() && t.chars().count() <= 2000)
 }
 
 fn rest(h: &mut Held, method: &str, path: &str, body: Value, gateway: &str) -> Option<(u16, Value)> {
@@ -288,11 +331,20 @@ fn rest(h: &mut Held, method: &str, path: &str, body: Value, gateway: &str) -> O
             let mut older: Vec<Value> = all.into_iter().filter(|m| m["id"].as_str().unwrap().parse::<u64>().unwrap() < before).collect();
             older.sort_by_key(|m| std::cmp::Reverse(m["id"].as_str().unwrap().parse::<u64>().unwrap()));
             older.truncate(limit);
-            ok(older.into())
+            // Nobody is told the nonce later on.
+            ok(older.iter().map(|m| {
+                let mut m = over_http(h, m);
+                m.as_object_mut().unwrap().remove("nonce");
+                m
+            }).collect())
         }
         ("POST", ["channels", c, "messages"]) => {
-            if let Some(old) = h.messages.get(*c).into_iter().flatten().find(|m| m["nonce"].is_string() && m["nonce"] == body["nonce"]) {
-                return ok(old.clone());
+            if !check(&body) || body["nonce"].as_str().is_some_and(|n| n.len() > 25) {
+                return Some((400, json!({ "code": 50035 })));
+            }
+            let same = |m: &&Value| body["enforce_nonce"] == true && m["nonce"].is_string() && m["nonce"] == body["nonce"];
+            if let Some(old) = h.messages.get(*c).into_iter().flatten().find(same) {
+                return ok(over_http(h, old));
             }
             let mut more = json!({ "content": body["content"], "nonce": body["nonce"] });
             if let Some(to) = body["message_reference"]["message_id"].as_str() {
@@ -301,17 +353,24 @@ fn rest(h: &mut Held, method: &str, path: &str, body: Value, gateway: &str) -> O
                 more["referenced_message"] = h.find(c, to).map_or(Value::Null, |m| m.clone());
             }
             let id = h.post(c, bot(), now_ms(), true, more);
-            ok(h.find(c, &id)?.clone())
+            let m = h.find(c, &id)?.clone();
+            ok(over_http(h, &m))
         }
-        ("GET", ["channels", c, "messages", m]) => ok(h.find(c, m)?.clone()),
+        ("GET", ["channels", c, "messages", m]) => {
+            let m = h.find(c, m)?.clone();
+            ok(over_http(h, &m))
+        }
         ("PATCH", ["channels", c, "messages", m]) => {
+            if !check(&body) {
+                return Some((400, json!({ "code": 50035 })));
+            }
             let m = h.find(c, m)?;
             m["content"] = body["content"].clone();
             m["edited_timestamp"] = json!("2026-01-01T00:00:00.000000+00:00");
             let mut told = m.clone();
             told.as_object_mut().unwrap().remove("reactions");
             h.event("MESSAGE_UPDATE", told.clone());
-            ok(told)
+            ok(over_http(h, &told))
         }
         ("DELETE", ["channels", c, "messages", m]) => {
             h.find(c, m)?;
@@ -335,11 +394,15 @@ fn rest(h: &mut Held, method: &str, path: &str, body: Value, gateway: &str) -> O
             ok(h.channels[*m].clone())
         }
         ("POST", ["channels", c, "threads"]) => {
+            if !check(&body["message"]) {
+                return Some((400, json!({ "code": 50035 })));
+            }
             let id = h.id_at(now_ms());
             thread(h, c, &id, body["name"].as_str()?, 11);
             h.post(&id, bot(), 0, true, json!({ "id": id, "content": body["message"]["content"] }));
             let mut post = h.channels[&id].clone();
-            post["message"] = h.find(&id, &id)?.clone();
+            let first = h.find(&id, &id)?.clone();
+            post["message"] = over_http(h, &first);
             Some((201, post))
         }
         ("GET", ["channels", c, "threads", "archived", "public"]) => {
