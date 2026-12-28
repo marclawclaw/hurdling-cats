@@ -72,6 +72,10 @@ impl HurdlingCatsLogosModule for Logos {
         self.answer(HUB, |a| a.conversations(&account))
     }
 
+    fn spaces(&self, account: String) -> String {
+        self.answer(HUB, |a| a.spaces(&account))
+    }
+
     fn members(&self, account: String, conversation: String) -> String {
         self.answer(HUB, |a| a.members(&account, &conversation))
     }

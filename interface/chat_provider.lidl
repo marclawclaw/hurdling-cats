@@ -1,9 +1,10 @@
 module chat_provider {
-  version "0.1.0"
-  description "hurdling_cats.chat_provider/0.1: one protocol's chats. Every reply is JSON, {\"ok\": value} or {\"error\": {code, message}}; the types are in src/contract.rs"
+  version "0.2.0"
+  description "hurdling_cats.chat_provider/0.2: one protocol's chats. Every reply is JSON, {\"ok\": value} or {\"error\": {code, message}}; the types are in src/contract.rs"
   method provider_info() -> tstr
   method accounts() -> tstr
   method conversations(account: tstr) -> tstr
+  method spaces(account: tstr) -> tstr
   method members(account: tstr, conversation: tstr) -> tstr
   method window(account: tstr, conversation: tstr, before: tstr, limit: int) -> tstr
   method act(account: tstr, conversation: tstr, action_json: tstr) -> tstr

@@ -19,6 +19,7 @@ impl Default for Module {
                 protocol: "Mock 2".into(),
                 address: "@me:mock2".into(),
                 settings_app: "hurdling_cats_mock2_ui".into(),
+                marks_unread: false,
             };
         }
         let mock = Mock::new(config);
@@ -50,6 +51,10 @@ impl HurdlingCatsMockModule for Module {
 
     fn conversations(&mut self, account: String) -> String {
         contract::write(self.0.conversations(&account))
+    }
+
+    fn spaces(&mut self, account: String) -> String {
+        contract::write(self.0.spaces(&account))
     }
 
     fn members(&mut self, account: String, conversation: String) -> String {
@@ -101,7 +106,7 @@ impl HurdlingCatsMockModule for Module {
     }
 
     fn configure(&mut self, protocol: String, address: String, settings_app: String) -> String {
-        self.0.configure(Config { protocol, address, settings_app });
+        self.0.configure(Config { protocol, address, settings_app, ..Config::default() });
         done()
     }
 

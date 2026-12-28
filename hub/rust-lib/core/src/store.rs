@@ -3,7 +3,7 @@
 use hurdling_cats_interface::contract::{Code, Error, Info, Result};
 use hurdling_cats_interface::hub::{Mark, Place};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -14,6 +14,9 @@ pub struct Saved {
     pub adapters: BTreeMap<String, Info>,
     #[serde(with = "pairs")]
     pub marks: BTreeMap<Place, Mark>,
+    /// Marked unread, where the protocol can't remember that.
+    #[serde(default)]
+    pub unread: BTreeSet<Place>,
 }
 
 /// JSON keys are strings, and a `Place` is not.

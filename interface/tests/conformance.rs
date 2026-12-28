@@ -23,6 +23,9 @@ enum Fault {
     OffersWithoutActing,
     EditDoesNothing,
     RetriesAnything,
+    HidesAChannel,
+    ListsThreads,
+    ThreadsLeak,
 }
 
 struct Broken {
@@ -51,7 +54,20 @@ impl Provider for Broken {
         if self.fault == Fault::SameConversationTwice {
             all.push(all[0].clone());
         }
+        match self.fault {
+            Fault::HidesAChannel => all.retain(|c| c.id != "general"),
+            Fault::ListsThreads => {
+                let root = &self.mock.window(ACCOUNT, "general", None, 9)?.messages[0];
+                let id = root.thread.as_ref().unwrap().conversation.clone();
+                all.push(Conversation { id, ..all[0].clone() });
+            }
+            _ => {}
+        }
         Ok(all)
+    }
+
+    fn spaces(&self, account: &str) -> Result<Vec<Space>> {
+        self.mock.spaces(account)
     }
 
     fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
@@ -104,6 +120,10 @@ impl Provider for Broken {
             (Fault::OffersWithoutActing, Action::Edit { .. }) => {
                 return Err(Error::new(Code::NotPossible, "no"));
             }
+            // Every send goes to the conversation, whatever thread it was for.
+            (Fault::ThreadsLeak, Action::Send { .. }) => {
+                return self.mock.act(account, conversation.split('/').next().unwrap(), action);
+            }
             (Fault::EditDoesNothing, Action::Edit { text, .. }) => text.clear(),
             (Fault::RetriesAnything, Action::Retry { .. }) => return Ok(None),
             _ => {}
@@ -133,7 +153,7 @@ impl Provider for Broken {
 fn the_mock_passes() {
     let mock = Mock::default();
     assert_eq!(suite::reading(&mock), Ok(()));
-    for conversation in ["direct", "group"] {
+    for conversation in ["direct", "group", "general"] {
         assert_eq!(suite::sending(&mock, ACCOUNT, conversation), Ok(()));
     }
     let new = mock.open_chat(ACCOUNT, "@carol:mock").unwrap();
@@ -167,6 +187,8 @@ catches! {
     no_maximum: NoMaximum, limits, "more than 200";
     wrong_code_for_unknown: WrongCodeForUnknown, not_found, "wanted NotFound";
     empty_for_unknown_account: EmptyForUnknownAccount, not_found, "unknown account";
+    hides_a_channel: HidesAChannel, spaces, "not listed";
+    lists_threads: ListsThreads, threads, "listed as a conversation";
     offers_where_closed: OffersWhereClosed, closed_offer_nothing, "not joined";
 }
 
@@ -184,5 +206,6 @@ catches_sending! {
     acts_without_offering: ActsWithoutOffering, can_matches_act, "but it succeeded";
     offers_without_acting: OffersWithoutActing, can_matches_act, "which can offers";
     edit_does_nothing: EditDoesNothing, can_matches_act, "still reads";
+    threads_leak: ThreadsLeak, thread, "not in the next window";
     retries_anything: RetriesAnything, can_matches_act, "didn't fail";
 }

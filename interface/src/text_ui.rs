@@ -30,6 +30,9 @@ pub fn render(w: &Window) -> String {
         for r in &m.reactions {
             out += &format!(" [{} {}{}]", r.emoji, r.count, if r.mine { "*" } else { "" });
         }
+        if let Some(t) = &m.thread {
+            out += &format!(" [thread: {}, {} new]", t.count, t.unread);
+        }
         match &m.sent {
             Some(Sent::Queued) => out += " ...",
             Some(Sent::HandedOff) => out += " ?",
@@ -43,6 +46,7 @@ pub fn render(w: &Window) -> String {
             Can::Edit => "edit",
             Can::Delete => "delete",
             Can::React => "react",
+            Can::Thread => "thread",
         }).collect();
         if !can.is_empty() {
             out += &format!("   ({})", can.join(", "));

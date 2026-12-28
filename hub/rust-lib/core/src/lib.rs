@@ -12,7 +12,7 @@ use hurdling_cats_interface::hub::*;
 use hurdling_cats_interface::{Sender, Window, check};
 use link::{Link, View};
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -203,17 +203,18 @@ impl Hub {
     }
 
     pub fn conversations(&self) -> Vec<Listed> {
-        let (links, marks) = {
+        let (links, marks, unread) = {
             let state = lock(&self.0.state);
-            (state.links.values().cloned().collect::<Vec<_>>(), state.saved.marks.clone())
+            (state.links.values().cloned().collect::<Vec<_>>(), state.saved.marks.clone(), state.saved.unread.clone())
         };
         let mut all = Vec::new();
         for link in links {
             let View { info, conversations, .. } = link.view();
             for (account, list) in conversations {
-                all.extend(list.into_iter().map(|conversation| {
+                all.extend(list.into_iter().map(|mut conversation| {
                     let place =
                         Place { module: link.module.clone(), account: account.clone(), conversation: conversation.id.clone() };
+                    conversation.marked_unread |= unread.contains(&place);
                     let mark = marks.get(&place).cloned().unwrap_or_default();
                     Listed { place, protocol: info.protocol.clone(), conversation, mark }
                 }));
@@ -223,6 +224,22 @@ impl Hub {
         all.sort_by(|a, b| {
             (!a.mark.pinned, newest(a), &a.place).cmp(&(!b.mark.pinned, newest(b), &b.place))
         });
+        all
+    }
+
+    /// Channels a space names but doesn't list are left out.
+    pub fn spaces(&self) -> Vec<ListedSpace> {
+        let mut all = Vec::new();
+        for link in self.links() {
+            let View { info, conversations, spaces, .. } = link.view();
+            for (account, spaces) in spaces {
+                let listed: HashSet<&str> = conversations.get(&account).into_iter().flatten().map(|c| c.id.as_str()).collect();
+                all.extend(spaces.into_iter().map(|mut space| {
+                    space.sections.iter_mut().for_each(|s| s.conversations.retain(|id| listed.contains(id.as_str())));
+                    ListedSpace { module: link.module.clone(), account: account.clone(), protocol: info.protocol.clone(), space }
+                }));
+            }
+        }
         all
     }
 
@@ -242,7 +259,38 @@ impl Hub {
     }
 
     pub fn act(&self, place: &Place, action: Action) -> Result<Option<String>> {
-        self.link(&place.module)?.call(|p| p.act(&place.account, &place.conversation, action))
+        let marks = match action {
+            Action::MarkUnread { on } => Some(on),
+            Action::MarkRead { .. } => Some(false),
+            _ => None,
+        };
+        let local = matches!(action, Action::MarkUnread { .. });
+        let done = self.link(&place.module)?.call(|p| p.act(&place.account, &place.conversation, action));
+        let Some(on) = marks else { return done };
+        match &done {
+            Ok(_) => self.mark_unread(place, false)?,
+            // The protocol has no such mark, or can't be told now.
+            Err(e) if local && (e.code == Code::NotPossible || on && e.code == Code::Unavailable) => {
+                self.mark_unread(place, on)?;
+                return Ok(None);
+            }
+            Err(_) => {}
+        }
+        done
+    }
+
+    fn mark_unread(&self, place: &Place, on: bool) -> Result<()> {
+        {
+            let mut state = lock(&self.0.state);
+            if state.saved.unread.contains(place) == on {
+                return Ok(());
+            }
+            state.save(&self.0.store, |s| {
+                if on { s.unread.insert(place.clone()) } else { s.unread.remove(place) };
+            })?;
+        }
+        (self.0.emit)(Event::ConversationsChanged);
+        Ok(())
     }
 
     pub fn open_chat(&self, module: &str, account: &str, address: &str) -> Result<Place> {

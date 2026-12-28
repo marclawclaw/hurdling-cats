@@ -6,12 +6,17 @@
 //! listener or the adapter is down are lost, so read everything again when either comes back.
 //!
 //! In the LIDL, an empty `before` asks for the newest messages.
+//!
+//! A thread is a conversation of its own that `conversations` leaves out. Its id is in the `Message::thread`
+//! of the message it hangs from, and works wherever a conversation's does: `window`, `act`, `members` and
+//! the `changed` event. Its window leaves out the message it hangs from, and the parent's leaves out the
+//! thread's. A thread's `changed` goes with one for its parent, whose summary of it is now old.
 
 use crate::{Sender, Window};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// The contract's version. While it is 0.x, hub and adapter must agree on the first two numbers.
-pub const VERSION: &str = "0.1.0";
+pub const VERSION: &str = "0.2.0";
 
 /// The most messages one window holds. A larger `limit` is treated as this.
 pub const MAX_WINDOW: u32 = 200;
@@ -24,13 +29,17 @@ pub trait Provider: Send + Sync {
     fn info(&self) -> Result<Info>;
     fn accounts(&self) -> Result<Vec<Account>>;
     fn conversations(&self, account: &str) -> Result<Vec<Conversation>>;
+    /// The spaces the account is in, in the order the protocol shows them. Empty where it has none.
+    fn spaces(&self, account: &str) -> Result<Vec<Space>>;
     fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>>;
     /// The newest `limit` messages, or the newest that come before the message `before`.
     fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window>;
-    /// `Send` answers with the new message's key, which is in the next window. The rest answer `None`.
+    /// `Send` answers with the new message's key, which is in the next window, and `Thread` with the
+    /// thread's conversation id. The rest answer `None`.
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>>;
     /// Starts or finds the direct chat with an address, or joins the room it names. Answers its id.
     fn open_chat(&self, account: &str, address: &str) -> Result<String>;
+    /// Also how a `Joinable` conversation is joined.
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()>;
     /// Also how an invite is declined.
     fn leave(&self, account: &str, conversation: &str) -> Result<()>;
@@ -72,15 +81,49 @@ pub enum AccountState {
 pub struct Conversation {
     pub id: String,
     pub name: String,
-    pub direct: bool,
+    pub kind: Kind,
     pub state: ConversationState,
     /// Who can read this chat, in the protocol's own words: "End-to-end encrypted".
     pub security: String,
+    /// New messages, without those in threads.
     pub unread: u32,
+    /// How many of the new messages are for us in particular, threads included. Every one in a direct chat.
+    pub mentions: u32,
+    /// How many threads have new messages.
+    pub unread_threads: u32,
+    /// The person marked it to come back to, here or in another client of the protocol.
+    pub marked_unread: bool,
     /// When something last happened. Orders the merged list.
     pub activity_ms: u64,
     /// One line of the newest message.
     pub preview: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// With one person.
+    Direct,
+    /// Among people who were each let in.
+    Group,
+    /// In a space, or open to anyone.
+    Channel,
+}
+
+/// A named collection of channels, such as a Matrix space or a Discord server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Space {
+    pub id: String,
+    pub name: String,
+    pub sections: Vec<Section>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Section {
+    /// `None` for the channels directly in the space.
+    pub name: Option<String>,
+    /// Ids from `conversations`, in order. One may be in several spaces.
+    pub conversations: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +133,8 @@ pub enum ConversationState {
     Joined,
     /// Someone invited us. There may be nothing to read before accepting.
     Invited,
+    /// In one of our spaces, and open to us, but not joined.
+    Joinable,
     /// Can only be read, and why.
     ReadOnly(String),
 }
@@ -111,8 +156,13 @@ pub enum Action {
     Delete { key: String },
     /// Adds our reaction, or takes it away.
     React { key: String, emoji: String, on: bool },
-    /// Everything up to this message has been seen.
+    /// Everything up to this message has been seen. Takes away `marked_unread`.
     MarkRead { key: String },
+    /// Sets `marked_unread`, for the person's other clients to see. `NotPossible` where the protocol has no
+    /// such thing; the hub then remembers it itself.
+    MarkUnread { on: bool },
+    /// Finds the thread on this message, or names the one its first `Send` will start. Tells nobody.
+    Thread { key: String },
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

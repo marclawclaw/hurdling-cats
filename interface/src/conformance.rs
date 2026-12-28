@@ -16,12 +16,12 @@ const UNKNOWN: &str = "conformance-no-such-id";
 
 /// Every check that only reads. Answers all that failed.
 pub fn reading(p: &dyn Provider) -> std::result::Result<(), Vec<String>> {
-    collect([info(p), ids(p), paging(p), limits(p), not_found(p), closed_offer_nothing(p)])
+    collect([info(p), ids(p), paging(p), limits(p), not_found(p), closed_offer_nothing(p), spaces(p), threads(p)])
 }
 
 /// Every check that sends. The conversation must be joined.
 pub fn sending(p: &dyn Provider, account: &str, conversation: &str) -> std::result::Result<(), Vec<String>> {
-    collect([send_once(p, account, conversation), can_matches_act(p, account, conversation)])
+    collect([send_once(p, account, conversation), can_matches_act(p, account, conversation), thread(p, account, conversation)])
 }
 
 fn collect<const N: usize>(checks: [Check; N]) -> std::result::Result<(), Vec<String>> {
@@ -73,6 +73,38 @@ pub fn ids(p: &dyn Provider) -> Check {
     let mut seen = HashSet::new();
     for (a, c) in everything(p)? {
         ensure!(!c.id.is_empty() && seen.insert((a.clone(), c.id.clone())), "conversations({a}): id {:?} is empty or used twice", c.id);
+    }
+    Ok(())
+}
+
+/// Spaces name conversations that are listed.
+pub fn spaces(p: &dyn Provider) -> Check {
+    for a in p.accounts().context("accounts")? {
+        let a = a.id.as_str();
+        let listed: HashSet<String> = p.conversations(a).context("conversations")?.into_iter().map(|c| c.id).collect();
+        let mut seen = HashSet::new();
+        for s in p.spaces(a).context(format_args!("spaces({a})"))? {
+            ensure!(!s.id.is_empty() && seen.insert(s.id.clone()), "spaces({a}): id {:?} is empty or used twice", s.id);
+            for id in s.sections.iter().flat_map(|s| &s.conversations) {
+                ensure!(listed.contains(id), "spaces({a}): {} has {id:?}, which is not listed", s.id);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Threads can be read, and are left out of the list.
+pub fn threads(p: &dyn Provider) -> Check {
+    let all = everything(p)?;
+    for (a, c) in &all {
+        for m in newest(p, a, &c.id)?.messages {
+            let Some(t) = m.thread else { continue };
+            let at = format!("{a}/{}: the thread on {}", c.id, m.key);
+            ensure!(t.count > 0, "{at} has no replies");
+            ensure!(!all.iter().any(|(b, c)| (a, &t.conversation) == (b, &c.id)), "{at} is listed as a conversation");
+            let w = newest(p, a, &t.conversation).map_err(|e| format!("{at}: {e}"))?;
+            ensure!(w.messages.iter().all(|r| r.key != m.key), "{at} repeats the message it hangs from");
+        }
     }
     Ok(())
 }
@@ -147,6 +179,7 @@ pub fn not_found(p: &dyn Provider) -> Check {
     let nf = Code::NotFound;
     let mark = || Action::MarkRead { key: UNKNOWN.into() };
     expect_code(p.conversations(UNKNOWN), nf, "conversations of an unknown account")?;
+    expect_code(p.spaces(UNKNOWN), nf, "spaces of an unknown account")?;
     expect_code(p.open_chat(UNKNOWN, UNKNOWN), nf, "open_chat on an unknown account")?;
     for a in p.accounts().context("accounts")? {
         let a = a.id.as_str();
@@ -188,6 +221,7 @@ fn say(text: &str, reply_to: Option<&str>) -> Action {
     Action::Send { text: text.into(), reply_to: reply_to.map(Into::into), request: unique() }
 }
 
+/// The newest messages, checked.
 fn newest(p: &dyn Provider, account: &str, conversation: &str) -> std::result::Result<Window, String> {
     let w = p.window(account, conversation, None, MAX_WINDOW).context("window")?;
     check::window(&w)?;
@@ -263,7 +297,7 @@ pub fn can_matches_act(p: &dyn Provider, account: &str, conversation: &str) -> C
 }
 
 fn refused(p: &dyn Provider, account: &str, conversation: &str, m: &Message) -> Check {
-    for can in [Can::Reply, Can::Edit, Can::Delete, Can::React] {
+    for can in [Can::Reply, Can::Edit, Can::Delete, Can::React, Can::Thread] {
         if m.can.contains(&can) {
             continue;
         }
@@ -273,10 +307,30 @@ fn refused(p: &dyn Provider, account: &str, conversation: &str, m: &Message) -> 
             Can::Edit => Action::Edit { key, text: "conformance: edit".into() },
             Can::Delete => Action::Delete { key },
             Can::React => Action::React { key, emoji: "👍".into(), on: true },
+            Can::Thread => Action::Thread { key },
         };
         let what = format!("{} doesn't offer {can:?}", m.key);
         expect_code(p.act(account, conversation, action), Code::NotPossible, &what)?;
     }
+    Ok(())
+}
+
+/// Where a thread is offered, a reply in it stays out of the conversation and shows on its message.
+pub fn thread(p: &dyn Provider, account: &str, conversation: &str) -> Check {
+    let (a, c) = (account, conversation);
+    let root = send_and_read(p, a, c, say("conformance: thread", None))?;
+    if !root.can.contains(&Can::Thread) {
+        return Ok(());
+    }
+    let open = Action::Thread { key: root.key.clone() };
+    let id = p.act(a, c, open.clone()).context("thread, which can offers")?.ok_or("thread: answered no id")?;
+    ensure!(p.act(a, c, open).context("thread again")?.as_ref() == Some(&id), "thread: asking twice answers two ids");
+    ensure!(newest(p, a, &id)?.messages.is_empty(), "thread: a new one is not empty");
+    let reply = send_and_read(p, a, &id, say("conformance: in a thread", None))?;
+    ensure!(!reply.can.contains(&Can::Thread), "thread: offers a thread in a thread");
+    ensure!(find(p, a, c, &reply.key)?.is_none(), "thread: its reply is in the conversation too");
+    let t = find(p, a, c, &root.key)?.ok_or("thread: its message is gone")?.thread.ok_or("thread: not shown on its message")?;
+    ensure!((&t.conversation, t.count) == (&id, 1), "thread: its message shows {t:?}, wanted {id:?} with 1 reply");
     Ok(())
 }
 

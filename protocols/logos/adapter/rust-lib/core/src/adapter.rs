@@ -258,6 +258,7 @@ impl State {
             edited: false,
             reactions: vec![],
             sent: m.from_self.then_some(if m.delivered { Sent::Delivered } else { Sent::HandedOff }),
+            thread: None,
             can: vec![],
         }
     }
@@ -301,10 +302,13 @@ impl State {
         Conversation {
             id: c.info.id.clone(),
             name: self.title(&c.info),
-            direct: !c.info.group,
+            kind: if c.info.group { Kind::Group } else { Kind::Direct },
             state: self.state_of(&c.info),
             security: SECURITY.into(),
             unread: self.unread(c),
+            mentions: if c.info.group { 0 } else { self.unread(c) },
+            unread_threads: 0,
+            marked_unread: false,
             activity_ms,
             preview,
         }
@@ -719,6 +723,12 @@ impl Provider for Adapter {
         Ok(s.rows())
     }
 
+    /// Logos Chat has none.
+    fn spaces(&self, account: &str) -> Result<Vec<Space>> {
+        self.inner.lock().account(account)?;
+        Ok(vec![])
+    }
+
     fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
         let s = self.inner.lock();
         Ok(members(&s, s.conv(account, conversation)?))
@@ -749,7 +759,8 @@ impl Provider for Adapter {
             let key = match &action {
                 Action::Send { reply_to, .. } => reply_to.as_ref(),
                 Action::Retry { key } | Action::Edit { key, .. } | Action::Delete { key } => Some(key),
-                Action::React { key, .. } | Action::MarkRead { key } => Some(key),
+                Action::React { key, .. } | Action::MarkRead { key } | Action::Thread { key } => Some(key),
+                Action::MarkUnread { .. } => None,
             };
             let found = key.map(|k| s.timeline(c).into_iter().find(|m| m.key == *k).ok_or_else(|| not_found("message")));
             let again = match &action {
@@ -829,6 +840,7 @@ impl Provider for Adapter {
             Action::Edit { .. } | Action::Delete { .. } | Action::React { .. } => {
                 Err(not_possible("Logos Chat cannot change or react to messages"))
             }
+            Action::MarkUnread { .. } | Action::Thread { .. } => Err(not_possible("Logos Chat has no such thing")),
         }
     }
 

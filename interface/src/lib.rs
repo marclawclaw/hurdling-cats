@@ -46,6 +46,8 @@ pub struct Message {
     pub reactions: Vec<Reaction>,
     /// How far a message of ours is known to have gone. `None` on other people's.
     pub sent: Option<Sent>,
+    /// The thread hanging from this message, once it has replies.
+    pub thread: Option<Thread>,
     /// What this account can do to this message now.
     pub can: Vec<Can>,
 }
@@ -100,6 +102,16 @@ pub enum Sent {
     Failed { retry: bool },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Thread {
+    /// Its id as a conversation. See `contract`.
+    pub conversation: String,
+    /// Replies, without the message it hangs from.
+    pub count: u32,
+    pub unread: u32,
+    pub activity_ms: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Can {
@@ -107,6 +119,8 @@ pub enum Can {
     Edit,
     Delete,
     React,
+    /// Be answered in a thread, whether or not there is one yet.
+    Thread,
 }
 
 impl Body {

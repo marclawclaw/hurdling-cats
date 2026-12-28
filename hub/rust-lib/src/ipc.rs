@@ -56,6 +56,10 @@ impl Provider for Ipc {
         self.ask(QUICK, |c, f| c.conversations_async_with_timeout(account, QUICK, f))
     }
 
+    fn spaces(&self, account: &str) -> Result<Vec<Space>> {
+        self.ask(QUICK, |c, f| c.spaces_async_with_timeout(account, QUICK, f))
+    }
+
     fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
         self.ask(QUICK, |c, f| c.members_async_with_timeout(account, conversation, QUICK, f))
     }

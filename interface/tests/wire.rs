@@ -12,6 +12,9 @@ fn shapes() {
     v(to_value(Sent::Failed { retry: true }).unwrap(), json!({"type": "failed", "value": {"retry": true}}));
     v(to_value(Older::Gone).unwrap(), json!("gone"));
     v(to_value(AccountState::Attention("Verify".into())).unwrap(), json!({"type": "attention", "value": "Verify"}));
+    v(to_value(Kind::Channel).unwrap(), json!("channel"));
+    v(to_value(ConversationState::Joinable).unwrap(), json!({"type": "joinable"}));
+    v(to_value(Action::MarkUnread { on: true }).unwrap(), json!({"type": "mark_unread", "on": true}));
     v(to_value(Action::Delete { key: "k".into() }).unwrap(), json!({"type": "delete", "key": "k"}));
 }
 
@@ -31,8 +34,8 @@ fn replies_survive_the_wire() {
 
 #[test]
 fn versions() {
-    assert!(compatible("0.1.9"));
-    for v in ["0.2.0", "1.1.0", "1", ""] {
+    assert!(compatible("0.2.9"));
+    for v in ["0.1.0", "0.3.0", "1.2.0", "1", ""] {
         assert!(!compatible(v), "{v}");
     }
 }

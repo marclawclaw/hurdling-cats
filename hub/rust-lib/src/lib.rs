@@ -25,6 +25,7 @@ pub trait HurdlingCatsModule: Send + Sync + 'static {
     fn disconnect_adapter(&self, module: String) -> String;
     /// Pinned first, then newest first.
     fn conversations(&self) -> String;
+    fn spaces(&self) -> String;
     fn members(&self, place: String) -> String;
     /// An empty `before` asks for the newest messages.
     fn window(&self, place: String, before: String, limit: i64) -> String;
@@ -99,6 +100,10 @@ impl HurdlingCatsModule for Module {
 
     fn conversations(&self) -> String {
         self.answer(|h| Ok(h.conversations()))
+    }
+
+    fn spaces(&self) -> String {
+        self.answer(|h| Ok(h.spaces()))
     }
 
     fn members(&self, at: String) -> String {

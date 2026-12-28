@@ -1,10 +1,11 @@
 //! An in-memory `Provider` with a few seeded conversations, and controls that make it misbehave.
 //!
 //! One account, `ACCOUNT`. The conversations are `direct` (every `Sent`), `group` (more history
-//! than one window, every `Body`), `invite` and `archive` (read-only, older history gone).
+//! than one window, every `Body`), `invite`, `archive` (read-only, older history gone), and in the space
+//! `club` the channels `general` (a thread, a mention), `kittens` and `lobby` (not joined).
 
 use crate::contract::*;
-use crate::{Body, Can, Message, Older, Quote, Reaction, Sender, Sent, Window};
+use crate::{Body, Can, Message, Older, Quote, Reaction, Sender, Sent, Thread, Window};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -18,11 +19,13 @@ pub struct Config {
     /// Our own address.
     pub address: String,
     pub settings_app: String,
+    /// Whether the protocol has `MarkUnread`.
+    pub marks_unread: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { protocol: "Mock".into(), address: "@me:mock".into(), settings_app: "hurdling_cats_mock_ui".into() }
+        Config { protocol: "Mock".into(), address: "@me:mock".into(), settings_app: "hurdling_cats_mock_ui".into(), marks_unread: true }
     }
 }
 
@@ -57,7 +60,7 @@ struct State {
 struct Conv {
     id: String,
     name: String,
-    direct: bool,
+    kind: Kind,
     state: ConversationState,
     security: &'static str,
     created_ms: u64,
@@ -65,7 +68,11 @@ struct Conv {
     others: Vec<(String, Option<String>)>,
     rows: Vec<Row>,
     unread: u32,
+    mentions: u32,
+    marked_unread: bool,
     pruned: bool,
+    /// The conversation and message a thread hangs from.
+    parent: Option<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -158,12 +165,6 @@ impl Mock {
     }
 }
 
-fn changed(conversation: &str) -> Vec<Event> {
-    vec![
-        Event::Changed { account: ACCOUNT.into(), conversation: conversation.into() },
-        list_changed(),
-    ]
-}
 
 fn list_changed() -> Event {
     Event::ConversationsChanged { account: ACCOUNT.into() }
@@ -185,6 +186,19 @@ impl State {
     fn index(&self, account: &str, conversation: &str) -> Result<usize> {
         account_known(account)?;
         self.conversations.iter().position(|c| c.id == conversation).ok_or_else(|| not_found("conversation"))
+    }
+
+    fn changed(&self, conversation: &str) -> Vec<Event> {
+        let parent = self.conversations.iter().find(|c| c.id == conversation).and_then(|c| c.parent.as_ref());
+        let ids = [Some(conversation), parent.map(|(c, _)| c.as_str())];
+        let changed = ids.into_iter().flatten().map(|c| Event::Changed { account: ACCOUNT.into(), conversation: c.into() });
+        changed.chain([list_changed()]).collect()
+    }
+
+    fn threads<'a>(&'a self, conversation: &'a str) -> impl Iterator<Item = (&'a str, &'a Conv)> {
+        self.conversations.iter().filter_map(move |t| {
+            t.parent.as_ref().filter(|(c, _)| c == conversation).map(|(_, key)| (key.as_str(), t))
+        })
     }
 
     fn conv(&self, account: &str, conversation: &str) -> Result<&Conv> {
@@ -220,7 +234,8 @@ impl State {
             let at = c.rows.partition_point(|r| r.timestamp_ms <= row.timestamp_ms);
             c.rows.insert(at, row);
             c.unread += 1;
-            events.extend(changed(&id));
+            c.mentions += u32::from(c.kind == Kind::Direct);
+            events.extend(self.changed(&id));
         }
         events
     }
@@ -250,6 +265,12 @@ impl State {
             edited: r.edited,
             reactions: r.reactions.clone(),
             sent: r.sent.clone(),
+            thread: self.threads(&c.id).find(|(key, t)| *key == r.key && !t.rows.is_empty()).map(|(_, t)| Thread {
+                conversation: t.id.clone(),
+                count: t.rows.len() as u32,
+                unread: t.unread,
+                activity_ms: t.rows.last().map_or(0, |r| r.timestamp_ms),
+            }),
             can: can(c, r),
         }
     }
@@ -325,6 +346,21 @@ impl State {
                 let unread = c.rows[i + 1..].iter().filter(|r| r.from.is_some()).count() as u32;
                 let c = &mut self.conversations[at];
                 c.unread = c.unread.min(unread);
+                c.mentions = c.mentions.min(unread);
+                c.marked_unread = false;
+            }
+            Action::MarkUnread { .. } if !self.config.marks_unread => return Err(not_possible()),
+            Action::MarkUnread { on } => self.conversations[at].marked_unread = on,
+            Action::Thread { key } => {
+                find(c, &key, Some(Can::Thread))?;
+                let (parent, name, others) = (c.id.clone(), c.name.clone(), c.others.clone());
+                let id = format!("{parent}/{key}");
+                if !self.conversations.iter().any(|c| c.id == id) {
+                    let mut thread = conv(&id, &name, c.kind, ConversationState::Joined, others);
+                    thread.parent = Some((parent, key));
+                    self.conversations.push(thread);
+                }
+                return Ok((Some(id), false));
             }
         }
         Ok((None, true))
@@ -344,6 +380,9 @@ fn can(c: &Conv, r: &Row) -> Vec<Can> {
         if matches!(r.body, Body::Text { .. }) {
             can.push(Can::Edit);
         }
+    }
+    if c.parent.is_none() {
+        can.push(Can::Thread);
     }
     can
 }
@@ -400,23 +439,38 @@ impl Provider for Mock {
         account_known(account)?;
         Ok(s.conversations
             .iter()
+            .filter(|c| c.parent.is_none())
             .map(|c| Conversation {
                 id: c.id.clone(),
                 name: c.name.clone(),
-                direct: c.direct,
+                kind: c.kind,
                 state: c.state.clone(),
                 security: c.security.into(),
                 unread: c.unread,
+                mentions: c.mentions + s.threads(&c.id).map(|(_, t)| t.mentions).sum::<u32>(),
+                unread_threads: s.threads(&c.id).filter(|(_, t)| t.unread > 0).count() as u32,
+                marked_unread: c.marked_unread,
                 activity_ms: c.rows.last().map_or(c.created_ms, |r| r.timestamp_ms),
                 preview: c.rows.last().map(|r| preview(&r.body)),
             })
             .collect())
     }
 
+    fn spaces(&self, account: &str) -> Result<Vec<Space>> {
+        let s = self.answer();
+        account_known(account)?;
+        let section = |name: Option<&str>, ids: &[&str]| Section {
+            name: name.map(Into::into),
+            conversations: s.conversations.iter().filter(|c| ids.contains(&c.id.as_str())).map(|c| c.id.clone()).collect(),
+        };
+        let sections = vec![section(None, &["general"]), section(Some("Projects"), &["kittens", "lobby"])];
+        Ok(vec![Space { id: "club".into(), name: format!("{} cat club", s.config.protocol), sections }])
+    }
+
     fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
         let s = self.answer();
         let c = s.conv(account, conversation)?;
-        let me = (c.state != ConversationState::Invited).then(|| s.sender(&None));
+        let me = (!matches!(c.state, ConversationState::Invited | ConversationState::Joinable)).then(|| s.sender(&None));
         Ok(me.into_iter().chain(c.others.iter().map(|o| s.sender(&Some(o.clone())))).collect())
     }
 
@@ -439,10 +493,9 @@ impl Provider for Mock {
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>> {
         let mut s = self.answer();
         let (key, news) = s.act(account, conversation, action)?;
+        let events = if news { s.changed(conversation) } else { Vec::new() };
         drop(s);
-        if news {
-            self.emit(&changed(conversation));
-        }
+        self.emit(&events);
         Ok(key)
     }
 
@@ -454,14 +507,14 @@ impl Provider for Mock {
             return Err(Error::new(Code::Invalid, "an address is @name or #room"));
         }
         let found = s.conversations.iter().find(|c| {
-            if direct { c.direct && c.others.iter().any(|(a, _)| a == address) } else { c.name == address }
+            if direct { c.kind == Kind::Direct && c.others.iter().any(|(a, _)| a == address) } else { c.name == address }
         });
         if let Some(c) = found {
             return Ok(c.id.clone());
         }
         let id = address.to_owned();
         let others = if direct { vec![(address.to_owned(), None)] } else { Vec::new() };
-        s.conversations.push(conv(&id, address, direct, ConversationState::Joined, others));
+        s.conversations.push(conv(&id, address, if direct { Kind::Direct } else { Kind::Channel }, ConversationState::Joined, others));
         drop(s);
         self.emit(&[list_changed()]);
         Ok(id)
@@ -470,12 +523,13 @@ impl Provider for Mock {
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()> {
         let mut s = self.answer();
         let at = s.index(account, conversation)?;
-        if s.conversations[at].state != ConversationState::Invited {
+        if !matches!(s.conversations[at].state, ConversationState::Invited | ConversationState::Joinable) {
             return Err(not_possible());
         }
         s.conversations[at].state = ConversationState::Joined;
+        let events = s.changed(conversation);
         drop(s);
-        self.emit(&changed(conversation));
+        self.emit(&events);
         Ok(())
     }
 
@@ -483,24 +537,28 @@ impl Provider for Mock {
         let mut s = self.answer();
         let at = s.index(account, conversation)?;
         s.conversations.remove(at);
+        s.conversations.retain(|c| c.parent.as_ref().is_none_or(|(p, _)| p != conversation));
         drop(s);
         self.emit(&[list_changed()]);
         Ok(())
     }
 }
 
-fn conv(id: &str, name: &str, direct: bool, state: ConversationState, others: Vec<(String, Option<String>)>) -> Conv {
+fn conv(id: &str, name: &str, kind: Kind, state: ConversationState, others: Vec<(String, Option<String>)>) -> Conv {
     Conv {
         id: id.into(),
         name: name.into(),
-        direct,
+        kind,
         state,
         security: "Not encrypted (mock)",
         created_ms: now_ms(),
         others,
         rows: Vec::new(),
         unread: 0,
+        mentions: 0,
+        marked_unread: false,
         pruned: false,
+        parent: None,
     }
 }
 
@@ -531,7 +589,7 @@ fn seed(config: Config) -> State {
         r
     };
 
-    let mut direct = conv("direct", "Alice", true, ConversationState::Joined, vec![alice.clone()]);
+    let mut direct = conv("direct", "Alice", Kind::Direct, ConversationState::Joined, vec![alice.clone()]);
     let mut hello = row(&mut s, Some(&alice), Body::text("Hello"));
     hello.reactions.push(Reaction { emoji: "👋".into(), count: 1, mine: false });
     let hello_key = hello.key.clone();
@@ -553,8 +611,9 @@ fn seed(config: Config) -> State {
         direct.rows.push(r);
     }
     direct.unread = 1;
+    direct.mentions = 1;
 
-    let mut group = conv("group", "Cat herders", false, ConversationState::Joined, vec![alice.clone(), bob.clone()]);
+    let mut group = conv("group", "Cat herders", Kind::Group, ConversationState::Joined, vec![alice.clone(), bob.clone()]);
     for n in 1..=450 {
         let from = [Some(&alice), Some(&bob), None][n % 3];
         group.rows.push(row(&mut s, from, Body::text(format!("Message {n}"))));
@@ -570,14 +629,29 @@ fn seed(config: Config) -> State {
         group.rows.push(row(&mut s, Some(&bob), body));
     }
 
-    let invite = conv("invite", "Book club", false, ConversationState::Invited, vec![bob.clone()]);
+    let invite = conv("invite", "Book club", Kind::Group, ConversationState::Invited, vec![bob.clone()]);
 
     let why = ConversationState::ReadOnly("this room was closed".into());
-    let mut archive = conv("archive", "Old room", false, why, vec![alice.clone()]);
+    let mut archive = conv("archive", "Old room", Kind::Group, why, vec![alice.clone()]);
     archive.pruned = true;
     archive.rows.push(row(&mut s, Some(&alice), Body::text("We are moving")));
     archive.rows.push(row(&mut s, None, Body::text("See you there")));
 
-    s.conversations = vec![direct, group, invite, archive];
+    let both = vec![alice.clone(), bob.clone()];
+    let mut general = conv("general", "general", Kind::Channel, ConversationState::Joined, both.clone());
+    let root = row(&mut s, Some(&alice), Body::text("Who feeds the cats this week?"));
+    let mut feeding = conv(&format!("general/{}", root.key), "general", Kind::Channel, ConversationState::Joined, both);
+    feeding.parent = Some(("general".into(), root.key.clone()));
+    general.rows.push(root);
+    general.rows.push(row(&mut s, Some(&bob), Body::text("The new scratching post is here")));
+    general.unread = 1;
+    feeding.rows.push(row(&mut s, None, Body::text("I can do Monday")));
+    feeding.rows.push(row(&mut s, Some(&bob), Body::text("@Me and Tuesday?")));
+    (feeding.unread, feeding.mentions) = (1, 1);
+    let mut kittens = conv("kittens", "kittens", Kind::Channel, ConversationState::Joined, vec![bob.clone()]);
+    kittens.rows.push(row(&mut s, Some(&bob), Body::text("Six weeks old today")));
+    let lobby = conv("lobby", "lobby", Kind::Channel, ConversationState::Joinable, Vec::new());
+
+    s.conversations = vec![direct, group, invite, archive, general, feeding, kittens, lobby];
     s
 }

@@ -5,14 +5,16 @@
 //! - `inspect_adapter(module)`: `contract::Info`, for the confirmation; connects nothing
 //! - `connect_adapter(module)`, `disconnect_adapter(module)`: `null`
 //! - `conversations()`: `Vec<Listed>`, pinned first, then newest first
+//! - `spaces()`: `Vec<ListedSpace>`, by adapter and account, each in its protocol's order
 //! - `members(place)`, `window(place, before, limit)`, `act(place, action)`, `accept_invite(place)`,
-//!   `leave(place)`: as in the contract, with a `Place` as JSON for the account and conversation
+//!   `leave(place)`: as in the contract, with a `Place` as JSON for the account and conversation. `MarkUnread`
+//!   always works: what the protocol can't keep, the hub does
 //! - `open_chat(module, account, address)`: `Place`
 //! - `set_mark(place, mark)`: `null`
 //!
-//! Events: `adapters_changed()`, `conversations_changed()`, `changed(place)`.
+//! Events: `adapters_changed()`, `conversations_changed()` (spaces too), `changed(place)`.
 
-use crate::contract::{Account, Conversation, Info};
+use crate::contract::{Account, Conversation, Info, Space};
 use serde::{Deserialize, Serialize};
 
 /// Names one conversation among all adapters.
@@ -50,6 +52,14 @@ pub struct Listed {
     pub protocol: String,
     pub conversation: Conversation,
     pub mark: Mark,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListedSpace {
+    pub module: String,
+    pub account: String,
+    pub protocol: String,
+    pub space: Space,
 }
 
 /// What the person set on a conversation, kept by the hub and told to nobody.

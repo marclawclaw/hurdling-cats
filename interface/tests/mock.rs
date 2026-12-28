@@ -105,3 +105,28 @@ fn an_invite_does_not_move_when_something_else_happens() {
     mock.receive(&account, "direct", "@alice:mock", "hi").unwrap();
     assert_eq!(invite(), before);
 }
+
+#[test]
+fn threads_count_apart_and_marks_can_be_set() {
+    let mock = Mock::default();
+    let general = || mock.conversations(ACCOUNT).unwrap().into_iter().find(|c| c.id == "general").unwrap();
+    assert_eq!((general().unread, general().mentions, general().unread_threads), (1, 1, 1));
+    let thread = all(&mock, "general")[0].thread.clone().unwrap();
+    assert_eq!((thread.count, thread.unread), (2, 1));
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let heard = events.clone();
+    mock.on_event(move |e| heard.lock().unwrap().push(e.clone()));
+    let last = all(&mock, &thread.conversation).pop().unwrap().key;
+    mock.act(ACCOUNT, &thread.conversation, Action::MarkRead { key: last }).unwrap();
+    assert_eq!((general().unread, general().mentions, general().unread_threads), (1, 0, 0));
+    for conversation in [thread.conversation, "general".into()] {
+        assert!(events.lock().unwrap().contains(&Event::Changed { account: ACCOUNT.into(), conversation }));
+    }
+
+    mock.act(ACCOUNT, "general", Action::MarkUnread { on: true }).unwrap();
+    assert!(general().marked_unread);
+    let last = all(&mock, "general").pop().unwrap().key;
+    mock.act(ACCOUNT, "general", Action::MarkRead { key: last }).unwrap();
+    assert!(!general().marked_unread && general().unread == 0);
+}

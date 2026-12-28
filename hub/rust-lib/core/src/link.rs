@@ -32,6 +32,8 @@ pub struct View {
     pub accounts: Vec<Account>,
     /// By account.
     pub conversations: BTreeMap<String, Vec<Conversation>>,
+    /// By account.
+    pub spaces: BTreeMap<String, Vec<Space>>,
 }
 
 /// What the adapter's events said since the thread last looked.
@@ -46,7 +48,7 @@ struct News {
 
 impl View {
     pub fn empty(info: Info, state: AdapterState) -> Self {
-        View { info, state, accounts: Vec::new(), conversations: BTreeMap::new() }
+        View { info, state, accounts: Vec::new(), conversations: BTreeMap::new(), spaces: BTreeMap::new() }
     }
 }
 
@@ -162,7 +164,9 @@ impl Link {
         let ids: Vec<_> = accounts.iter().map(|a| a.id.clone()).collect();
         let mut conversations = old.conversations;
         conversations.retain(|id, _| ids.contains(id));
-        self.read_lists(View { info, state: AdapterState::Running, accounts, conversations }, ids)
+        let mut spaces = old.spaces;
+        spaces.retain(|id, _| ids.contains(id));
+        self.read_lists(View { info, state: AdapterState::Running, accounts, conversations, spaces }, ids)
     }
 
     /// Reads these accounts' conversations again. A list that can't be read stays as it was.
@@ -175,7 +179,16 @@ impl Link {
                 Ok(mut list) => {
                     let mut seen = HashSet::new();
                     list.retain(|c| seen.insert(c.id.clone()));
-                    view.conversations.insert(account, list);
+                    view.conversations.insert(account.clone(), list);
+                }
+                Err(e) if e.code == Code::Unavailable => return failed(view, e.code),
+                Err(_) => {}
+            }
+            match self.provider.spaces(&account) {
+                Ok(mut spaces) => {
+                    let mut seen = HashSet::new();
+                    spaces.retain(|s| seen.insert(s.id.clone()));
+                    view.spaces.insert(account, spaces);
                 }
                 Err(e) if e.code == Code::Unavailable => return failed(view, e.code),
                 Err(_) => {}
@@ -196,7 +209,7 @@ impl Link {
         if (&old.info, old.state, &old.accounts) != (&new.info, new.state, &new.accounts) {
             (shared.emit)(Event::AdaptersChanged);
         }
-        if (&old.info, &old.conversations) != (&new.info, &new.conversations) {
+        if (&old.info, &old.conversations, &old.spaces) != (&new.info, &new.conversations, &new.spaces) {
             (shared.emit)(Event::ConversationsChanged);
         }
     }
