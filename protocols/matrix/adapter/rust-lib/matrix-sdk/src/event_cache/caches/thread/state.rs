@@ -170,6 +170,15 @@ impl ThreadEventCacheState {
                 lazy_loader::from_last_chunk(last_chunk, chunk_identifier_generator)
                     .map_err(EventCacheError::from)
             }) {
+            Ok(None) => {
+                // Added for Hurdling Cats: no chunk is stored, so no event
+                // should be either.
+                store_guard
+                    .handle_linked_chunk_updates(linked_chunk_id, vec![Update::Clear])
+                    .await?;
+
+                None
+            }
             Ok(linked_chunk) => linked_chunk,
             Err(err) => {
                 error!("error when loading a linked chunk's latest chunk from the store: {err}");

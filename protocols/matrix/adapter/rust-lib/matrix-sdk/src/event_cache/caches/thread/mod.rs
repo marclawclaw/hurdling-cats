@@ -373,7 +373,12 @@ impl ThreadEventCache {
 
         // Drain the updates to the store, events have already been updated
         // before calling this method.
-        let _ = state.thread_linked_chunk_mut().store_updates().take();
+        //
+        // Changed for Hurdling Cats: only if something was replaced. Otherwise, a
+        // new thread's first chunk would be lost.
+        if timeline_event_diffs.is_some() {
+            let _ = state.thread_linked_chunk_mut().store_updates().take();
+        }
 
         state
             .post_process_upserted_events(
