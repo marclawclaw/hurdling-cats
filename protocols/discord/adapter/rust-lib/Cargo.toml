@@ -1,0 +1,24 @@
+[package]
+name = "hurdling_cats_discord_module"
+version = "0.0.1"
+# The scaffold the builder generates is Rust 2021.
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace]
+exclude = ["core"]
+
+[lib]
+crate-type = ["staticlib"]
+
+# A panic must not cross into the host.
+[profile.release]
+panic = "abort"
+
+[dependencies]
+hurdling-cats-interface = { path = "interface" }
+hurdling-cats-discord = { path = "core" }
+# Staged by the builder; see its rust-module template.
+logos-rust-sdk = { path = "../logos-rust-sdk-src" }
+serde = "1"
+serde_json = "1"

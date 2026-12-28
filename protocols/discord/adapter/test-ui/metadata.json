@@ -1,0 +1,18 @@
+{
+  "name": "hurdling_cats_discord_ui_backend",
+  "version": "0.0.1",
+  "type": "core",
+  "interface": "cdylib",
+  "concurrency": "multi",
+  "category": "test",
+  "description": "Test only: calls the Discord adapter under the name its settings app has, for logosctl",
+  "main": "hurdling_cats_discord_ui_backend_plugin",
+  "dependencies": ["hurdling_cats_discord_module"],
+  "codegen": { "rust": { "crate": "rust-lib", "trait": "HurdlingCatsDiscordUiBackendModule" } },
+  "nix": {
+    "packages": { "build": [], "runtime": [] },
+    "external_libraries": [],
+    "cmake": { "find_packages": [], "extra_sources": [], "extra_include_dirs": [], "extra_link_libraries": [] },
+    "rust": { "toolchain": "1.96.0", "packages": { "build": [], "runtime": [] } }
+  }
+}

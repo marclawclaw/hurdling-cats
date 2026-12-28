@@ -1,0 +1,6 @@
+  ; For the settings app. These answer {"ok": null} at once and `settings` shows how the work goes.
+  method settings() -> tstr
+  method sign_in(token: tstr) -> tstr
+  method retry() -> tstr
+  method disconnect() -> tstr
+  event settings_changed()

@@ -1,0 +1,26 @@
+[package]
+name = "hurdling-cats-discord"
+version = "0.0.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "What hurdling_cats_discord_module does, without Logos."
+
+[workspace]
+
+[dependencies]
+futures-util = { version = "0.3", default-features = false }
+hurdling-cats-interface = { path = "../interface" }
+# Its process-wide provider is what the gateway's TLS uses.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+secret-service = { version = "6", default-features = false, features = ["rt-tokio", "crypto-rust"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+twilight-gateway = { version = "=0.18.0", default-features = false, features = ["rustls-webpki-roots"] }
+twilight-model = "=0.18.0"
+twilight-util = { version = "=0.18.0", features = ["permission-calculator"] }
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+
+[dev-dependencies]
+hurdling-cats-interface = { path = "../interface", features = ["conformance"] }
+tungstenite = "0.30"
