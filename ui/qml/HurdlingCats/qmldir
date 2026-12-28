@@ -1,14 +1,25 @@
 module HurdlingCats
+singleton Icons 1.0 Icons.qml
 Store 1.0 Store.qml
+Timeline 1.0 Timeline.qml
 Sidebar 1.0 Sidebar.qml
-Thread 1.0 Thread.qml
+ChatRow 1.0 ChatRow.qml
+TreeRow 1.0 TreeRow.qml
+CountBadge 1.0 CountBadge.qml
+Conversation 1.0 Conversation.qml
+MessageList 1.0 MessageList.qml
 MessageRow 1.0 MessageRow.qml
+MessageMenus 1.0 MessageMenus.qml
 Composer 1.0 Composer.qml
-MembersPane 1.0 MembersPane.qml
-AdaptersPage 1.0 AdaptersPage.qml
+StatusLine 1.0 StatusLine.qml
+DetailsPanel 1.0 DetailsPanel.qml
+ThreadPanel 1.0 ThreadPanel.qml
+ThreadsPanel 1.0 ThreadsPanel.qml
+SettingsPage 1.0 SettingsPage.qml
 NewChatDialog 1.0 NewChatDialog.qml
 ConfirmAdapterDialog 1.0 ConfirmAdapterDialog.qml
 RenameDialog 1.0 RenameDialog.qml
 AskDialog 1.0 AskDialog.qml
+InfoDialog 1.0 InfoDialog.qml
 ChatMenu 1.0 ChatMenu.qml
-Chip 1.0 Chip.qml
+MenuEntry 1.0 MenuEntry.qml

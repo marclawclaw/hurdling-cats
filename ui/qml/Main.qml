@@ -3,6 +3,7 @@ import QtQuick.Layouts
 
 import Logos.Theme
 import Logos.Controls
+import Logos.Layouts
 
 import "HurdlingCats"
 import "HurdlingCats/logic.js" as Logic
@@ -13,23 +14,71 @@ Rectangle {
     // Tests put their stand-in here.
     property var bridge: typeof logos !== "undefined" ? logos : null
     readonly property alias store: store
-    readonly property bool narrow: width < 720
-    property bool showAdapters: false
-
-    readonly property var attention: store.adapters.reduce(function (all, a) {
-        return all.concat(a.accounts.filter(function (x) { return x.state.type === "attention" }).map(function (x) {
-            return { app: a.info.settings_app, who: a.info.protocol + " · " + x.address, what: x.state.value }
-        }))
-    }, [])
+    readonly property bool narrow: !shell.twoPane
+    property bool showSettings: false
+    readonly property bool dialogOpen: newChatDialog.opened || confirmDialog.opened || renameDialog.opened || askDialog.opened
+                                       || infoDialog.opened
+    readonly property bool ready: store.loaded && store.adaptersLoaded
+    readonly property bool usable: ready && store.adapters.length > 0
+    // The hub has had long enough to answer.
+    property bool late: false
 
     implicitWidth: 1100
     implicitHeight: 720
     color: Theme.palette.background
 
+    function openSettings(section) {
+        settings.show(section)
+        showSettings = true
+        settings.forceActiveFocus()
+    }
+
+    function closeSettings() {
+        showSettings = false
+        shell.forceActiveFocus()
+    }
+
+    function goTo(tab) {
+        closeSettings()
+        store.setUi({ tab: tab })
+        store.open(narrow ? null : store.selected)
+    }
+
+    // A search or a tab is on the list's page, which a narrow window may not be showing.
+    function showList() {
+        closeSettings()
+        if (narrow)
+            store.open(null)
+    }
+
+    function askLeave(listed) {
+        var ended = listed.conversation.state.type === "ended"
+        askDialog.ask(ended ? "Delete this chat?" : "Leave " + Logic.title(listed) + "?",
+                      ended ? "Its messages are removed from this computer." : "You may need an invitation to come back.",
+                      ended ? "Delete" : "Leave", function () { store.leave(listed.place) })
+    }
+
+    function askDelete(message, place) {
+        askDialog.ask("Delete this message?", "This can't be undone, and others may have seen it.", "Delete", function () {
+            store.act(place, { type: "delete", key: message.key }, "Couldn't delete")
+        })
+    }
+
+    function showInfo(message, place) {
+        infoDialog.show(message, Logic.person(message.sender, place.module, store.names).name)
+    }
+
     Store {
         id: store
         bridge: root.bridge
-        chatShown: !root.showAdapters && !(root.narrow && membersWanted)
+        onNoticed: function (text) { toast.show(text) }
+        onWriting: Qt.callLater(conversation.focusComposer)
+        onSelectedKeyChanged: shell.detailOpen = !!selected
+        onPanelChanged: {
+            side.panelOpen = panel !== ""
+            if (panel === "thread")
+                Qt.callLater(threadPanel.focusComposer)
+        }
     }
 
     // Basecamp says nothing when its user switches apps, so keep looking.
@@ -42,128 +91,243 @@ Rectangle {
             store.shown = !!w && root.visible && Logic.onScreen(root.mapToGlobal(0, 0), w, root)
             if (store.shown && Qt.application.state === Qt.ApplicationActive)
                 store.seen(Date.now())
+            else
+                store.unseen()
         }
+    }
+
+    Timer { running: !root.ready; interval: 10000; onTriggered: root.late = true }
+
+    // Basecamp 0.4.2 activates a shortcut twice on every other press. Wrap what may not run twice.
+    property bool pressed: false
+    function once(action) {
+        if (pressed)
+            return
+        pressed = true
+        Qt.callLater(() => { root.pressed = false })
+        action()
+    }
+
+    // Shortcuts of an app that is not in front still work, and are not wanted.
+    readonly property bool keys: store.shown && !dialogOpen
+    // Declared here because Basecamp takes over the shortcuts it finds when the app is shown.
+    // Basecamp 0.4.2 loses every third Ctrl+K to its hidden Welcome page, so Ctrl+F is the one we show.
+    Shortcut { sequences: ["Ctrl+F", "Ctrl+K"]; enabled: root.usable && root.keys; onActivated: { root.showList(); sidebar.focusSearch() } }
+    Shortcut { sequence: "Ctrl+N"; enabled: root.usable && root.keys; onActivated: newChatDialog.begin("") }
+    Shortcut { sequence: "Ctrl+1"; enabled: root.usable && root.keys; onActivated: root.goTo("chats") }
+    Shortcut { sequence: "Ctrl+2"; enabled: root.usable && root.keys; onActivated: root.goTo("spaces") }
+    Shortcut { sequence: "Alt+Down"; enabled: root.usable && root.keys && !root.showSettings; onActivated: root.once(() => sidebar.step(1, false)) }
+    Shortcut { sequence: "Alt+Up"; enabled: root.usable && root.keys && !root.showSettings; onActivated: root.once(() => sidebar.step(-1, false)) }
+    Shortcut { sequence: "Alt+Shift+Down"; enabled: root.usable && root.keys && !root.showSettings; onActivated: root.once(() => sidebar.step(1, true)) }
+    Shortcut { sequence: "Alt+Shift+Up"; enabled: root.usable && root.keys && !root.showSettings; onActivated: root.once(() => sidebar.step(-1, true)) }
+    Shortcut {
+        sequence: "Ctrl+Shift+R"
+        enabled: !!store.current && root.keys && !root.showSettings
+        onActivated: root.once(() => store.isUnread(store.current) ? store.markRead(store.current) : store.markUnread(store.current))
+    }
+    Shortcut { sequence: "Ctrl+I"; enabled: !!store.selected && root.keys && !root.showSettings; onActivated: root.once(() => store.showPanel("details")) }
+    Shortcut { sequence: "Ctrl+End"; enabled: !!store.selected && root.keys && !root.showSettings; onActivated: conversation.toNewest() }
+    Shortcut { sequence: "Ctrl+,"; enabled: root.ready && root.keys; onActivated: root.openSettings(0) }
+    Shortcut { sequence: "Ctrl+/"; enabled: root.ready && root.keys; onActivated: root.openSettings(2) }
+
+    LogosStateView {
+        objectName: "starting"
+        anchors.fill: parent
+        visible: !root.ready
+        kind: root.late ? LogosStateView.Error : LogosStateView.Loading
+        title: root.late ? "Hurdling Cats isn't answering." : "Starting…"
+        rightActions: [
+            LogosButton {
+                objectName: "tryAgain"
+                visible: root.late
+                text: "Try again"
+                onClicked: {
+                    root.late = false
+                    store.refreshAll()
+                }
+            }
+        ]
+    }
+
+    LogosStateView {
+        objectName: "firstRun"
+        anchors.fill: parent
+        visible: root.ready && !root.usable && !root.showSettings
+        iconSource: ""
+        title: "Your chats, in one list"
+        message: "Add an account to begin. You sign in in the protocol's own settings app, then come back here."
+        rightActions: [
+            LogosButton {
+                objectName: "firstAccount"
+                variant: LogosButton.Variant.Primary
+                text: "Add account"
+                onClicked: store.addAccount()
+            }
+        ]
+    }
+
+    LogosListDetail {
+        id: shell
+        objectName: "shell"
+        anchors.fill: parent
+        visible: root.usable && !root.showSettings
+        listWidth: width < 840 ? 260 : 320
+        onDetailOpenChanged: {
+            if (!detailOpen && !twoPane && store.selected)
+                store.open(null)
+            if (!detailOpen && !twoPane)
+                Qt.callLater(sidebar.focusList)
+        }
+
+        // Esc, once nothing with the keyboard had a use for it.
+        Keys.onPressed: function (event) {
+            if (event.key === Qt.Key_Escape && twoPane) {
+                conversation.toNewest()
+                event.accepted = true
+            }
+        }
+
+        list: Sidebar {
+            id: sidebar
+            store: store
+            onNewChat: function (address) { newChatDialog.begin(address) }
+            onSettingsRequested: function (section) { root.openSettings(section) }
+            onMenuRequested: function (listed, item, at) { chatMenu.show(listed, item, at) }
+        }
+
+        detail: LogosSidePanel {
+            id: side
+            objectName: "side"
+            title: store.panel === "thread" ? "Thread" : store.panel === "threads" ? "Threads" : "Details"
+            onPanelOpenChanged: {
+                if (panelOpen || store.panel === "")
+                    return
+                store.closePanel()
+                // The panel takes the keyboard back as it closes.
+                Qt.callLater(conversation.focusComposer)
+            }
+
+            content: Conversation {
+                id: conversation
+                store: store
+                canGoBack: root.narrow
+                onMenuRequested: function (listed, item, at) { chatMenu.show(listed, item, at) }
+                onNameRequested: function (listed) { renameDialog.ask(store, listed) }
+                onDeleteRequested: function (message, place) { root.askDelete(message, place) }
+                onInfoRequested: function (message, place) { root.showInfo(message, place) }
+                Keys.onEscapePressed: function (event) {
+                    event.accepted = store.query !== "" && shell.twoPane
+                    if (event.accepted)
+                        sidebar.clearSearch()
+                }
+            }
+
+            panel: Item {
+                Loader {
+                    anchors.fill: parent
+                    active: store.panel === "details"
+                    sourceComponent: DetailsPanel {
+                        store: root.store
+                        onNameRequested: function (listed) { renameDialog.ask(root.store, listed) }
+                        onLeaveRequested: function (listed) { root.askLeave(listed) }
+                        onMemberMenuRequested: function (member, item, at) { memberMenu.show(member, item, at) }
+                    }
+                }
+                Loader {
+                    anchors.fill: parent
+                    active: store.panel === "threads"
+                    sourceComponent: ThreadsPanel { store: root.store }
+                }
+                ThreadPanel {
+                    id: threadPanel
+                    anchors.fill: parent
+                    visible: store.panel === "thread"
+                    store: store
+                    onDeleteRequested: function (message, place) { root.askDelete(message, place) }
+                    onInfoRequested: function (message, place) { root.showInfo(message, place) }
+                }
+            }
+        }
+    }
+
+    SettingsPage {
+        id: settings
+        anchors.fill: parent
+        visible: root.showSettings && root.ready
+        store: store
+        onBack: root.closeSettings()
+        Keys.onEscapePressed: root.closeSettings()
+        onDisconnectRequested: function (adapter) {
+            askDialog.ask("Disconnect " + Logic.clean(adapter.info.protocol) + "?",
+                          "Its chats leave this list. Your account and its messages stay.",
+                          "Disconnect", function () { store.disconnect(adapter.module) })
+        }
+    }
+
+    LogosToast {
+        id: toast
+        objectName: "toast"
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 72
+        width: Math.min(parent.width - 2 * Theme.spacing.large, 480)
+        duration: 8000
     }
 
     ChatMenu {
         id: chatMenu
+        objectName: "chatMenu"
         store: store
-        onRename: function (listed) { renameDialog.ask(listed) }
-        onLeave: function (listed) {
-            askDialog.ask("Leave this chat?", Logic.title(listed), "Leave", function () { store.leave(listed.place) })
+        onRename: function (listed) { renameDialog.ask(store, listed) }
+        onDetails: function (listed) {
+            store.open(listed.place)
+            if (store.panel !== "details")
+                store.showPanel("details")
+        }
+        onLeave: function (listed) { root.askLeave(listed) }
+        onCopy: function (text) { clipboard.copyText(text) }
+    }
+
+    LogosMenu {
+        id: memberMenu
+        objectName: "memberMenu"
+        property var member: null
+
+        function show(of, item, at) {
+            member = of
+            if (at)
+                popup(item, at.x, at.y)
+            else
+                popupUnder(item)
+        }
+
+        LogosMenuItem {
+            text: "Message"
+            onTriggered: store.message(store.selected.module, store.selected.account, memberMenu.member.address, null)
+        }
+        LogosMenuItem {
+            objectName: "nameMember"
+            text: "Name this person…"
+            onTriggered: {
+                var m = memberMenu.member
+                renameDialog.askPerson(store, store.selected.module, m, store.names[Logic.nameKey(store.selected.module, m.address)])
+            }
+        }
+        LogosMenuItem {
+            text: "Copy address"
+            onTriggered: clipboard.copyText(memberMenu.member.address)
         }
     }
 
-    ColumnLayout {
-        anchors.fill: parent
-        spacing: 0
-
-        Repeater {
-            model: root.attention
-            LogosNotice {
-                required property var modelData
-                Layout.fillWidth: true
-                Layout.margins: Theme.spacing.small
-                severity: LogosNotice.Warning
-                title: Logic.clean(modelData.who)
-                message: Logic.clean(modelData.what)
-                actions: [
-                    LogosButton {
-                        text: "Open settings"
-                        compact: true
-                        onClicked: store.launch(modelData.app)
-                    }
-                ]
-            }
-        }
-
-        LogosNotice {
-            objectName: "notice"
-            Layout.fillWidth: true
-            Layout.margins: Theme.spacing.small
-            visible: store.notice !== ""
-            title: store.notice
-            closable: true
-            onDismissed: {
-                store.notice = ""
-                shown = true
-            }
-        }
-
-        LogosNotice {
-            objectName: "notReconnected"
-            Layout.fillWidth: true
-            Layout.margins: Theme.spacing.small
-            visible: store.notReconnected.length > 0
-            severity: LogosNotice.Warning
-            title: "Some adapters did not start"
-            message: store.notReconnected.map(function (m) {
-                var a = store.adapter(m)
-                return a ? Logic.clean(a.info.protocol) + ": close the app \"" + Logic.clean(a.info.settings_app)
-                           + "\" in Basecamp, then reconnect." : Logic.clean(m)
-            }).join("\n")
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            spacing: 0
-
-            Sidebar {
-                id: sidebar
-                visible: !root.showAdapters && (!root.narrow || !store.selected)
-                Layout.fillWidth: root.narrow
-                Layout.preferredWidth: root.narrow ? -1 : 340
-                Layout.fillHeight: true
-                store: store
-                onNewChat: newChatDialog.open()
-                onAdaptersRequested: root.showAdapters = true
-                onMenuRequested: function (listed, item) { chatMenu.show(listed, item) }
-            }
-
-            Rectangle {
-                visible: sidebar.visible && thread.visible
-                Layout.preferredWidth: 1
-                Layout.fillHeight: true
-                color: Theme.palette.borderSubtle
-            }
-
-            Thread {
-                id: thread
-                visible: !root.showAdapters && (!root.narrow || !!store.selected)
-                         && !(root.narrow && store.membersWanted)
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                store: store
-                narrow: root.narrow
-                onMenuRequested: function (listed, item) { chatMenu.show(listed, item) }
-                onDeleteRequested: function (key) {
-                    askDialog.ask("Delete this message?", "This cannot be undone.", "Delete", function () {
-                        store.act({ type: "delete", key: key }, "Could not delete")
-                    })
-                }
-            }
-
-            MembersPane {
-                visible: !root.showAdapters && !!store.selected && store.membersWanted
-                Layout.fillWidth: root.narrow
-                Layout.preferredWidth: root.narrow ? -1 : 260
-                Layout.fillHeight: true
-                store: store
-            }
-
-            AdaptersPage {
-                visible: root.showAdapters
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                store: store
-                onBack: root.showAdapters = false
-                onDisconnectRequested: function (adapter) {
-                    askDialog.ask("Disconnect " + Logic.clean(adapter.info.protocol) + "?",
-                                  "Its chats leave the list here. The account itself is not touched.",
-                                  "Disconnect", function () { store.disconnect(adapter.module) })
-                }
-            }
+    TextEdit {
+        id: clipboard
+        visible: false
+        textFormat: TextEdit.PlainText
+        function copyText(what) {
+            text = what
+            selectAll()
+            copy()
+            text = ""
         }
     }
 
@@ -174,19 +338,16 @@ Rectangle {
     }
 
     ConfirmAdapterDialog {
+        id: confirmDialog
         parent: root
         store: store
-        onConnected: root.showAdapters = false
+        onConnected: {
+            root.showSettings = false
+            store.setUi({ tab: "chats" })
+        }
     }
 
-    RenameDialog {
-        id: renameDialog
-        parent: root
-        store: store
-    }
-
-    AskDialog {
-        id: askDialog
-        parent: root
-    }
+    RenameDialog { id: renameDialog; parent: root }
+    AskDialog { id: askDialog; parent: root }
+    InfoDialog { id: infoDialog; parent: root }
 }

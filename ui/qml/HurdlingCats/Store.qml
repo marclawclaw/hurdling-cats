@@ -8,9 +8,6 @@ Item {
 
     // Basecamp's `logos`, or a stand-in for it in tests.
     property var bridge: null
-    // Whether the open chat is the page shown, and scrolled to its newest message.
-    property bool chatShown: true
-    property bool atBottom: true
 
     readonly property string hubModule: "hurdling_cats_module"
     readonly property string selfApp: "hurdling_cats_ui"
@@ -18,34 +15,53 @@ Item {
     property int retryDelay: 2000
     property int launchWait: 12000
     property int showWait: 4000
+    // The list is read at most this often, however many events arrive.
+    property int listPause: 300
     // Whether this app is the one Basecamp shows. The view keeps it current.
     property bool shown: true
+    // For "Today" and the times in the list. Moves when the day does.
+    property double now: Date.now()
 
     property bool loaded: false
+    property bool adaptersLoaded: false
     property var adapters: []
     property var conversations: []
+    property var spaces: []
+    property var names: ({})
+    // All of the above as Logic.index makes it.
+    property var index: Logic.index({ adapters: [], conversations: [], spaces: [], names: {}, previews: true, now: 0 })
+    readonly property var tabCounts: Logic.tabCounts(index)
+
+    // The rows of the list: see Logic.chatRows, spaceRows and searchRows.
+    readonly property ListModel rows: ListModel {}
     property string query: ""
-    readonly property ListModel chats: ListModel {}
+    property var filter: ({ unread: false, account: "" })
+    // Lists opened for now: "earlier", and spaces whose channels to join are shown.
+    property var expanded: ({})
+
+    // Kept by the hub.
+    property var ui: ({ open: {}, closed: {}, tab: "chats", from: "", sendWith: "enter", markRead: true, previews: true })
+    property bool _uiLoaded: false
 
     // The open chat, as a place, or null.
     property var selected: null
     readonly property string selectedKey: selected ? Logic.key(selected) : ""
-    readonly property var current: conversations.find(function (c) { return Logic.key(c.place) === selectedKey }) || null
-    // Newest first, as {key, json}.
-    readonly property ListModel messages: ListModel {}
-    property string older: ""
-    property bool windowLoaded: false
-    property bool loadingOlder: false
-    property string windowError: ""
+    readonly property var current: index.byKey[selectedKey] || null
+    // The open chat as last listed: an adapter that stops takes its chats off the list, and what is on
+    // screen keeps its name and who can read it.
+    property var titled: null
+    readonly property alias main: mainTimeline
+    // What is beside the chat: "", "details", "threads" or "thread".
+    property string panel: ""
+    readonly property alias thread: threadTimeline
+    // The message that the open thread hangs from.
+    property var threadParent: null
+    property var threads: []
     property var members: []
-    property bool membersWanted: false
 
     // By Logic.key(place).
     property var drafts: ({})
     property var outbox: ({})
-    readonly property var pendingSends: outbox[selectedKey] || []
-
-    property string notice: ""
 
     // The adapter waiting for the person's yes or no, or a refusal to show.
     property var confirm: null
@@ -54,12 +70,33 @@ Item {
     property var reconnect: null
     property var notReconnected: []
 
+    // Something to tell the person that needs no answer.
+    signal noticed(string text)
+    // The composer of the open chat should have the keyboard.
+    signal writing()
+
     property int _generation: 0
     property var _busy: ({})
     property var _epochs: ({})
     property var _read: ({})
     property int _requests: 0
     property double _seen: 0
+    property double _sampled: 0
+    // A new chat to name once the hub lists it: {key, name}.
+    property var _toName: null
+
+    Timeline {
+        id: mainTimeline
+        store: store
+        unread: store.current ? store.current.conversation.unread : 0
+        markedUnread: !!store.current && store.current.conversation.marked_unread
+    }
+
+    Timeline {
+        id: threadTimeline
+        store: store
+        unread: store.threadParent && store.threadParent.thread ? store.threadParent.thread.unread : 0
+    }
 
     // --- calls ---
 
@@ -75,7 +112,7 @@ Item {
     }
 
     // One run of `job` at a time. Asking while it runs makes it run once more afterwards.
-    function _coalesce(name, job) {
+    function coalesce(name, job) {
         if (_busy[name] !== undefined) {
             _busy[name] = job
             return
@@ -85,19 +122,22 @@ Item {
             var again = _busy[name]
             delete _busy[name]
             if (again)
-                _coalesce(name, again)
+                coalesce(name, again)
         })
+    }
+
+    function isBusy(name) {
+        return _busy[name] !== undefined
     }
 
     function refreshAll() {
         refreshAdapters()
         refreshConversations()
-        refreshWindow()
-        refreshMembers()
+        refreshOpen()
     }
 
     function refreshAdapters() {
-        _coalesce("adapters", function (done) {
+        coalesce("adapters", function (done) {
             call("adapters", [], function (r) {
                 if (r.ok !== undefined)
                     _setAdapters(r.ok)
@@ -114,6 +154,8 @@ Item {
                 _epochs[a.module] = (_epochs[a.module] || 0) + 1
         })
         adapters = list
+        adaptersLoaded = true
+        _reindex()
         _stepReconnect()
     }
 
@@ -127,206 +169,365 @@ Item {
     }
 
     function refreshConversations() {
-        _coalesce("conversations", function (done) {
-            call("conversations", [], function (r) {
-                if (r.ok !== undefined) {
-                    conversations = r.ok
-                    loaded = true
-                    _showChats()
-                } else {
-                    retryLoad.restart()
+        if (listPause > 0 && listTimer.running) {
+            listTimer.again = true
+            return
+        }
+        if (listPause > 0)
+            listTimer.restart()
+        coalesce("list", function (done) {
+            var left = 3
+            var got = {}
+            var take = function (what) {
+                return function (r) {
+                    got[what] = r.ok
+                    if (--left)
+                        return
+                    if (got.conversations !== undefined) {
+                        conversations = got.conversations
+                        loaded = true
+                    } else {
+                        retryLoad.restart()
+                    }
+                    if (got.spaces)
+                        spaces = got.spaces
+                    if (got.people)
+                        names = Logic.names(got.people)
+                    _reindex()
+                    _nameNew()
+                    done()
+                }
+            }
+            ;["conversations", "spaces", "people"].forEach(function (what) { call(what, [], take(what)) })
+        })
+        if (!_uiLoaded)
+            _loadUi()
+    }
+
+    Timer {
+        id: listTimer
+        property bool again: false
+        interval: store.listPause
+        onTriggered: {
+            if (again) {
+                again = false
+                store.refreshConversations()
+            }
+        }
+    }
+
+    function _reindex() {
+        index = Logic.index({ adapters: adapters, conversations: conversations, spaces: spaces, names: names,
+                              previews: ui.previews, now: now })
+        if (current)
+            titled = current
+        showRows()
+    }
+
+    // Makes the list's rows again, which most changes to this app's own state need.
+    function showRows() {
+        var failed = {}
+        Object.keys(outbox).forEach(function (k) {
+            outbox[k].forEach(function (e) { if (e.state === "failed") failed[e.chat] = true })
+        })
+        var o = { selected: selectedKey, drafts: drafts, failed: failed, filter: filter, open: ui.open, closed: ui.closed,
+                  expanded: expanded }
+        var made = query.trim() !== "" ? Logic.searchRows(index, o, query)
+                 : ui.tab === "spaces" ? Logic.spaceRows(index, o) : Logic.chatRows(index, o)
+        Logic.sync(rows, made, function (r) { return r.key })
+    }
+
+    onQueryChanged: showRows()
+    onFilterChanged: showRows()
+    onExpandedChanged: showRows()
+
+    function toggleExpanded(what) {
+        var next = Object.assign({}, expanded)
+        next[what] = !next[what]
+        expanded = next
+    }
+
+    // --- what the hub keeps for this app ---
+
+    function _loadUi() {
+        coalesce("ui", function (done) {
+            call("ui_state", [], function (r) {
+                if (r.ok !== undefined && !_uiLoaded) {
+                    _uiLoaded = true
+                    try {
+                        var kept = JSON.parse(r.ok)
+                        if (kept && typeof kept === "object")
+                            ui = Object.assign({}, ui, kept)
+                    } catch (e) {
+                        // Nothing kept yet.
+                    }
+                    _reindex()
                 }
                 done()
             })
         })
     }
 
-    function _showChats() {
-        Logic.sync(chats, conversations.filter(function (c) { return Logic.matches(c, query) }),
-                   function (c) { return Logic.key(c.place) })
+    function setUi(change) {
+        ui = Object.assign({}, ui, change)
+        if (change.previews !== undefined)
+            _reindex()
+        else
+            showRows()
+        // Saving before it was read would undo what was kept.
+        if (_uiLoaded)
+            saveUi.restart()
     }
 
-    onQueryChanged: _showChats()
+    // `what` is "open" for spaces and "closed" for sections.
+    function toggleUi(what, k) {
+        var map = Object.assign({}, ui[what])
+        if (map[k])
+            delete map[k]
+        else
+            map[k] = true
+        var change = {}
+        change[what] = map
+        setUi(change)
+    }
+
+    Timer {
+        id: saveUi
+        interval: 500
+        onTriggered: store.call("set_ui_state", [JSON.stringify(store.ui)], function () {})
+    }
 
     // --- the open chat ---
 
     function open(place) {
-        if (place && Logic.key(place) === selectedKey)
+        var k = place ? Logic.key(place) : ""
+        var listed = index.byKey[k]
+        if (place && k === selectedKey) {
+            // Opened again, which is what ends "marked unread".
+            if (main.paused) {
+                main.paused = false
+                _unmark(place)
+            }
+            writing()
             return
+        }
         _generation++
+        closePanel()
         selected = place
-        messages.clear()
-        older = ""
-        windowLoaded = false
-        loadingOlder = false
-        windowError = ""
+        titled = listed || null
         members = []
-        atBottom = true
-        refreshWindow()
-        refreshMembers()
+        threads = []
+        main.open(place, listed ? listed.conversation.unread : 0)
+        if (listed && listed.conversation.marked_unread)
+            _unmark(place)
+        showRows()
+        if (place)
+            writing()
     }
 
-    function _window(place, before, limit, done) {
-        call("window", [JSON.stringify(place), before, limit], done)
+    function closePanel() {
+        panel = ""
+        threadParent = null
+        thread.open(null)
     }
 
-    // Reads again everything that was on screen, which edits and reactions may have changed.
-    function refreshWindow() {
+    function showPanel(what) {
+        if (panel === what)
+            return closePanel()
+        if (what !== "thread" && threadParent)
+            closePanel()
+        panel = what
+        refreshPanel()
+    }
+
+    function refreshOpen() {
+        main.refresh()
+        thread.refresh()
+        refreshPanel()
+    }
+
+    function refreshPanel() {
+        if (panel === "details")
+            _refreshOf("members", function (list) { members = list })
+        else if (panel === "threads" || panel === "thread" && main.indexOf(threadParent.key) < 0)
+            _refreshOf("threads", function (list) {
+                threads = list
+                _renewParent(list)
+            })
+    }
+
+    function _refreshOf(method, take) {
         if (!selected)
             return
         var generation = _generation
         var place = selected
-        _coalesce("window:" + generation, function (done) {
-            if (generation !== _generation) {
-                done()
-                return
-            }
-            var wanted = Math.max(pageSize, messages.count)
-            var oldest = messages.count ? messages.get(messages.count - 1).key : ""
-            var page = function (before, newer) {
-                var limit = Math.min(200, before === "" ? wanted : wanted - newer.length + pageSize)
-                _window(place, before, Math.max(1, limit), function (r) {
-                    if (generation !== _generation) {
-                        done()
-                    } else if (r.ok === undefined) {
-                        if (before !== "" && r.error.code === "not_found") {
-                            _apply(newer, "more")
-                        } else {
-                            windowError = r.error.message
-                        }
-                        done()
-                    } else {
-                        var all = r.ok.messages.concat(newer)
-                        var at = all.findIndex(function (m) { return m.key === oldest })
-                        if (oldest === "" || at >= 0 || r.ok.older !== "more" || r.ok.messages.length === 0
-                                || all.length >= wanted + 200) {
-                            // No further back than what was loaded before.
-                            _apply(at > 0 ? all.slice(at) : all, at > 0 ? "more" : r.ok.older)
-                            done()
-                        } else {
-                            page(r.ok.messages[0].key, all)
-                        }
-                    }
-                })
-            }
-            page("", [])
-        })
-    }
-
-    // `list` is oldest first.
-    function _apply(list, olderThan) {
-        Logic.sync(messages, list.slice().reverse(), function (m) { return m.key })
-        older = olderThan
-        windowError = ""
-        windowLoaded = true
-        _dropSent(list)
-    }
-
-    function loadOlder() {
-        var name = "window:" + _generation
-        if (!selected || older !== "more" || !messages.count || _busy[name] !== undefined)
-            return
-        var generation = _generation
-        var place = selected
-        loadingOlder = true
-        _coalesce(name, function (done) {
-            _window(place, messages.get(messages.count - 1).key, pageSize, function (r) {
-                if (generation !== _generation) {
-                    done()
-                    return
-                }
-                loadingOlder = false
-                var startOver = r.ok === undefined && r.error.code === "not_found"
-                if (r.ok !== undefined) {
-                    for (var i = r.ok.messages.length - 1; i >= 0; --i) {
-                        var m = r.ok.messages[i]
-                        messages.append({ key: m.key, json: JSON.stringify(m) })
-                    }
-                    older = r.ok.older
-                    windowError = ""
-                } else if (startOver) {
-                    // The adapter started over and the keys are new ones.
-                    messages.clear()
-                } else {
-                    windowError = r.error.message
-                }
-                done()
-                if (startOver)
-                    refreshWindow()
-            })
-        })
-    }
-
-    function refreshMembers() {
-        if (!selected || !membersWanted)
-            return
-        var generation = _generation
-        var place = selected
-        _coalesce("members:" + generation, function (done) {
-            call("members", [JSON.stringify(place)], function (r) {
+        coalesce(method + ":" + generation, function (done) {
+            call(method, [JSON.stringify(place)], function (r) {
                 if (generation === _generation && r.ok !== undefined)
-                    members = r.ok
+                    take(r.ok)
                 done()
             })
         })
     }
 
-    onMembersWantedChanged: refreshMembers()
-
-    // The view calls this every second that the person can see it.
-    function seen(now) {
-        if (_seen && now - _seen > 3000)
-            refreshAll()
-        _seen = now
-        _markRead()
+    // Keeps the message over the open thread as it is now.
+    function _renewParent(list) {
+        var now = threadParent && list.find(function (m) { return m.key === threadParent.key })
+        if (now)
+            threadParent = now
     }
 
-    function _markRead() {
-        if (!selected || !chatShown || !atBottom || !messages.count || !current || !current.conversation.unread)
+    Connections {
+        target: mainTimeline
+        function onMessagesChanged() { store._renewParent(mainTimeline.messages) }
+    }
+
+    // Opens the thread on a message of the open chat, which may be one that has none yet.
+    function openThread(message) {
+        var generation = _generation
+        var chat = selected
+        var show = function (conversation) {
+            panel = "thread"
+            threadParent = message
+            thread.open({ module: chat.module, account: chat.account, conversation: conversation },
+                        message.thread ? message.thread.unread : 0)
+        }
+        if (message.thread)
+            return show(message.thread.conversation)
+        act(chat, { type: "thread", key: message.key }, "Couldn't open a thread", function (conversation) {
+            if (generation === _generation && conversation)
+                show(conversation)
+        })
+    }
+
+    // The view calls this again and again while the person can see it.
+    function seen(time) {
+        if (_seen && time - _seen > 3000) {
+            unseen()
+            refreshAll()
+        }
+        _seen = time
+        if (!Logic.sameDay(now, time)) {
+            now = time
+            _reindex()
+            main.arrange()
+            thread.arrange()
+        }
+        if (time - _sampled < 1000)
             return
-        var newest = messages.get(0).key
-        var k = selectedKey
+        _sampled = time
+        main.seen()
+        thread.seen()
+    }
+
+    // The app is hidden, or another one has the keyboard.
+    function unseen() {
+        main.unseen()
+        thread.unseen()
+    }
+
+    // --- read and unread ---
+
+    // `known(key)` answers whether everything up to `last` was already read, given the last key marked.
+    function markReadTo(place, last, known) {
+        var k = Logic.key(place)
+        var epoch = _epochs[place.module] || 0
         // A restarted adapter may have forgotten what it was told.
-        var mark = (_epochs[selected.module] || 0) + " " + newest
-        if (_read[k] === mark)
+        if (_read[k] && _read[k].epoch === epoch && known(_read[k].key))
             return
+        var mark = { epoch: epoch, key: last }
         _read[k] = mark
-        call("act", [JSON.stringify(selected), JSON.stringify({ type: "mark_read", key: newest })], function (r) {
-            if (r.ok === undefined)
+        call("act", [JSON.stringify(place), JSON.stringify({ type: "mark_read", key: last })], function (r) {
+            if (r.ok === undefined && _read[k] === mark)
                 delete _read[k]
+        })
+    }
+
+    function _unmark(place) {
+        call("act", [JSON.stringify(place), JSON.stringify({ type: "mark_unread", on: false })], function (r) {
+            refreshConversations()
+        })
+    }
+
+    function isUnread(listed) {
+        var c = listed.conversation
+        return c.unread > 0 || c.marked_unread
+    }
+
+    function markUnread(listed) {
+        if (Logic.key(listed.place) === selectedKey)
+            main.paused = true
+        act(listed.place, { type: "mark_unread", on: true }, "Couldn't mark it as unread", refreshConversations)
+    }
+
+    function markRead(listed) {
+        var place = listed.place
+        var k = Logic.key(place)
+        var what = "Couldn't mark it as read"
+        if (k === selectedKey)
+            main.paused = false
+        call("window", [JSON.stringify(place), "", 1], function (r) {
+            if (r.ok === undefined)
+                return _failed(what, r.error)
+            var newest = r.ok.messages[r.ok.messages.length - 1]
+            act(place, newest ? { type: "mark_read", key: newest.key } : { type: "mark_unread", on: false }, what,
+                refreshConversations)
         })
     }
 
     // --- doing things ---
 
     function _failed(what, error) {
-        notice = error.code === "unavailable"
+        noticed(error.code === "unavailable"
                 ? what + ": no answer. It may or may not have happened."
-                : what + ": " + Logic.clean(error.message)
+                : what + ": " + Logic.clean(error.message))
     }
 
-    // Edit, delete, react and retry.
-    function act(action, what) {
-        var place = selected
+    // Reads again what is open of a place.
+    function refreshPlace(place) {
+        var k = Logic.key(place)
+        if (k === main.key) {
+            main.refresh()
+            refreshPanel()
+        }
+        if (k === thread.key)
+            thread.refresh()
+    }
+
+    // `done` gets the answer, and is not called on a failure.
+    function act(place, action, what, done) {
         call("act", [JSON.stringify(place), JSON.stringify(action)], function (r) {
             if (r.ok === undefined)
                 _failed(what, r.error)
-            refreshWindow()
+            else if (done)
+                done(r.ok)
+            refreshPlace(place)
         })
     }
 
-    function send(text, replyTo) {
+    function send(timeline, text, replyTo) {
         var entry = {
             request: Date.now().toString(36) + "-" + (++_requests) + "-" + Math.random().toString(36).slice(2, 8),
-            place: selected, text: text, replyTo: replyTo || null,
+            place: timeline.place, text: text, replyTo: replyTo || null,
+            // The chat it belongs to, and the message its thread hangs from.
+            chat: selectedKey, parent: timeline === thread ? threadParent : null,
             state: "sending", note: "", attempts: 0, due: 0, key: null,
-            epoch: _epochs[selected.module] || 0
+            epoch: _epochs[timeline.place.module] || 0
         }
         var k = Logic.key(entry.place)
         outbox[k] = (outbox[k] || []).concat([entry])
+        timeline.paused = false
+        timeline.sending()
         _outboxTouched()
         _attempt(entry)
     }
+
+    // The open chat's replies that failed in a thread that isn't open.
+    readonly property var lostReplies: Object.values(outbox).reduce(function (all, list) {
+        return all.concat(list.filter(function (e) {
+            return e.state === "failed" && e.parent && e.chat === selectedKey && Logic.key(e.place) !== threadTimeline.key
+        }))
+    }, [])
 
     function _outboxTouched() {
         outbox = Object.assign({}, outbox)
@@ -347,8 +548,11 @@ Item {
             if (r.ok !== undefined) {
                 entry.state = "sent"
                 entry.key = r.ok
-                if (Logic.key(entry.place) === selectedKey)
-                    refreshWindow()
+                if (r.ok)
+                    markReadTo(entry.place, r.ok, function (last) { return last === r.ok })
+                var k = Logic.key(entry.place)
+                if (k === main.key || k === thread.key)
+                    refreshPlace(entry.place)
                 else
                     _remove(entry)
                 return
@@ -366,6 +570,7 @@ Item {
                         : "Not sent: " + Logic.clean(r.error.message)
             }
             _outboxTouched()
+            showRows()
         })
     }
 
@@ -377,29 +582,55 @@ Item {
         entry.attempts = 0
         entry.epoch = _epochs[entry.place.module] || 0
         _attempt(entry)
+        showRows()
     }
 
     function discard(entry) {
         _remove(entry)
+        showRows()
     }
 
-    function _dropSent(list) {
+    function dropSent(k, list) {
         var keys = list.map(function (m) { return m.key })
-        pendingSends.slice().forEach(function (e) {
+        ;(outbox[k] || []).slice().forEach(function (e) {
             if (e.state === "sent" || keys.indexOf(e.key) >= 0)
                 _remove(e)
         })
     }
 
-    function setMark(listed, change, done) {
+    function setMark(listed, change) {
         var mark = Object.assign({ pinned: false, muted: false, name: null }, listed.mark, change)
-        call("set_mark", [JSON.stringify(listed.place), JSON.stringify(mark)], function (r) {
+        var saved = function (r) {
             if (r.ok === undefined)
-                _failed("Could not save that", r.error)
+                _failed("Couldn't save that", r.error)
             refreshConversations()
-            if (done)
-                done(r)
+        }
+        if (listed.space)
+            call("set_space_mark", [listed.module, listed.account, listed.space.id, JSON.stringify(mark)], saved)
+        else
+            call("set_mark", [JSON.stringify(listed.place), JSON.stringify(mark)], saved)
+    }
+
+    // An empty name takes it away.
+    function namePerson(module, address, name) {
+        call("name_person", [module, address, name], function (r) {
+            if (r.ok === undefined)
+                _failed("Couldn't save the name", r.error)
+            refreshConversations()
         })
+    }
+
+    // The name given to a chat as it was started belongs to its person, whose address the adapter knows best.
+    function _nameNew() {
+        var listed = _toName ? index.byKey[_toName.key] : null
+        if (!listed)
+            return
+        var name = _toName.name
+        _toName = null
+        if (listed.conversation.peer)
+            namePerson(listed.place.module, listed.conversation.peer, name)
+        else
+            setMark(listed, { name: name })
     }
 
     // Invites being answered and chats being left, by place.
@@ -417,32 +648,63 @@ Item {
             else if (method === "leave" && k === selectedKey)
                 open(null)
             refreshConversations()
-            if (k === selectedKey) {
-                refreshWindow()
-                refreshMembers()
-            }
+            if (k === selectedKey)
+                refreshOpen()
         })
     }
 
     function accept(place) {
-        _slow("accept_invite", place, "Could not accept the invitation")
+        _slow("accept_invite", place, "Couldn't join")
     }
 
     function leave(place) {
-        _slow("leave", place, "Could not leave")
+        _slow("leave", place, "Couldn't leave")
     }
 
-    function openChat(module, accountId, address, done) {
+    function openChat(module, accountId, address, name, done) {
         callSlow("open_chat", [module, accountId, address], function (r) {
+            if (r.ok !== undefined && name)
+                _toName = { key: Logic.key(r.ok), name: name }
             refreshConversations()
             done(r)
         })
     }
 
+    // A chat with someone in particular, opened when it is there. By place, `waiting` says it is on its way.
+    function message(module, accountId, address, from) {
+        var k = from ? Logic.key(from) : ""
+        if (k) {
+            waiting[k] = "open_chat"
+            waiting = Object.assign({}, waiting)
+        }
+        openChat(module, accountId, address, "", function (r) {
+            if (k) {
+                delete waiting[k]
+                waiting = Object.assign({}, waiting)
+            }
+            if (r.ok === undefined)
+                return _failed("Couldn't start a chat", r.error)
+            if (from && drafts[k]) {
+                drafts[Logic.key(r.ok)] = drafts[k]
+                delete drafts[k]
+            }
+            // Unless the person went elsewhere while it was made.
+            if (!from || k === selectedKey)
+                open(r.ok)
+            else
+                noticed("The new chat is ready.")
+        })
+    }
+
+    // Goes on with the person of an ended chat, taking what was written along.
+    function continueChat(listed) {
+        message(listed.place.module, listed.place.account, listed.conversation.peer, listed.place)
+    }
+
     function disconnect(module) {
         call("disconnect_adapter", [module], function (r) {
             if (r.ok === undefined)
-                _failed("Could not disconnect", r.error)
+                _failed("Couldn't disconnect", r.error)
             if (selected && selected.module === module && r.ok !== undefined)
                 open(null)
             refreshAdapters()
@@ -472,7 +734,7 @@ Item {
                 bridge.respond(requestId, ok, ok ? {} : null, error)
         }
         var unreachable = function (r) {
-            notice = "Could not connect " + Logic.clean(module) + ": " + Logic.clean(r.error.message)
+            noticed("Couldn't connect " + Logic.clean(module) + ": " + Logic.clean(r.error.message))
             end(false, "failed")
         }
         call("adapters", [], function (list) {
@@ -481,7 +743,7 @@ Item {
             _setAdapters(list.ok)
             var known = adapter(module)
             if (known) {
-                notice = Logic.clean(known.info.protocol) + " is already connected."
+                noticed(Logic.clean(known.info.protocol) + " is already connected.")
                 return end(true, "")
             }
             call("inspect_adapter", [module], function (r) {
@@ -521,7 +783,7 @@ Item {
         call("connect_adapter", [asked.module], function (r) {
             registering = false
             if (r.ok === undefined)
-                _failed("Could not connect", r.error)
+                _failed("Couldn't connect", r.error)
             respond(r.ok !== undefined, r.ok !== undefined ? "" : "failed")
             refreshAdapters()
             refreshConversations()
@@ -537,9 +799,9 @@ Item {
                 else
                     refreshAdapters()
             } else if (res.error === "unavailable") {
-                notice = "No installed app can add a chat account. Install a protocol's settings app."
+                noticed("No installed app can add a chat account. Install a protocol's settings app in Basecamp first.")
             } else if (res.error !== "cancelled") {
-                notice = "Adding an account did not finish (" + Logic.clean(res.error) + ")."
+                noticed("Adding an account didn't finish (" + Logic.clean(res.error) + ").")
             }
         })
     }
@@ -547,7 +809,7 @@ Item {
     function launch(app) {
         bridge.request("basecamp.apps.launch", { app: app }, function (res) {
             if (!res.ok)
-                notice = "Could not open " + Logic.clean(app) + "."
+                noticed("Couldn't open " + Logic.clean(app) + ".")
         })
     }
 
@@ -570,6 +832,8 @@ Item {
         if (module === undefined) {
             notReconnected = reconnect.failed
             reconnect = null
+            if (notReconnected.length)
+                noticed(notReconnected.map(whyNot).join(" "))
             launch(selfApp)
             return
         }
@@ -579,6 +843,12 @@ Item {
         if (a)
             launch(a.info.settings_app)
         refreshAdapters()
+    }
+
+    function whyNot(module) {
+        var a = adapter(module)
+        return a ? Logic.clean(a.info.protocol) + " didn't start. Close the app \"" + Logic.clean(a.info.settings_app)
+                   + "\" in Basecamp, then reconnect." : ""
     }
 
     function _stepReconnect() {
@@ -652,10 +922,7 @@ Item {
             } else if (event === "changed") {
                 var place = null
                 try { place = JSON.parse(data[0]) } catch (e) { return }
-                if (store.selected && Logic.key(place) === store.selectedKey) {
-                    store.refreshWindow()
-                    store.refreshMembers()
-                }
+                store.refreshPlace(place)
             }
         }
 

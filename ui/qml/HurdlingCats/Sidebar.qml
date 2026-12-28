@@ -3,55 +3,212 @@ import QtQuick.Layouts
 
 import Logos.Theme
 import Logos.Controls
+import Logos.Icons
 
 import "logic.js" as Logic
 
-Rectangle {
+Item {
     id: root
 
     required property var store
-    readonly property int stopped: store.adapters.filter(function (a) { return a.state === "not_running" }).length
+    readonly property bool spaces: store.ui.tab === "spaces"
+    readonly property bool searching: store.query.trim() !== ""
+    readonly property bool filtered: store.filter.unread || store.filter.account !== ""
+    readonly property var accounts: store.adapters.reduce(function (all, a) {
+        return all.concat(a.accounts.map(function (x) {
+            return { key: JSON.stringify([a.module, x.id]), label: Logic.accountName(x) + " · " + Logic.clean(a.info.protocol),
+                     address: Logic.clean(x.address), protocol: Logic.clean(a.info.protocol),
+                     connecting: x.state.type === "connecting" }
+        }))
+    }, [])
+    readonly property var troubles: Logic.troubles(store.adapters)
 
-    signal newChat()
-    signal adaptersRequested()
-    signal menuRequested(var listed, var item)
+    signal newChat(string address)
+    signal settingsRequested(int section)
+    signal menuRequested(var listed, var item, var at)
 
-    color: Theme.palette.backgroundInset
+    function focusSearch() {
+        search.textInput.forceActiveFocus()
+        search.textInput.selectAll()
+    }
+
+    function focusList() {
+        if (!search.textInput.activeFocus)
+            list.forceActiveFocus()
+    }
+
+    function clearSearch() {
+        search.text = ""
+    }
+
+    function rowAt(i) {
+        return i >= 0 && i < store.rows.count ? JSON.parse(store.rows.get(i).json) : null
+    }
+
+    function activate(row) {
+        if (!row)
+            return
+        switch (row.type) {
+        case "chat":
+        case "channel":
+            return store.open(store.index.byKey[row.chat].place)
+        case "space": return store.toggleUi("open", row.id)
+        case "section": return store.toggleUi("closed", row.id)
+        case "more": return store.toggleExpanded(row.id)
+        case "earlier": return store.toggleExpanded("earlier")
+        case "start": return newChat(row.address)
+        case "found":
+            clearSearch()
+            if (!store.ui.open[row.id])
+                store.toggleUi("open", row.id)
+            store.setUi({ tab: "spaces" })
+            return show("space:" + row.id)
+        }
+    }
+
+    // What the row menu is about: a chat, a channel or a space.
+    function listedOf(row) {
+        return !row ? null : row.chat ? store.index.byKey[row.chat]
+             : row.type === "space" ? store.spaces.find(function (s) { return Logic.spaceKey(s) === row.id }) : null
+    }
+
+    function show(key) {
+        for (var i = 0; i < store.rows.count; ++i)
+            if (store.rows.get(i).key === key) {
+                list.currentIndex = i
+                return list.positionViewAtIndex(i, ListView.Contain)
+            }
+    }
+
+    // The next or previous chat of the list, from the open one.
+    function step(by, unreadOnly) {
+        var rows = []
+        for (var i = 0; i < store.rows.count; ++i)
+            rows.push(rowAt(i))
+        var at = rows.findIndex(function (r) { return r.chat === store.selectedKey })
+        for (i = at < 0 && by < 0 ? rows.length - 1 : at + by; i >= 0 && i < rows.length; i += by) {
+            var r = rows[i]
+            if (r.chat && r.chat !== store.selectedKey && (!unreadOnly || r.bold || r.badge.tone !== "")) {
+                activate(r)
+                return show(r.key)
+            }
+        }
+    }
+
+    function _move(by) {
+        var i = list.currentIndex + by
+        while (i >= 0 && i < list.count && rowAt(i).type === "heading")
+            i += by
+        if (i < 0 || i >= list.count)
+            return
+        list.currentIndex = i
+        list.positionViewAtIndex(i, ListView.Contain)
+    }
+
+    function _enterList() {
+        list.currentIndex = -1
+        _move(1)
+        list.forceActiveFocus()
+    }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: Theme.spacing.small
-        spacing: Theme.spacing.small
+        spacing: 0
 
         RowLayout {
             Layout.fillWidth: true
-            LogosText {
+            Layout.rightMargin: Theme.spacing.tiny
+            spacing: 0
+            LogosTabBar {
+                id: tabs
                 Layout.fillWidth: true
-                text: "Hurdling Cats"
-                font.pixelSize: 16
-                font.weight: Theme.typography.weightBold
-                elide: Text.ElideRight
+                edgeColor: Theme.palette.backgroundSecondary
+                trackColor: "transparent"
+                currentIndex: root.spaces ? 1 : 0
+                LogosTabButton {
+                    objectName: "chatsTab"
+                    text: "Chats" + (root.store.tabCounts.chats ? " " + Logic.count(root.store.tabCounts.chats) : "")
+                    onClicked: root.store.setUi({ tab: "chats" })
+                }
+                LogosTabButton {
+                    objectName: "spacesTab"
+                    text: "Spaces" + (root.store.tabCounts.spaces ? " " + Logic.count(root.store.tabCounts.spaces) : "")
+                    onClicked: root.store.setUi({ tab: "spaces" })
+                }
             }
-            LogosButton {
+            LogosIconButton {
                 objectName: "newChatButton"
-                text: "New chat"
-                compact: true
-                enabled: root.store.adapters.some(function (a) { return a.accounts.length > 0 })
-                onClicked: root.newChat()
+                flat: true
+                size: Theme.size.controlSmall
+                iconSource: Icons.plus
+                iconColor: Theme.palette.text
+                Accessible.name: "New chat"
+                enabled: root.accounts.length > 0
+                onClicked: root.newChat("")
+                LogosToolTip { text: "New chat"; placement: 7; visible: parent.hovered }
             }
-            LogosButton {
-                objectName: "adaptersButton"
-                text: "Adapters"
-                compact: true
-                onClicked: root.adaptersRequested()
+            LogosIconButton {
+                id: more
+                objectName: "listMenuButton"
+                flat: true
+                size: Theme.size.controlSmall
+                iconSource: LogosIcons.more
+                iconColor: Theme.palette.text
+                Accessible.name: "More"
+                onClicked: listMenu.popupUnder(more)
             }
         }
 
         LogosSearchBar {
+            id: search
             objectName: "search"
             Layout.fillWidth: true
-            placeholderText: "Search chats"
+            Layout.margins: Theme.spacing.small
+            Layout.preferredHeight: Theme.touch ? Theme.size.touchTarget : 36
+            topPadding: 0
+            bottomPadding: 0
+            placeholderText: "Search"
+            shortcutHint: text === "" ? "Ctrl+F" : ""
             onTextChanged: root.store.query = text
+            onSubmitted: {
+                for (var i = 0; i < root.store.rows.count; ++i)
+                    if (root.rowAt(i).type !== "heading")
+                        return root.activate(root.rowAt(i))
+            }
+            Keys.onDownPressed: root._enterList()
+            Keys.onEscapePressed: function (event) {
+                event.accepted = text !== ""
+                text = ""
+            }
+        }
+
+        RowLayout {
+            objectName: "filterLine"
+            visible: root.filtered && !root.searching
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spacing.medium
+            Layout.rightMargin: Theme.spacing.medium
+            Layout.bottomMargin: Theme.spacing.small
+            LogosText {
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                color: Theme.palette.textSecondary
+                font.pixelSize: Theme.typography.secondaryText
+                text: {
+                    var a = root.accounts.find(function (x) { return x.key === root.store.filter.account })
+                    return [root.store.filter.unread ? "Unread only" : "", a ? "Only " + a.label : ""].filter(Boolean).join(" · ")
+                }
+            }
+            LogosLink {
+                text: "Clear"
+                onActivated: root.store.filter = { unread: false, account: "" }
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            color: Theme.palette.borderSubtle
         }
 
         ListView {
@@ -60,161 +217,240 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            spacing: 2
             boundsBehavior: Flickable.StopAtBounds
-            model: root.store.chats
+            topMargin: Theme.spacing.tiny
+            bottomMargin: Theme.spacing.tiny
+            model: root.store.rows
+            currentIndex: -1
+            highlightFollowsCurrentItem: false
+            keyNavigationEnabled: false
+            activeFocusOnTab: true
+            reuseItems: false
             LogosScrollBar.vertical: LogosScrollBar {}
 
-            delegate: Rectangle {
-                id: row
-
-                required property string key
-                required property string json
-                readonly property var listed: JSON.parse(json)
-                readonly property var chat: listed.conversation
-                readonly property bool invited: chat.state.type === "invited"
-                readonly property bool unread: chat.unread > 0 && !listed.mark.muted
-
-                objectName: "chat:" + listed.place.module + ":" + listed.place.conversation
-                width: ListView.view.width
-                height: column.implicitHeight + Theme.spacing.medium
-                radius: Theme.spacing.radiusLarge
-                color: key === root.store.selectedKey ? Theme.palette.surface
-                     : hover.hovered ? Theme.palette.surfaceRaised : "transparent"
-
-                HoverHandler { id: hover }
-                TapHandler {
-                    onTapped: root.store.open(row.listed.place)
-                }
-                TapHandler {
-                    acceptedButtons: Qt.RightButton
-                    onTapped: root.menuRequested(row.listed, row)
-                }
-
-                ColumnLayout {
-                    id: column
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.margins: Theme.spacing.small
-                    spacing: 2
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        LogosText {
-                            Layout.fillWidth: true
-                            text: Logic.title(row.listed)
-                            elide: Text.ElideRight
-                            font.weight: row.unread ? Theme.typography.weightBold : Theme.typography.weightMedium
-                        }
-                        LogosText {
-                            text: Logic.time(row.chat.activity_ms, Date.now())
-                            color: Theme.palette.textSecondary
-                            font.pixelSize: 11
-                        }
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        LogosText {
-                            Layout.fillWidth: true
-                            text: Logic.clean(row.chat.preview || (row.invited ? "You are invited" : row.chat.unread ? "New messages" : ""))
-                            elide: Text.ElideRight
-                            color: row.unread ? Theme.palette.text : Theme.palette.textSecondary
-                            font.pixelSize: Theme.typography.secondaryText
-                        }
-                        Rectangle {
-                            visible: row.chat.unread > 0
-                            implicitWidth: Math.max(18, count.implicitWidth + 10)
-                            implicitHeight: 18
-                            radius: 9
-                            color: row.listed.mark.muted ? Theme.palette.surfaceContrast : Theme.palette.accentOrangeDeep
-                            LogosText {
-                                id: count
-                                anchors.centerIn: parent
-                                text: row.chat.unread > 999 ? "999+" : row.chat.unread
-                                font.pixelSize: 11
-                                font.weight: Theme.typography.weightBold
-                            }
-                        }
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.spacing.tiny
-                        Chip { text: Logic.clean(row.listed.protocol) }
-                        Chip { visible: row.listed.mark.pinned; text: "Pinned" }
-                        Chip { visible: row.listed.mark.muted; text: "Muted" }
-                        Chip { visible: row.invited; text: "Invitation"; tone: Theme.palette.accentOrange }
-                        Chip { visible: row.chat.state.type === "read_only"; text: "Read only" }
-                        Item { Layout.fillWidth: true }
-                    }
-                    RowLayout {
-                        visible: row.invited
-                        Layout.topMargin: 2
-                        LogosButton {
-                            objectName: "accept"
-                            text: root.store.waiting[row.key] === "accept_invite" ? "Accepting..." : "Accept"
-                            compact: true
-                            variant: LogosButton.Variant.Primary
-                            enabled: !root.store.waiting[row.key]
-                            onClicked: root.store.accept(row.listed.place)
-                        }
-                        LogosButton {
-                            objectName: "decline"
-                            text: root.store.waiting[row.key] === "leave" ? "Declining..." : "Decline"
-                            compact: true
-                            enabled: !root.store.waiting[row.key]
-                            onClicked: root.store.leave(row.listed.place)
-                        }
-                    }
+            // Where each tab was scrolled to.
+            property var places: ({})
+            property string showing: ""
+            Connections {
+                target: root.store
+                function onUiChanged() {
+                    if (root.store.ui.tab === list.showing)
+                        return
+                    list.places[list.showing] = list.contentY
+                    list.showing = root.store.ui.tab
+                    list.currentIndex = -1
+                    Qt.callLater(function () {
+                        list.contentY = list.places[list.showing] || 0
+                        list.returnToBounds()
+                    })
                 }
             }
 
-            ColumnLayout {
-                visible: list.count === 0
-                anchors.centerIn: parent
-                width: parent.width - Theme.spacing.large * 2
-                spacing: Theme.spacing.medium
-                LogosText {
-                    objectName: "emptyText"
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.Wrap
-                    color: Theme.palette.textSecondary
-                    text: !root.store.loaded ? "Waiting for Hurdling Cats..."
-                        : root.store.adapters.length === 0
-                          ? "No chat protocol is connected yet. Add an account with a protocol's settings app."
-                        : root.store.conversations.length ? "No chat matches your search."
-                        : root.stopped === root.store.adapters.length ? "Your adapters are not running."
-                        : "No chats yet."
+            onActiveFocusChanged: if (activeFocus && currentIndex < 0) {
+                root.show("chat:" + root.store.selectedKey)
+                if (currentIndex < 0)
+                    root._move(1)
+            }
+            Keys.onUpPressed: currentIndex > 0 ? root._move(-1) : search.textInput.forceActiveFocus()
+            Keys.onDownPressed: root._move(1)
+            Keys.onPressed: function (event) {
+                var row = root.rowAt(currentIndex)
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                    root.activate(row)
+                } else if (event.key === Qt.Key_Menu && root.listedOf(row)) {
+                    root.menuRequested(root.listedOf(row), currentItem, null)
+                } else if ((event.key === Qt.Key_Left || event.key === Qt.Key_Right) && row && row.open !== undefined) {
+                    if (row.open !== (event.key === Qt.Key_Right))
+                        root.activate(row)
+                } else if (event.key === Qt.Key_Escape && root.searching) {
+                    root.clearSearch()
+                } else {
+                    return
                 }
-                LogosButton {
-                    objectName: "firstAccount"
-                    Layout.alignment: Qt.AlignHCenter
-                    visible: root.store.loaded && root.store.adapters.length === 0
-                    variant: LogosButton.Variant.Primary
-                    text: "Add account"
-                    onClicked: root.store.addAccount()
+                event.accepted = true
+            }
+
+            delegate: Rectangle {
+                id: line
+
+                required property int index
+                required property string key
+                required property string json
+                readonly property var row: JSON.parse(json)
+                readonly property bool heading: row.type === "heading"
+
+                objectName: key
+                width: ListView.view.width
+                height: content.height
+                color: row.chat && row.chat === root.store.selectedKey ? Theme.palette.surface
+                     : hover.hovered && !heading ? Theme.palette.overlayLight : "transparent"
+                border.width: list.activeFocus && list.currentIndex === index ? Theme.size.focusWidth : 0
+                border.color: Theme.palette.focus
+
+                Accessible.role: Accessible.ListItem
+                Accessible.name: row.title
+
+                Loader {
+                    id: content
+                    width: parent.width
+                    sourceComponent: line.row.type === "chat" ? chat : tree
+                }
+                Component { id: chat; ChatRow { row: line.row } }
+                Component { id: tree; TreeRow { row: line.row } }
+
+                HoverHandler { id: hover; cursorShape: line.heading ? Qt.ArrowCursor : Qt.PointingHandCursor }
+                TapHandler {
+                    id: tap
+                    onTapped: {
+                        list.currentIndex = line.index
+                        root.activate(line.row)
+                    }
+                    onLongPressed: line.menu(point.position)
+                }
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: function (point) { line.menu(point.position) }
+                }
+
+                function menu(at) {
+                    var listed = root.listedOf(row)
+                    if (listed)
+                        root.menuRequested(listed, line, at)
+                }
+            }
+
+            // Nothing to list, and why.
+            LogosStateView {
+                objectName: "emptyList"
+                readonly property bool addresses: root.accounts.length > 0 && !root.searching && !root.filtered && !root.spaces
+                anchors.fill: parent
+                anchors.bottomMargin: parent.height * 0.3
+                visible: list.count === 0 && root.store.loaded
+                iconSource: ""
+                kind: addresses && root.accounts.some(function (a) { return a.connecting }) ? LogosStateView.Loading
+                                                                                            : LogosStateView.Empty
+                title: root.searching ? "No match for " + Logic.clean(root.store.query.trim())
+                     : root.store.filter.unread ? "Nothing unread"
+                     : root.spaces ? "No spaces"
+                     : kind === LogosStateView.Loading ? "Loading chats…" : "No chats yet"
+                message: root.searching || root.filtered ? "" : root.spaces ? "Spaces you join show up here."
+                       : kind === LogosStateView.Empty && addresses ? "Give others your address, or write to theirs." : ""
+                rightActions: [
+                    LogosButton {
+                        visible: list.count === 0 && root.accounts.length > 0 && !root.searching && !root.filtered && !root.spaces
+                        text: "New chat"
+                        compact: true
+                        variant: LogosButton.Variant.Primary
+                        onClicked: root.newChat("")
+                    }
+                ]
+            }
+
+            Column {
+                visible: list.count === 0 && root.store.loaded && !root.searching && !root.filtered && !root.spaces
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: Theme.spacing.medium
+                spacing: Theme.spacing.small
+                Repeater {
+                    model: root.accounts
+                    Column {
+                        id: own
+                        required property var modelData
+                        width: parent.width
+                        LogosText {
+                            text: "Your " + own.modelData.protocol + " address"
+                            color: Theme.palette.textTertiary
+                            font.pixelSize: 11
+                        }
+                        LogosCopyableText {
+                            width: parent.width
+                            text: Logic.short(own.modelData.address)
+                            copyText: own.modelData.address
+                        }
+                    }
                 }
             }
         }
 
-        RowLayout {
-            Layout.fillWidth: true
-            visible: root.stopped > 0
-            LogosText {
+        // What is not working, with its fix one tap away.
+        Repeater {
+            model: root.troubles.length > 2
+                   ? [{ text: root.troubles.length + " accounts need attention", fix: "", module: "" }] : root.troubles
+            LogosAbstractButton {
+                id: trouble
+                required property var modelData
+                objectName: "trouble"
                 Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                color: Theme.palette.warning
-                font.pixelSize: Theme.typography.secondaryText
-                text: root.stopped === 1 ? "1 adapter is not running" : root.stopped + " adapters are not running"
+                implicitHeight: Theme.touch ? Theme.size.touchTarget : 32
+                enabled: !(modelData.fix === "reconnect" && root.store.reconnect)
+                Accessible.name: modelData.text
+                onClicked: modelData.fix === "reconnect" ? root.store.startReconnect()
+                         : modelData.fix === "settings" ? root.store.launch(root.store.adapter(modelData.module).info.settings_app)
+                         : root.settingsRequested(0)
+                background: Rectangle {
+                    color: trouble.hovered ? Theme.palette.overlayLight : "transparent"
+                    border.width: trouble.visualFocus ? Theme.size.focusWidth : 0
+                    border.color: Theme.palette.focus
+                    Rectangle { width: parent.width; height: 1; color: Theme.palette.borderSubtle }
+                }
+                contentItem: RowLayout {
+                    spacing: Theme.spacing.small
+                    LogosIcon {
+                        Layout.leftMargin: Theme.spacing.medium
+                        Layout.preferredWidth: 14
+                        Layout.preferredHeight: 14
+                        source: LogosIcons.warning
+                        color: Theme.palette.warning
+                        brightness: 1
+                    }
+                    LogosText {
+                        objectName: "troubleText"
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        font.pixelSize: Theme.typography.secondaryText
+                        text: root.store.reconnect && trouble.modelData.fix === "reconnect" ? "Reconnecting…" : trouble.modelData.text
+                    }
+                    LogosIcon {
+                        Layout.rightMargin: Theme.spacing.small
+                        Layout.preferredWidth: 16
+                        Layout.preferredHeight: 16
+                        source: LogosIcons.arrowRight
+                        color: Theme.palette.textSecondary
+                        brightness: 1
+                    }
+                }
             }
-            LogosButton {
-                objectName: "reconnectButton"
-                text: root.store.reconnect ? "Reconnecting..." : "Reconnect"
-                compact: true
-                enabled: !root.store.reconnect
-                onClicked: root.store.startReconnect()
+        }
+    }
+
+    LogosMenu {
+        id: listMenu
+        objectName: "listMenu"
+
+        LogosMenuItem {
+            objectName: "unreadOnly"
+            text: (root.store.filter.unread ? "✓ " : "") + "Unread only"
+            onTriggered: root.store.filter = { unread: !root.store.filter.unread, account: root.store.filter.account }
+        }
+        Repeater {
+            model: root.accounts.length > 1 ? root.accounts : []
+            LogosMenuItem {
+                required property var modelData
+                readonly property bool on: root.store.filter.account === modelData.key
+                text: (on ? "✓ " : "") + "Only " + modelData.label
+                onTriggered: root.store.filter = { unread: root.store.filter.unread, account: on ? "" : modelData.key }
             }
+        }
+        LogosMenuItem {
+            objectName: "settingsItem"
+            text: "Settings"
+            onTriggered: root.settingsRequested(0)
+        }
+        LogosMenuItem {
+            text: "Keyboard shortcuts"
+            onTriggered: root.settingsRequested(2)
         }
     }
 }

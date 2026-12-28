@@ -2,7 +2,7 @@ import QtQuick
 
 import Logos.Controls
 
-LogosDialog {
+LogosWarningDialog {
     id: root
 
     property string action: ""
@@ -14,12 +14,15 @@ LogosDialog {
         action = action_
         done = done_
         open()
+        no.forceActiveFocus()
     }
 
+    focus: true
     preferredWidth: 420
 
     rightActions: [
         LogosButton {
+            id: no
             text: "Cancel"
             compact: true
             onClicked: root.close()

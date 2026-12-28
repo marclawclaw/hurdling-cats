@@ -10,7 +10,7 @@ TestCase {
     property var store
 
     Component { id: bridges; FakeBridge {} }
-    Component { id: stores; Store { retryDelay: 20; launchWait: 100; showWait: 100 } }
+    Component { id: stores; Store { retryDelay: 20; launchWait: 100; showWait: 100; listPause: 0 } }
 
     function init() {
         bridge = createTemporaryObject(bridges, this)
@@ -20,22 +20,22 @@ TestCase {
     }
 
     function place(i) { return bridge.chatList[i].place }
-    function key(i) { return store.messages.get(i).key }
+    function key(i) { return store.main.rows.get(i).key }
     function sends() { return bridge.called("act").map(c => JSON.parse(c.args[1])).filter(a => a.type === "send") }
 
     function test_window_is_newest_first_and_grows_backwards() {
         bridge.fill("x", 120)
         store.open(place(0))
-        compare(store.messages.count, 50)
+        compare(store.main.messages.length, 50)
         compare(key(0), "x119")
-        compare(store.older, "more")
-        store.loadOlder()
-        store.loadOlder()
-        compare(store.messages.count, 120)
+        compare(store.main.older, "more")
+        store.main.loadOlder()
+        store.main.loadOlder()
+        compare(store.main.messages.length, 120)
         compare(key(119), "x0")
-        compare(store.older, "start")
+        compare(store.main.older, "start")
         const asked = bridge.called("window").length
-        store.loadOlder()
+        store.main.loadOlder()
         compare(bridge.called("window").length, asked)
     }
 
@@ -43,24 +43,24 @@ TestCase {
         bridge.fill("x", 2)
         bridge.olderAtStart = { x: "gone" }
         store.open(place(0))
-        compare(store.older, "gone")
+        compare(store.main.older, "gone")
     }
 
     function test_change_reads_everything_loaded_again() {
         bridge.fill("x", 500)
         store.open(place(0))
         for (let i = 0; i < 6; ++i)
-            store.loadOlder()
-        compare(store.messages.count, 350)
+            store.main.loadOlder()
+        compare(store.main.messages.length, 350)
         bridge.history.x[160].body = { type: "deleted" }
         bridge.history.x.push(bridge.message("new", "hello", false))
         bridge.event("changed", place(0))
         compare(key(0), "new")
-        verify(store.messages.count >= 351)
+        verify(store.main.messages.length >= 351)
         const edited = []
-        for (let i = 0; i < store.messages.count; ++i)
+        for (let i = 0; i < store.main.messages.length; ++i)
             if (key(i) === "x160")
-                edited.push(JSON.parse(store.messages.get(i).json).body.type)
+                edited.push(JSON.parse(store.main.rows.get(i).json).message.body.type)
         compare(edited, ["deleted"])
         verify(bridge.called("window").every(c => c.args[2] <= 200))
     }
@@ -72,7 +72,7 @@ TestCase {
         store.open(place(0))
         store.open(place(1))
         bridge.release()
-        compare(store.messages.count, 1)
+        compare(store.main.messages.length, 1)
         compare(key(0), "y0")
     }
 
@@ -91,35 +91,35 @@ TestCase {
     function test_slow_calls_get_over_a_minute() {
         store.accept(place(0))
         store.leave(place(1))
-        store.openChat("one", "a", "@z", () => {})
+        store.openChat("one", "a", "@z", "", () => {})
         for (const method of ["accept_invite", "leave", "open_chat"])
             verify(bridge.called(method)[0].timeout > 60000, method)
     }
 
     function test_send() {
         store.open(place(0))
-        store.send("hi", null)
-        compare(store.pendingSends.length, 0)
-        compare(store.messages.count, 1)
+        store.send(store.main, "hi", null)
+        compare(store.main.pending.length, 0)
+        compare(store.main.messages.length, 1)
     }
 
     function test_unanswered_send_is_repeated_with_the_same_request() {
         store.open(place(0))
         bridge.failures = { act: "unavailable" }
-        store.send("hi", null)
-        compare(store.pendingSends[0].state, "waiting")
-        tryCompare(store.pendingSends[0], "state", "failed", 2000)
+        store.send(store.main, "hi", null)
+        compare(store.main.pending[0].state, "waiting")
+        tryCompare(store.main.pending[0], "state", "failed", 2000)
         compare(sends().length, 3)
         bridge.failures = {}
-        store.sendAgain(store.pendingSends[0])
+        store.sendAgain(store.main.pending[0])
         compare(new Set(sends().map(a => a.request)).size, 1)
-        compare(store.pendingSends.length, 0)
+        compare(store.main.pending.length, 0)
     }
 
     function test_no_repeat_after_the_adapter_restarted() {
         store.open(place(0))
         bridge.hold = true
-        store.send("hi", null)
+        store.send(store.main, "hi", null)
         bridge.hold = false
         bridge.adapterList = [bridge.adapter("one", "not_running"), bridge.adapter("two")]
         bridge.event("adapters_changed")
@@ -127,8 +127,8 @@ TestCase {
         bridge.event("adapters_changed")
         bridge.failures = { act: "unavailable" }
         bridge.release()
-        compare(store.pendingSends[0].state, "failed")
-        verify(store.mayDuplicate(store.pendingSends[0]))
+        compare(store.main.pending[0].state, "failed")
+        verify(store.mayDuplicate(store.main.pending[0]))
         wait(100)
         compare(sends().length, 1)
     }
@@ -136,32 +136,154 @@ TestCase {
     function test_a_refused_send_keeps_the_text() {
         store.open(place(0))
         bridge.failures = { act: "not_possible" }
-        store.send("keep me", null)
-        compare(store.pendingSends[0].state, "failed")
-        compare(store.pendingSends[0].text, "keep me")
+        store.send(store.main, "keep me", null)
+        compare(store.main.pending[0].state, "failed")
+        compare(store.main.pending[0].text, "keep me")
         compare(sends().length, 1)
     }
 
-    function test_read_only_when_seen() {
-        bridge.fill("x", 2)
-        bridge.chatList = [bridge.chat("one", "x", 2)]
+    function marks(type) {
+        return bridge.called("act").map(c => JSON.parse(c.args[1])).filter(a => a.type === (type || "mark_read"))
+    }
+
+    // As the view does every quarter of a second, with `key` the newest on screen.
+    function look(key, from, to) {
+        store.main.newestShown = key
+        for (let t = from; t <= to; t += 250)
+            store.seen(t)
+    }
+
+    function unread(n) {
+        bridge.chatList[0].conversation.unread = n
         bridge.event("conversations_changed")
-        const marks = () => bridge.called("act").length
-        store.atBottom = false
+    }
+
+    function test_read_only_when_seen_for_a_second() {
+        bridge.fill("x", 3)
+        unread(3)
         store.open(place(0))
-        store.atBottom = false
-        store.seen(1000)
-        compare(marks(), 0)
-        store.atBottom = true
-        store.chatShown = false
-        store.seen(2000)
-        compare(marks(), 0)
-        store.chatShown = true
-        compare(marks(), 0, "not until it is seen")
-        store.seen(3000)
-        store.seen(4000)
-        compare(marks(), 1)
-        compare(JSON.parse(bridge.called("act")[0].args[1]), { type: "mark_read", key: "x1" })
+        look("", 1000, 2000)
+        compare(marks().length, 0, "not on screen")
+        look("x1", 2250, 2750)
+        compare(marks().length, 0, "not long enough")
+        look("x1", 3000, 6000)
+        compare(marks(), [{ type: "mark_read", key: "x1" }])
+        look("x2", 6250, 9000)
+        compare(marks().length, 2)
+        compare(marks()[1].key, "x2")
+        // Scrolling back up reads nothing again.
+        look("x0", 9250, 12000)
+        compare(marks().length, 2)
+    }
+
+    function test_what_flashed_by_is_not_read() {
+        bridge.fill("x", 3)
+        unread(3)
+        store.open(place(0))
+        look("x0", 1000, 1000)
+        look("x2", 2000, 2000)
+        compare(marks()[0].key, "x0")
+    }
+
+    function test_the_app_hidden_in_between_starts_the_second_again() {
+        bridge.fill("x", 3)
+        unread(3)
+        store.open(place(0))
+        look("x2", 1000, 1000)
+        store.unseen()
+        look("x2", 2000, 2000)
+        compare(marks().length, 0)
+    }
+
+    function test_reading_can_be_left_to_the_person() {
+        store.setUi({ markRead: false })
+        bridge.fill("x", 3)
+        unread(3)
+        store.open(place(0))
+        look("x2", 1000, 5000)
+        compare(marks().length, 0)
+        store.send(store.main, "hi", null)
+        compare(marks().length, 1, "sending reads")
+    }
+
+    function test_marked_unread_stays_until_opened_again() {
+        bridge.fill("x", 3)
+        store.open(place(0))
+        store.markUnread(bridge.chatList[0])
+        compare(marks("mark_unread"), [{ type: "mark_unread", on: true }])
+        bridge.chatList[0].conversation.marked_unread = true
+        bridge.event("conversations_changed")
+        look("x2", 1000, 5000)
+        compare(marks().length, 0)
+        store.open(place(0))
+        compare(marks("mark_unread")[1], { type: "mark_unread", on: false })
+    }
+
+    function test_opening_a_chat_marked_unread_takes_the_mark_away() {
+        bridge.chatList[0].conversation.marked_unread = true
+        bridge.event("conversations_changed")
+        store.open(place(0))
+        compare(marks("mark_unread"), [{ type: "mark_unread", on: false }])
+    }
+
+    function test_a_mark_set_elsewhere_is_read_away_when_seen() {
+        bridge.fill("x", 3)
+        store.open(place(0))
+        bridge.chatList[0].conversation.marked_unread = true
+        bridge.event("conversations_changed")
+        look("x2", 1000, 5000)
+        compare(marks().length, 1)
+    }
+
+    function test_mark_as_read_from_a_row_reads_the_newest() {
+        bridge.fill("x", 3)
+        store.markRead(bridge.chatList[0])
+        const asked = bridge.called("window")[0].args
+        compare([asked[1], asked[2]], ["", 1])
+        compare(marks(), [{ type: "mark_read", key: "x2" }])
+    }
+
+    function test_the_new_line_is_where_reading_stopped() {
+        bridge.fill("x", 60)
+        bridge.readTo = { x: "x29" }
+        unread(30)
+        store.open(place(0))
+        compare(store.main.newFrom, "x30")
+        unread(0)
+        bridge.readTo = { x: "x59" }
+        bridge.event("changed", place(0))
+        compare(store.main.newFrom, "x30", "until the chat is left")
+        store.open(place(1))
+        store.open(place(0))
+        compare(store.main.newFrom, "")
+    }
+
+    function test_more_new_than_a_window_can_be_loaded_back_to() {
+        bridge.fill("x", 900)
+        bridge.readTo = { x: "x99" }
+        unread(800)
+        store.open(place(0))
+        compare(store.main.messages.length, 200)
+        compare(store.main.farNew, 800)
+        let found = false
+        store.main.firstNewFound.connect(() => found = true)
+        store.main.goToFirst()
+        verify(found)
+        compare(store.main.newFrom, "x100")
+        compare(store.main.farNew, 0)
+    }
+
+    function test_new_ones_below_are_counted() {
+        bridge.fill("x", 10)
+        store.open(place(0))
+        store.main.newestShown = "x9"
+        compare(store.main.newBelow, 0)
+        store.main.newestShown = "x4"
+        bridge.history.x.push(bridge.message("n1", "a", false), bridge.message("n2", "b", true), bridge.message("n3", "c", false))
+        bridge.event("changed", place(0))
+        compare(store.main.newBelow, 2)
+        store.main.newestShown = "n3"
+        compare(store.main.newBelow, 0)
     }
 
     function test_coming_back_reads_again() {
@@ -172,6 +294,137 @@ TestCase {
         compare(bridge.called("window").length, before)
         store.seen(60000)
         compare(bridge.called("window").length, before + 1)
+    }
+
+    // --- the list ---
+
+    function rows() {
+        const out = []
+        for (let i = 0; i < store.rows.count; ++i)
+            out.push(JSON.parse(store.rows.get(i).json))
+        return out
+    }
+
+    function test_events_read_the_list_once_in_a_while() {
+        store.listPause = 200
+        const reads = () => bridge.called("conversations").length
+        const before = reads()
+        for (let i = 0; i < 50; ++i)
+            bridge.event("conversations_changed")
+        compare(reads(), before + 1)
+        tryVerify(() => reads() === before + 2)
+        wait(300)
+        compare(reads(), before + 2)
+    }
+
+    function test_a_failed_send_and_a_draft_show_on_the_row() {
+        store.drafts[JSON.stringify(["two", "a", "y"])] = { text: "later", replyTo: null }
+        store.open(place(0))
+        verify(rows().some(r => r.line === "Draft: later"))
+        bridge.failures = { act: "not_possible" }
+        store.send(store.main, "x", null)
+        compare(rows().find(r => r.title === "Chat x").line, "Not sent")
+        store.discard(store.main.pending[0])
+        verify(rows().every(r => r.line !== "Not sent"))
+    }
+
+    function test_what_the_hub_keeps_comes_back() {
+        const s = bridge.space("one", "s", { "": ["c"] })
+        bridge.spaceList = [s]
+        bridge.uiState = JSON.stringify({ tab: "spaces", open: { '["one","a","s"]': true } })
+        store = createTemporaryObject(stores, this, { bridge: bridge })
+        compare(store.ui.tab, "spaces")
+        compare(rows()[0].open, true)
+        compare(store.ui.markRead, true)
+        store.toggleUi("open", rows()[0].id)
+        tryVerify(() => bridge.called("set_ui_state").length === 1)
+        compare(JSON.parse(bridge.uiState).open, {})
+    }
+
+    function test_nothing_is_kept_before_it_was_read() {
+        bridge.failures = { ui_state: "unavailable" }
+        store = createTemporaryObject(stores, this, { bridge: bridge })
+        store.setUi({ tab: "spaces" })
+        wait(700)
+        compare(bridge.called("set_ui_state").length, 0)
+    }
+
+    // --- people and ended chats ---
+
+    function test_a_name_in_a_new_chat_goes_to_the_person() {
+        store.openChat("one", "a", "@Z ", "Zoe", () => {})
+        const made = bridge.chat("one", "with @Z ")
+        made.conversation.peer = "@z"
+        compare(bridge.called("name_person").length, 0)
+        bridge.chatList = [made]
+        bridge.event("conversations_changed")
+        compare(bridge.called("name_person")[0].args, ["one", "@z", "Zoe"])
+    }
+
+    function test_an_ended_chat_goes_on_in_a_new_one() {
+        bridge.chatList[0].conversation.peer = "@bob"
+        bridge.chatList[0].conversation.state = { type: "ended", value: "over" }
+        bridge.event("conversations_changed")
+        store.open(place(0))
+        store.drafts[store.selectedKey] = { text: "half a thought", replyTo: null }
+        bridge.hold = true
+        store.continueChat(store.current)
+        compare(store.waiting[store.selectedKey], "open_chat")
+        bridge.hold = false
+        bridge.release()
+        compare(bridge.called("open_chat")[0].args, ["one", "a", "@bob"])
+        compare(store.selected.conversation, "with @bob")
+        compare(store.drafts[store.selectedKey].text, "half a thought")
+    }
+
+    // --- threads ---
+
+    function question(thread) {
+        const m = bridge.message("p", "who?", false)
+        m.can = ["thread"]
+        m.thread = thread || null
+        return m
+    }
+
+    function test_a_thread_is_read_and_written_on_its_own() {
+        bridge.history = { x: [question({ conversation: "t", count: 2, unread: 1, activity_ms: 5 })],
+                           t: [bridge.message("t0", "me", false), bridge.message("t1", "me too", false)] }
+        store.open(place(0))
+        store.openThread(store.main.messages[0])
+        compare(store.panel, "thread")
+        compare(store.thread.messages.length, 2)
+        store.thread.newestShown = "t1"
+        for (let t = 1000; t < 4000; t += 250)
+            store.seen(t)
+        const read = bridge.called("act").filter(c => JSON.parse(c.args[1]).type === "mark_read")
+        compare(read.length, 1)
+        compare(JSON.parse(read[0].args[0]).conversation, "t")
+        store.send(store.thread, "and me", null)
+        compare(store.thread.messages.length, 3)
+        compare(store.main.messages.length, 1)
+        store.open(place(1))
+        compare(store.panel, "")
+        compare(store.thread.place, null)
+    }
+
+    function test_a_new_thread_starts_empty() {
+        bridge.history = { x: [question()] }
+        store.open(place(0))
+        store.openThread(store.main.messages[0])
+        compare(store.thread.place.conversation, "x/p")
+        compare(store.thread.messages.length, 0)
+    }
+
+    function test_a_failed_reply_in_a_closed_thread_is_not_lost() {
+        bridge.history = { x: [question()] }
+        store.open(place(0))
+        store.openThread(store.main.messages[0])
+        bridge.failures = { act: "not_possible" }
+        store.send(store.thread, "hm", null)
+        compare(store.lostReplies.length, 0)
+        store.closePanel()
+        compare(store.lostReplies.length, 1)
+        compare(rows().find(r => r.title === "Chat x").line, "Not sent")
     }
 
     // --- connecting ---
@@ -201,7 +454,7 @@ TestCase {
     function test_refused_data() {
         return [
             { tag: "another app asks", requester: "mallory_ui", contract: "" },
-            { tag: "another version", requester: "three_ui", contract: "0.2.0" },
+            { tag: "another version", requester: "three_ui", contract: "0.1.0" },
         ]
     }
 

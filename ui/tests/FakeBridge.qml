@@ -18,6 +18,13 @@ QtObject {
     property var adapterList: []
     property var infos: ({})
     property var chatList: []
+    property var spaceList: []
+    property var peopleList: []
+    property var memberList: []
+    // By conversation id.
+    property var threadLists: ({})
+    property var readTo: ({})
+    property string uiState: ""
     // By conversation id, oldest first.
     property var history: ({})
     property var olderAtStart: ({})
@@ -60,12 +67,19 @@ QtObject {
     }
 
     function answer(method, args) {
-        var place = method === "window" || method === "act" || method === "members"
-                ? JSON.parse(args[0]) : null
+        var place = ["window", "act", "members", "threads"].indexOf(method) >= 0 ? JSON.parse(args[0]) : null
         switch (method) {
         case "adapters": return { ok: adapterList }
         case "conversations": return { ok: chatList }
-        case "members": return { ok: [] }
+        case "spaces": return { ok: spaceList }
+        case "people": return { ok: peopleList }
+        case "members": return { ok: memberList }
+        case "threads": return { ok: threadLists[place.conversation] || [] }
+        case "ui_state": return { ok: uiState }
+        case "set_ui_state":
+            uiState = args[0]
+            return { ok: null }
+        case "open_chat": return { ok: { module: args[0], account: args[1], conversation: "with " + args[2] } }
         case "inspect_adapter":
             return infos[args[0]] ? { ok: infos[args[0]] } : { error: { code: "unavailable", message: "gone" } }
         case "window": {
@@ -77,11 +91,15 @@ QtObject {
                     return { error: { code: "not_found", message: "no such message" } }
             }
             var start = Math.max(0, end - Math.min(args[2], 200))
-            return { ok: { messages: all.slice(start, end),
-                           older: start > 0 ? "more" : olderAtStart[place.conversation] || "start" } }
+            var shown = all.slice(start, end)
+            var read = readTo[place.conversation]
+            return { ok: { messages: shown, older: start > 0 ? "more" : olderAtStart[place.conversation] || "start",
+                           read_to: shown.some(function (m) { return m.key === read }) ? read : null } }
         }
         case "act": {
             var action = JSON.parse(args[1])
+            if (action.type === "thread")
+                return { ok: place.conversation + "/" + action.key }
             if (action.type !== "send")
                 return { ok: null }
             if (!sentRequests[action.request]) {
@@ -98,20 +116,29 @@ QtObject {
     function message(key, text, me) {
         return { key: key, sender: { address: me ? "@me" : "@them", name: null, me: !!me }, timestamp_ms: 1,
                  body: { type: "text", value: { plain: text, html: null } }, reply_to: null, edited: false,
-                 reactions: [], sent: me ? { type: "accepted" } : null, can: [] }
+                 reactions: [], sent: me ? { type: "accepted" } : null, thread: null, can: [] }
     }
 
     function adapter(module, state) {
         return { module: module, state: state || "running", accounts: [{ id: "a", address: "@me", name: null,
                  state: { type: "online" } }],
-                 info: { contract: "0.1.0", protocol: "P-" + module, settings_app: module + "_ui", address_hint: "@x" } }
+                 info: { contract: "0.2.0", protocol: "P-" + module, settings_app: module + "_ui", address_hint: "@x" } }
     }
 
     function chat(module, id, unread) {
         return { place: { module: module, account: "a", conversation: id }, protocol: "P-" + module,
                  mark: { pinned: false, muted: false, name: null },
-                 conversation: { id: id, name: "Chat " + id, direct: true, state: { type: "joined" },
-                                 security: "Sealed with wax", unread: unread || 0, activity_ms: 1, preview: null } }
+                 conversation: { id: id, name: "Chat " + id, kind: "direct", peer: null, state: { type: "joined" },
+                                 security: "Sealed with wax", unread: unread || 0, mentions: unread || 0, unread_threads: 0,
+                                 marked_unread: false, activity_ms: 1, preview: null } }
+    }
+
+    // `sections` is {name: [ids]}, "" being the channels of no section.
+    function space(module, id, sections) {
+        return { module: module, account: "a", protocol: "P-" + module, mark: { pinned: false, muted: false, name: null },
+                 space: { id: id, name: "Space " + id, sections: Object.keys(sections).map(function (n) {
+                     return { name: n || null, conversations: sections[n] }
+                 }) } }
     }
 
     function fill(id, count) {

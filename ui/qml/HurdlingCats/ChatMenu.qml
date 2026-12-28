@@ -2,39 +2,71 @@ import QtQuick
 
 import Logos.Controls
 
-// What can be done to a chat from the list or its header.
+// What can be done to a chat, a channel or a space from its row or its header.
 LogosMenu {
     id: menu
 
     required property var store
     property var listed: null
+    readonly property var mark: listed ? listed.mark : ({})
+    // Null for a space.
+    readonly property var chat: listed && listed.conversation || null
+    readonly property string state_: chat ? chat.state.type : ""
+    readonly property bool inside: state_ !== "invited" && state_ !== "joinable" && !!chat
+    readonly property string peer: chat && chat.kind === "direct" && chat.peer || ""
 
     signal rename(var listed)
+    signal details(var listed)
     signal leave(var listed)
+    signal copy(string text)
 
-    function show(of, under) {
+    // Under the item, or at a point of it.
+    function show(of, item, at) {
         listed = of
-        popup(under, 0, under.height)
+        if (at)
+            popup(item, at.x, at.y)
+        else
+            popupUnder(item)
     }
 
-    LogosMenuItem {
+    MenuEntry {
+        objectName: "unreadItem"
+        offered: menu.inside
+        text: menu.chat && menu.store.isUnread(menu.listed) ? "Mark as read" : "Mark as unread"
+        onTriggered: menu.store.isUnread(menu.listed) ? menu.store.markRead(menu.listed) : menu.store.markUnread(menu.listed)
+    }
+    MenuEntry {
         objectName: "pinItem"
-        text: menu.listed && menu.listed.mark.pinned ? "Unpin" : "Pin"
-        onTriggered: menu.store.setMark(menu.listed, { pinned: !menu.listed.mark.pinned })
+        offered: menu.inside || !menu.chat
+        text: menu.mark.pinned ? "Unpin" : "Pin"
+        onTriggered: menu.store.setMark(menu.listed, { pinned: !menu.mark.pinned })
     }
-    LogosMenuItem {
+    MenuEntry {
         objectName: "muteItem"
-        text: menu.listed && menu.listed.mark.muted ? "Unmute" : "Mute"
-        onTriggered: menu.store.setMark(menu.listed, { muted: !menu.listed.mark.muted })
+        offered: menu.inside || !menu.chat
+        text: menu.mark.muted ? "Unmute" : "Mute"
+        onTriggered: menu.store.setMark(menu.listed, { muted: !menu.mark.muted })
     }
-    LogosMenuItem {
+    MenuEntry {
         objectName: "renameItem"
-        text: "Rename here..."
+        text: menu.peer ? "Name this person…" : "Rename for me…"
         onTriggered: menu.rename(menu.listed)
     }
-    LogosMenuItem {
+    MenuEntry {
+        offered: menu.peer !== ""
+        text: "Copy address"
+        onTriggered: menu.copy(menu.peer)
+    }
+    MenuEntry {
+        objectName: "detailsItem"
+        offered: !!menu.chat
+        text: "Details"
+        onTriggered: menu.details(menu.listed)
+    }
+    MenuEntry {
         objectName: "leaveItem"
-        text: "Leave..."
+        offered: menu.inside
+        text: menu.state_ === "ended" ? "Delete chat…" : "Leave…"
         onTriggered: menu.leave(menu.listed)
     }
 }

@@ -1,7 +1,7 @@
 .pragma library
 
 // The contract this app was written against. While it is 0.x, the first two numbers must match.
-var CONTRACT = "0.1"
+var CONTRACT = "0.2"
 
 function compatible(version) {
     var v = String(version)
@@ -55,58 +55,514 @@ function key(place) {
     return JSON.stringify([place.module, place.account, place.conversation])
 }
 
-function title(listed) {
-    return clean((listed.mark && listed.mark.name) || listed.conversation.name
-                 || listed.place.conversation)
+// --- names ---
+
+function short(address) {
+    var s = clean(address)
+    return s.length <= 32 ? s : s.slice(0, 8) + "…" + s.slice(-6)
 }
 
-function matches(listed, query) {
+function nameKey(module, address) {
+    return module + "\n" + address
+}
+
+// The names the person gave, from the hub's `people`.
+function names(people) {
+    var out = {}
+    people.forEach(function (p) { out[nameKey(p.module, p.address)] = p.name })
+    return out
+}
+
+function title(listed) {
+    var c = listed.conversation
+    return clean(listed.mark && listed.mark.name || c.name) || (c.peer ? short(c.peer) : "")
+           || (c.kind === "direct" ? "Unnamed chat" : c.kind === "group" ? "Unnamed group" : "Unnamed channel")
+}
+
+function spaceTitle(listed) {
+    return clean(listed.mark && listed.mark.name || listed.space.name) || "Unnamed space"
+}
+
+// What to call a sender or member. `address` is what to show beside a name that they chose themselves,
+// which proves nothing, and is empty where there is nothing to add.
+function person(sender, module, names) {
+    if (sender.me)
+        return { name: "You", address: "" }
+    var given = clean(names[nameKey(module, sender.address)])
+    var own = clean(sender.name)
+    return { name: given || own || short(sender.address), address: !given && own ? short(sender.address) : "" }
+}
+
+function accountName(account) {
+    return account ? clean(account.name) || short(account.address) : ""
+}
+
+// The protocol as rows show it: nothing while there is only one, and with the account if it has several.
+function protocolLabel(adapters, module, accountId, protocol) {
+    var a = adapters.find(function (x) { return x.module === module })
+    var accounts = a ? a.accounts : []
+    if (accounts.length < 2)
+        return adapters.length > 1 ? clean(protocol) : ""
+    return clean(protocol) + " (" + accountName(accounts.find(function (x) { return x.id === accountId })) + ")"
+}
+
+// --- rows of the list ---
+
+function count(n) {
+    return n > 99 ? "99+" : String(n)
+}
+
+function isEnded(listed) { return listed.conversation.state.type === "ended" }
+function isInvited(listed) { return listed.conversation.state.type === "invited" }
+function isJoinable(listed) { return listed.conversation.state.type === "joinable" }
+
+// {text, tone: orange, grey, dot, thread or "", bold}
+function badge(listed, muted) {
+    var c = listed.conversation
+    var make = function (text, tone, bold) { return { text: text, tone: tone, bold: bold } }
+    if (isInvited(listed))
+        return make("", "dot", false)
+    if (isJoinable(listed))
+        return make("", "", false)
+    if (c.kind === "direct" && (c.unread || c.mentions))
+        return make(count(c.unread || c.mentions), muted ? "grey" : "orange", !muted)
+    if (c.mentions)
+        return make("@" + count(c.mentions), "orange", !muted)
+    if (c.unread && c.kind === "group")
+        return make(count(c.unread), "grey", !muted)
+    if (c.marked_unread)
+        return make("", "dot", true)
+    if (c.unread)
+        return make("", "", !muted)
+    return c.unread_threads && !muted ? make(count(c.unread_threads), "thread", false) : make("", "", false)
+}
+
+// Whether a chat or channel adds to the number on its tab.
+function counts(listed, inSpaces) {
+    var c = listed.conversation
+    if (listed.mark.muted || isJoinable(listed))
+        return false
+    return c.mentions > 0 || c.marked_unread
+           || !inSpaces && (isInvited(listed) || c.unread > 0 && c.kind !== "channel")
+}
+
+// An ended chat that another one stands for: a live chat with the same person, or a later ended one.
+// Answers a map from the key of each to true.
+function replaced(list) {
+    var best = {}, out = {}
+    var who = function (l) { return JSON.stringify([l.place.module, l.place.account, l.conversation.peer]) }
+    var direct = list.filter(function (l) { return l.conversation.kind === "direct" && l.conversation.peer })
+    direct.forEach(function (l) {
+        var b = best[who(l)]
+        if (!b || isEnded(b) && (!isEnded(l) || l.conversation.activity_ms > b.conversation.activity_ms))
+            best[who(l)] = l
+    })
+    direct.forEach(function (l) {
+        if (isEnded(l) && best[who(l)] !== l)
+            out[key(l.place)] = true
+    })
+    return out
+}
+
+// The newest ended chat with the same person from before this one.
+function earlier(listed, list) {
+    if (!listed || !listed.conversation.peer)
+        return null
+    return list.filter(function (l) {
+        return l !== listed && isEnded(l) && l.conversation.kind === "direct" && l.conversation.peer === listed.conversation.peer
+               && l.place.module === listed.place.module && l.place.account === listed.place.account
+               && (!isEnded(listed) || l.conversation.activity_ms < listed.conversation.activity_ms)
+    }).sort(newestFirst)[0] || null
+}
+
+function newestFirst(a, b) {
+    return b.conversation.activity_ms - a.conversation.activity_ms
+}
+
+function spaceKey(s) {
+    return JSON.stringify([s.module, s.account, s.space.id])
+}
+
+function sectionKey(s, section) {
+    return JSON.stringify([s.module, s.account, s.space.id, section.name])
+}
+
+function inSpace(s, id) {
+    return key({ module: s.module, account: s.account, conversation: id })
+}
+
+// What the rows are made from, worked out once per change:
+// `all` is {adapters, conversations, spaces, names, previews, now}.
+function index(all) {
+    var x = Object.assign({ byKey: {}, spacesOf: {}, replaced: replaced(all.conversations) }, all)
+    all.conversations.forEach(function (l) { x.byKey[key(l.place)] = l })
+    all.spaces.forEach(function (s) {
+        s.space.sections.forEach(function (section) {
+            section.conversations.forEach(function (id) {
+                var k = inSpace(s, id)
+                x.spacesOf[k] = (x.spacesOf[k] || []).concat([s])
+            })
+        })
+    })
+    return x
+}
+
+function tabCounts(x) {
+    var out = { chats: 0, spaces: 0 }
+    x.conversations.forEach(function (l) {
+        var spaces = x.spacesOf[key(l.place)]
+        if (inChats(x, l) && counts(l, false))
+            out.chats++
+        if (spaces && counts(l, true) && spaces.some(function (s) { return !s.mark.muted }))
+            out.spaces++
+    })
+    return out
+}
+
+function inChats(x, l) {
+    return isInvited(l) || !isJoinable(l) && (l.conversation.kind !== "channel" || l.mark.pinned || !x.spacesOf[key(l.place)])
+}
+
+// `o` is {selected, drafts, failed}: a key, and maps from keys to a text and to true.
+function chatRow(x, l, o) {
+    var c = l.conversation, k = key(l.place)
+    var b = badge(l, l.mark.muted)
+    var protocol = protocolLabel(x.adapters, l.place.module, l.place.account, l.protocol)
+    var preview = x.previews ? clean(c.preview) : ""
+    var draft = k !== o.selected && o.drafts[k] ? clean(o.drafts[k].text).trim() : ""
+    var says = isInvited(l) ? preview || "Invited you" : isEnded(l) ? "Ended" : preview
+    return {
+        type: "chat", key: "chat:" + k, chat: k, title: title(l), extra: "",
+        time: c.activity_ms ? time(c.activity_ms, x.now) : "", pinned: l.mark.pinned, muted: l.mark.muted,
+        line: o.failed[k] ? "Not sent" : draft ? "Draft: " + draft.slice(0, 120)
+                          : [protocol, says.slice(0, 120)].filter(Boolean).join(" · "),
+        failed: !!o.failed[k], bold: b.bold, badge: b
+    }
+}
+
+// Rows of the same title get what tells them apart.
+function tellApart(x, rows) {
+    var same = {}
+    rows.forEach(function (r) { if (r.type === "chat") same[r.title] = (same[r.title] || []).concat([r]) })
+    Object.keys(same).forEach(function (t) {
+        if (same[t].length < 2)
+            return
+        var of = same[t].map(function (r) { return x.byKey[r.chat] })
+        var differ = function (f) { return new Set(of.map(f)).size > 1 }
+        var peer = function (l) { return l.conversation.peer ? short(l.conversation.peer) : "" }
+        var account = function (l) { return l.place.module + "\n" + l.place.account }
+        if (!differ(peer) && !differ(account))
+            return
+        var extra = same[t].map(function (r, i) {
+            var by = differ(peer) ? peer(of[i]) : ""
+            return by && by !== r.title ? by : accountOf(x.adapters, of[i].place)
+        })
+        // The same words after each would tell nothing apart.
+        if (new Set(extra).size > 1)
+            same[t].forEach(function (r, i) { r.extra = extra[i] })
+    })
+    return rows
+}
+
+function accountOf(adapters, place) {
+    var a = adapters.find(function (x) { return x.module === place.module })
+    return a ? accountName(a.accounts.find(function (y) { return y.id === place.account })) : ""
+}
+
+function passes(l, filter, selected) {
+    var c = l.conversation
+    return (!filter.account || filter.account === JSON.stringify([l.place.module, l.place.account]))
+           && (!filter.unread || key(l.place) === selected || isInvited(l) || c.marked_unread || c.mentions > 0
+               || !l.mark.muted && (c.unread > 0 || c.unread_threads > 0))
+}
+
+function chatRows(x, o) {
+    var top = [], pinned = [], rest = [], old = []
+    x.conversations.forEach(function (l) {
+        if (!inChats(x, l) || !passes(l, o.filter, o.selected))
+            return
+        var fresh = l.conversation.unread > 0 || l.conversation.marked_unread
+        var gone = x.replaced[key(l.place)]
+        if (isInvited(l))
+            top.push(l)
+        else if (isEnded(l) && !fresh && (gone || l.conversation.kind !== "direct" && !l.mark.pinned))
+            old.push(l)
+        else
+            (l.mark.pinned ? pinned : rest).push(l)
+    })
+    var row = function (l) { return chatRow(x, l, o) }
+    var rows = tellApart(x, top.sort(newestFirst).concat(pinned.sort(newestFirst), rest.sort(newestFirst)).map(row))
+    if (old.length) {
+        var open = !!o.expanded["earlier"]
+        rows.push({ type: "earlier", key: "earlier", title: "Earlier chats (" + old.length + ")", open: open })
+        if (open)
+            rows = rows.concat(old.sort(newestFirst).map(row))
+    }
+    return rows
+}
+
+function channelRow(l, space, level, muted, grey) {
+    var b = badge(l, muted)
+    var k = key(l.place)
+    return { type: "channel", key: "channel:" + spaceKey(space) + k, chat: k, title: title(l), level: level,
+             bold: b.bold, badge: b, muted: muted, grey: !!grey }
+}
+
+// The channels of closed spaces and sections still show when they are for us, or open.
+function calls(l, muted, selected) {
+    return l.conversation.mentions > 0 || l.conversation.marked_unread && !muted || key(l.place) === selected
+}
+
+// `o` as for chats, and {open, closed, expanded}: maps of open spaces, closed sections, and of spaces
+// whose channels to join are shown.
+function spaceRows(x, o) {
+    var rows = []
+    var spaces = x.spaces.filter(function (s) {
+        return !o.filter.account || o.filter.account === JSON.stringify([s.module, s.account])
+    }).sort(function (a, b) {
+        return b.mark.pinned - a.mark.pinned || spaceTitle(a).localeCompare(spaceTitle(b))
+    })
+    var same = {}
+    spaces.forEach(function (s) { var t = s.module + spaceTitle(s); same[t] = (same[t] || 0) + 1 })
+    spaces.forEach(function (s) {
+        var k = spaceKey(s)
+        var open = !!o.open[k]
+        var mentions = 0, marked = false, bold = false, any = false
+        var inside = [], toJoin = []
+        s.space.sections.forEach(function (section) {
+            var sk = sectionKey(s, section)
+            var sectionOpen = open && (section.name === null || !o.closed[sk])
+            var level = section.name === null || !open ? 1 : 2
+            var shown = []
+            section.conversations.forEach(function (id) {
+                var l = x.byKey[inSpace(s, id)]
+                if (!l || o.filter.unread && !passes(l, o.filter, o.selected))
+                    return
+                if (isJoinable(l)) {
+                    toJoin.push(l)
+                    if (key(l.place) === o.selected && !(open && o.expanded[k]))
+                        shown.push(channelRow(l, s, level, false, true))
+                    return
+                }
+                any = true
+                var muted = l.mark.muted || s.mark.muted
+                var b = badge(l, muted)
+                if (!muted) {
+                    mentions += l.conversation.mentions
+                    marked = marked || l.conversation.marked_unread
+                    bold = bold || b.bold
+                }
+                if (sectionOpen || calls(l, muted, o.selected))
+                    shown.push(channelRow(l, s, level, muted))
+            })
+            if (open && section.name !== null && (shown.length || section.conversations.length && !o.filter.unread))
+                inside.push({ type: "section", key: "section:" + sk, id: sk, title: clean(section.name), open: sectionOpen, level: 1 })
+            inside = inside.concat(shown)
+        })
+        if (o.filter.unread && !any)
+            return
+        rows.push({
+            type: "space", key: "space:" + k, id: k, title: spaceTitle(s), open: open, bold: bold, muted: s.mark.muted,
+            pinned: s.mark.pinned,
+            extra: same[s.module + spaceTitle(s)] > 1 ? accountOf(x.adapters, { module: s.module, account: s.account })
+                                                      : protocolLabel(x.adapters, s.module, s.account, s.protocol),
+            badge: mentions ? { text: "@" + count(mentions), tone: "orange" } : { text: "", tone: marked ? "dot" : "" }
+        })
+        rows = rows.concat(inside)
+        if (open && toJoin.length && !o.filter.unread) {
+            rows.push({ type: "more", key: "more:" + k, id: k, title: toJoin.length + " more to join", open: !!o.expanded[k], level: 1 })
+            if (o.expanded[k])
+                rows = rows.concat(toJoin.map(function (l) { return channelRow(l, s, 2, false, true) }))
+        }
+    })
+    return rows
+}
+
+function looksLikeAddress(text) {
+    return text.length >= 8 && !/\s/.test(text)
+}
+
+// What matches `query` in both tabs.
+function searchRows(x, o, query) {
     var q = query.trim().toLowerCase()
-    if (q === "")
-        return true
-    return [title(listed), listed.conversation.name, listed.conversation.preview, listed.protocol]
-        .some(function (s) { return String(s || "").toLowerCase().indexOf(q) >= 0 })
+    // 0 for a name that starts with it, 1 for another match, -1 for none.
+    var rank = function (names, others) {
+        var has = function (how) { return function (s) { return s && how(clean(s).toLowerCase()) } }
+        if (names.some(has(function (s) { return s.indexOf(q) === 0 })))
+            return 0
+        return names.concat(others).some(has(function (s) { return s.indexOf(q) >= 0 })) ? 1 : -1
+    }
+    var found = { chats: [], channels: [], spaces: [], earlier: [] }
+    x.conversations.forEach(function (l) {
+        var c = l.conversation
+        var spaces = x.spacesOf[key(l.place)] || []
+        var r = rank([title(l), c.name], [c.peer, l.protocol].concat(spaces.map(spaceTitle)))
+        if (r < 0)
+            return
+        var row = c.kind === "channel" && spaces.length ? channelRow(l, spaces[0], 0, l.mark.muted, isJoinable(l)) : chatRow(x, l, o)
+        if (row.type === "channel")
+            row.extra = spaceTitle(spaces[0])
+        var into = isEnded(l) ? "earlier" : c.kind === "channel" ? "channels" : "chats"
+        found[into].push({ rank: r, row: row })
+    })
+    x.spaces.forEach(function (s) {
+        var r = rank([spaceTitle(s), s.space.name], [s.protocol])
+        if (r >= 0)
+            found.spaces.push({ rank: r, row: { type: "found", key: "found:" + spaceKey(s), id: spaceKey(s), title: spaceTitle(s),
+                                                extra: protocolLabel(x.adapters, s.module, s.account, s.protocol) } })
+    })
+    var rows = []
+    ;[["chats", "Chats"], ["channels", "Channels"], ["spaces", "Spaces"], ["earlier", "Earlier chats"]].forEach(function (g) {
+        var list = found[g[0]]
+        if (!list.length)
+            return
+        rows.push({ type: "heading", key: "heading:" + g[0], title: g[1] })
+        // The hub's order, newest first, within each rank.
+        rows = rows.concat(tellApart(x, [0, 1].reduce(function (all, r) {
+            return all.concat(list.filter(function (e) { return e.rank === r }).map(function (e) { return e.row }))
+        }, [])))
+    })
+    if (!rows.length && looksLikeAddress(query.trim()))
+        rows.push({ type: "start", key: "start", title: "Start a chat with " + short(query.trim()) + "…", address: query.trim() })
+    return rows
+}
+
+// --- messages ---
+
+function sameDay(a, b) {
+    return new Date(a).toDateString() === new Date(b).toDateString()
 }
 
 function time(ms, now) {
-    var then = new Date(ms), today = new Date(now)
-    if (then.toDateString() === today.toDateString())
-        return Qt.formatDateTime(then, "hh:mm")
+    var then = new Date(ms)
+    if (sameDay(ms, now))
+        return clock(ms)
     if (now - ms < 6 * 86400000 && ms < now)
-        return Qt.formatDateTime(then, "ddd hh:mm")
-    return Qt.formatDateTime(then, then.getFullYear() === today.getFullYear() ? "d MMM" : "d MMM yyyy")
+        return Qt.formatDateTime(then, "ddd")
+    return Qt.formatDateTime(then, then.getFullYear() === new Date(now).getFullYear() ? "d MMM" : "d MMM yyyy")
 }
 
-function sentLabel(sent) {
-    if (!sent)
-        return ""
-    switch (sent.type) {
-    case "queued": return "Waiting to send"
-    case "handed_off": return "Handed to the network, no confirmation"
-    case "accepted": return "Sent"
-    case "delivered": return "Delivered"
-    case "failed": return sent.value && sent.value.retry ? "Not sent" : "Not sent, cannot be retried"
+function clock(ms) {
+    return Qt.formatDateTime(new Date(ms), "hh:mm")
+}
+
+function fullTime(ms) {
+    return Qt.formatDateTime(new Date(ms), "ddd d MMMM yyyy, hh:mm:ss")
+}
+
+function day(ms, now) {
+    if (sameDay(ms, now))
+        return "Today"
+    if (sameDay(ms + 86400000, now))
+        return "Yesterday"
+    var then = new Date(ms)
+    return Qt.formatDateTime(then, then.getFullYear() === new Date(now).getFullYear() ? "ddd d MMMM" : "ddd d MMMM yyyy")
+}
+
+// The key of the first message from others after `readTo`, or of the first at all without it.
+function firstNew(messages, readTo) {
+    var at = messages.findIndex(function (m) { return m.key === readTo })
+    var first = messages.slice(at + 1).find(function (m) { return !m.sender.me })
+    return first ? first.key : ""
+}
+
+var GROUP_MS = 5 * 60000
+
+// Messages, oldest first, as the rows that show them. A row is {type, key, last, day, isNew} and
+// `last` is the key of its newest message:
+// - "message": {message, first, newestMine}. `first` starts a group, and shows who and when.
+// - "events" or "locked": {messages}, two or more in a row
+// `o` is {now, newFrom}.
+function arrange(messages, o) {
+    var rows = []
+    var mine = ""
+    messages.forEach(function (m) { if (m.sender.me && m.body.type !== "notice") mine = m.key })
+    var foldOf = function (m) { return m.body.type === "notice" ? "events" : m.body.type === "locked" ? "locked" : "" }
+    var before = null
+    messages.forEach(function (m, i) {
+        var newDay = !before || !sameDay(before.timestamp_ms, m.timestamp_ms)
+        var isNew = m.key === o.newFrom
+        var fold = foldOf(m)
+        var last = rows[rows.length - 1]
+        if (fold && last && last.type === fold && !newDay && !isNew) {
+            last.messages.push(m)
+            last.last = m.key
+        } else {
+            var next = messages[i + 1]
+            var start = { key: m.key, last: m.key, day: newDay ? day(m.timestamp_ms, o.now) : "", isNew: isNew }
+            if (fold && next && foldOf(next) === fold && sameDay(m.timestamp_ms, next.timestamp_ms) && next.key !== o.newFrom) {
+                rows.push(Object.assign(start, { type: fold, key: "fold:" + m.key, messages: [m] }))
+            } else {
+                var first = newDay || isNew || m.body.type === "notice" || !last || last.type !== "message"
+                        || before.body.type === "notice" || before.sender.address !== m.sender.address
+                        || before.sender.me !== m.sender.me || m.timestamp_ms - before.timestamp_ms > GROUP_MS
+                rows.push(Object.assign(start, { type: "message", message: m, first: first, newestMine: m.key === mine }))
+            }
+        }
+        before = m
+    })
+    return rows
+}
+
+// What to say of how far a message of ours went: {text, error, info, retry}. Most need nothing said.
+function sentLabel(sent, newest) {
+    var say = function (text, more) { return Object.assign({ text: text, error: false, info: false, retry: false }, more) }
+    switch (sent ? sent.type : "") {
+    case "": return say("")
+    case "queued": return say("Sending…")
+    case "failed": return say("Not sent", { error: true, retry: !!(sent.value && sent.value.retry) })
+    case "handed_off": return newest ? say("Sent, arrival not confirmed", { info: true }) : say("")
+    case "accepted": return say(newest ? "Sent" : "")
+    case "delivered": return say(newest ? "Delivered" : "")
     }
-    return "Unknown send state"
+    return say("Unknown send state")
 }
 
 // What a body says when it is not text.
 function bodyNote(body) {
     switch (body.type) {
     case "text": return ""
-    case "media": return "Attachment (" + clean(body.value.kind) + "): " + clean(body.value.name)
-                         + "\nAttachments cannot be shown yet."
+    case "media": return "Attachment: " + (clean(body.value.name) || "no name") + " (" + clean(body.value.kind) + ")"
+                         + "\nAttachments can't be shown yet."
     case "notice": return clean(body.value)
     case "deleted": return "Message deleted"
-    case "locked": return "Encrypted message that this device cannot read"
-    case "unsupported": return "Cannot be shown here: " + clean(body.value)
+    case "locked": return "Encrypted. This device can't read it."
+    case "unsupported": return "Can't be shown here: " + clean(body.value)
     }
-    return "A kind of message this version does not know"
+    return "A kind of message this version doesn't know"
 }
 
 function preview(body) {
     var text = body.type === "text" ? body.value.plain : bodyNote(body)
     return clean(text).slice(0, 120)
+}
+
+function plural(n, one, many) {
+    return n + " " + (n === 1 ? one : many)
+}
+
+function threadLine(thread, now) {
+    return plural(thread.count, "reply", "replies") + " · " + (sameDay(thread.activity_ms, now) ? clock(thread.activity_ms)
+                                                                                                : time(thread.activity_ms, now))
+}
+
+// --- accounts ---
+
+// Every account and adapter that is not working, as {text, module, fix: "settings", "reconnect" or ""}.
+function troubles(adapters) {
+    return adapters.reduce(function (all, a) {
+        var name = clean(a.info.protocol)
+        var say = function (text, fix) { return { text: text, module: a.module, fix: fix } }
+        if (a.state === "not_running")
+            return all.concat([say(name + " isn't running", "reconnect")])
+        if (a.state !== "running")
+            return all.concat([say(name + " needs an update", "")])
+        return all.concat(a.accounts.filter(function (x) { return x.state.type !== "online" }).map(function (x) {
+            var who = a.accounts.length > 1 ? name + " (" + accountName(x) + ")" : name
+            return say(x.state.type === "connecting" ? who + ": connecting…"
+                       : x.state.type === "offline" ? who + ": offline" : who + " needs attention", "settings")
+        }))
+    }, [])
 }
 
 // Basecamp hides a tab by moving it out of the window, up and to the left, and it stays `visible`.
@@ -118,30 +574,43 @@ function onScreen(at, window, view) {
 // Makes a ListModel of {key, json} rows match `items`, touching only what differs, so that a
 // view keeps its delegates and its place.
 function sync(model, items, keyOf) {
-    var keys = items.map(keyOf)
-    var wanted = {}
-    keys.forEach(function (k) { wanted[k] = true })
-    for (var j = model.count - 1; j >= 0; --j)
-        if (!wanted[model.get(j).key])
-            model.remove(j)
-    for (var i = 0; i < items.length; ++i) {
-        var json = JSON.stringify(items[i])
-        if (i < model.count && model.get(i).key === keys[i]) {
-            if (model.get(i).json !== json)
-                model.setProperty(i, "json", json)
-            continue
-        }
-        var at = -1
-        for (var n = i + 1; n < model.count && at < 0; ++n)
-            if (model.get(n).key === keys[i])
-                at = n
-        if (at < 0) {
-            model.insert(i, { key: keys[i], json: json })
-        } else {
-            model.move(at, i, 1)
-            model.setProperty(i, "json", json)
-        }
+    var wanted = new Set(items.map(keyOf))
+    // The model's rows as they are now, because asking the model is slow.
+    var have = []
+    for (var j = 0; j < model.count; ++j) {
+        var row = model.get(j)
+        have.push({ key: row.key, json: row.json })
     }
-    if (model.count > items.length)
-        model.remove(items.length, model.count - items.length)
+    for (var end = have.length; end > 0;) {
+        // Gone rows are removed a run at a time.
+        var from = end
+        while (from > 0 && !wanted.has(have[from - 1].key))
+            --from
+        if (from < end) {
+            model.remove(from, end - from)
+            have.splice(from, end - from)
+        }
+        end = from - 1
+    }
+    var there = new Set(have.map(function (r) { return r.key }))
+    for (var i = 0; i < items.length; ++i) {
+        var next = { key: keyOf(items[i]), json: JSON.stringify(items[i]) }
+        if (i < have.length && have[i].key === next.key) {
+            if (have[i].json !== next.json)
+                model.setProperty(i, "json", next.json)
+        } else if (!there.has(next.key)) {
+            model.insert(i, next)
+            have.splice(i, 0, next)
+            continue
+        } else {
+            var at = i + 1
+            while (have[at].key !== next.key)
+                ++at
+            model.move(at, i, 1)
+            have.splice(i, 0, have.splice(at, 1)[0])
+            if (have[i].json !== next.json)
+                model.setProperty(i, "json", next.json)
+        }
+        have[i] = next
+    }
 }

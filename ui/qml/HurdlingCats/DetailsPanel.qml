@@ -1,0 +1,224 @@
+import QtQuick
+import QtQuick.Layouts
+
+import Logos.Theme
+import Logos.Controls
+import Logos.Icons
+
+import "logic.js" as Logic
+
+// Everything about the open chat, on one page that scrolls: the list of members with the rest above and below.
+ListView {
+    id: root
+
+    required property var store
+    readonly property var listed: store.titled
+    readonly property var chat: listed ? listed.conversation : ({ state: {} })
+    readonly property string peer: chat.kind === "direct" && chat.peer || ""
+    readonly property string module: listed ? listed.place.module : ""
+    readonly property var account: listed ? store.account(listed.place) : null
+    readonly property bool inside: chat.state.type !== "invited" && chat.state.type !== "joinable"
+    readonly property bool hasThreads: store.main.messages.some(function (m) { return !!m.thread || m.can.indexOf("thread") >= 0 })
+    property string filter: ""
+
+    signal nameRequested(var listed)
+    signal memberMenuRequested(var member, var item, var at)
+    signal leaveRequested(var listed)
+
+    objectName: "detailsPanel"
+    clip: true
+    boundsBehavior: Flickable.StopAtBounds
+    LogosScrollBar.vertical: LogosScrollBar {}
+
+    model: store.members.filter(function (m) {
+        var q = filter.trim().toLowerCase()
+        var who = Logic.person(m, root.module, root.store.names)
+        return q === "" || [who.name, m.name, m.address].some(function (s) { return Logic.clean(s).toLowerCase().indexOf(q) >= 0 })
+    })
+
+    component Fact: ColumnLayout {
+        property alias label: label.text
+        property alias text: value.text
+        visible: text !== ""
+        Layout.fillWidth: true
+        spacing: 2
+        LogosText { id: label; color: Theme.palette.textTertiary; font.pixelSize: Theme.typography.secondaryText }
+        LogosText { id: value; Layout.fillWidth: true; wrapMode: Text.Wrap }
+    }
+
+    header: ColumnLayout {
+        width: root.width
+        spacing: Theme.spacing.medium
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.margins: Theme.spacing.large
+            Layout.bottomMargin: 0
+            spacing: Theme.spacing.tiny
+            LogosText {
+                objectName: "detailsName"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 18
+                font.weight: Theme.typography.weightBold
+                text: root.listed ? Logic.title(root.listed) : ""
+            }
+            LogosText {
+                readonly property string own: Logic.clean(root.chat.name)
+                visible: !!root.listed && !!root.listed.mark.name && own !== "" && own !== Logic.clean(root.listed.mark.name)
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: Theme.palette.textSecondary
+                text: root.peer ? "Calls themselves " + own : "Its own name is " + own
+            }
+            LogosLink {
+                objectName: "detailsRename"
+                text: !root.peer ? "Rename for me" : root.listed.mark.name ? "Change the name" : "Name this person"
+                onActivated: root.nameRequested(root.listed)
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spacing.large
+            Layout.rightMargin: Theme.spacing.large
+            spacing: Theme.spacing.medium
+            ColumnLayout {
+                visible: root.peer !== ""
+                Layout.fillWidth: true
+                spacing: 2
+                LogosText { text: "Address"; color: Theme.palette.textTertiary; font.pixelSize: Theme.typography.secondaryText }
+                LogosCopyableText {
+                    objectName: "detailsAddress"
+                    Layout.fillWidth: true
+                    text: Logic.clean(root.peer)
+                    copyText: root.peer
+                    textItem.wrapMode: TextEdit.WrapAnywhere
+                }
+            }
+            Fact { label: "Protocol"; text: root.listed ? Logic.clean(root.listed.protocol) : "" }
+            Fact {
+                label: "Your account"
+                text: root.account ? [Logic.clean(root.account.name), Logic.short(root.account.address)].filter(Boolean).join(" · ") : ""
+            }
+            Fact { label: "Who can read this"; text: Logic.clean(root.chat.security) }
+            Fact {
+                label: "In spaces"
+                text: root.listed ? (root.store.index.spacesOf[Logic.key(root.listed.place)] || []).map(Logic.spaceTitle).join(", ") : ""
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 0
+            LogosListRow {
+                objectName: "pinnedRow"
+                visible: root.inside
+                Layout.fillWidth: true
+                title: "Pinned"
+                accessory: LogosSwitch {
+                    checked: !!root.listed && root.listed.mark.pinned
+                    onToggled: root.store.setMark(root.listed, { pinned: checked })
+                }
+            }
+            LogosListRow {
+                visible: root.inside
+                Layout.fillWidth: true
+                title: "Muted"
+                accessory: LogosSwitch {
+                    checked: !!root.listed && root.listed.mark.muted
+                    onToggled: root.store.setMark(root.listed, { muted: checked })
+                }
+            }
+            LogosListRow {
+                objectName: "threadsRow"
+                visible: root.hasThreads
+                Layout.fillWidth: true
+                title: "Threads"
+                showChevron: true
+                onClicked: root.store.showPanel("threads")
+            }
+        }
+
+        LogosText {
+            visible: root.store.members.length > 0
+            Layout.leftMargin: Theme.spacing.large
+            text: "Members (" + root.store.members.length + ")"
+            font.weight: Theme.typography.weightBold
+        }
+        LogosTextField {
+            objectName: "memberFilter"
+            visible: root.store.members.length >= 20
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spacing.large
+            Layout.rightMargin: Theme.spacing.large
+            placeholderText: "Find a member"
+            onTextChanged: root.filter = text
+        }
+    }
+
+    delegate: Item {
+        id: member
+        required property var modelData
+        readonly property var who: Logic.person(modelData, root.module, root.store.names)
+        objectName: "member"
+        width: ListView.view.width
+        height: lines.implicitHeight + Theme.spacing.medium
+
+        Rectangle { anchors.fill: parent; color: Theme.palette.overlayLight; visible: over.hovered && !member.modelData.me }
+        HoverHandler { id: over }
+        TapHandler {
+            enabled: !member.modelData.me
+            acceptedButtons: Qt.RightButton
+            onTapped: function (point) { root.memberMenuRequested(member.modelData, member, point.position) }
+        }
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: Theme.spacing.large
+            anchors.rightMargin: Theme.spacing.small
+            Column {
+                id: lines
+                Layout.fillWidth: true
+                LogosText {
+                    width: parent.width
+                    elide: Text.ElideRight
+                    text: member.who.name
+                }
+                LogosText {
+                    width: parent.width
+                    visible: text !== ""
+                    elide: Text.ElideMiddle
+                    color: Theme.palette.textTertiary
+                    font.pixelSize: 11
+                    text: member.modelData.me ? Logic.short(member.modelData.address) : member.who.address
+                }
+            }
+            LogosIconButton {
+                id: memberMore
+                objectName: "memberMore"
+                visible: !member.modelData.me
+                flat: true
+                size: 28
+                iconSize: 16
+                iconSource: LogosIcons.more
+                Accessible.name: "More about " + member.who.name
+                onClicked: root.memberMenuRequested(member.modelData, memberMore, null)
+            }
+        }
+    }
+
+    footer: Item {
+        width: root.width
+        height: leave.visible ? leave.implicitHeight + Theme.spacing.large * 2 : 0
+        LogosButton {
+            id: leave
+            objectName: "detailsLeave"
+            visible: root.inside && !!root.store.current
+            anchors.centerIn: parent
+            text: root.chat.state.type === "ended" ? "Delete chat…" : "Leave…"
+            compact: true
+            onClicked: root.leaveRequested(root.listed)
+        }
+    }
+}

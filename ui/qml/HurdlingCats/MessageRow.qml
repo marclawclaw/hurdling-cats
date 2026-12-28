@@ -3,120 +3,264 @@ import QtQuick.Layouts
 
 import Logos.Theme
 import Logos.Controls
+import Logos.Icons
 
 import "logic.js" as Logic
 
-Rectangle {
+// One row of Logic.arrange: a message, or several events folded into one.
+Item {
     id: root
 
     required property var store
-    required property string key
-    required property string json
-    readonly property var message: JSON.parse(json)
-    readonly property var body: message.body
-    readonly property bool notice: body.type === "notice"
+    required property var timeline
+    // Null shows the message without anything to do to it.
+    property var menus: null
+    required property var row
+    property int margin: Theme.spacing.large
+    // The keyboard is on this row.
+    property bool focused: false
 
-    signal replyRequested(var message)
-    signal editRequested(var message)
-    signal deleteRequested(string key)
+    readonly property var message: row.type === "message" ? row.message : null
+    readonly property var body: message ? message.body : ({ type: "" })
+    readonly property bool notice: body.type === "notice"
+    readonly property var who: message && timeline.place ? Logic.person(message.sender, timeline.place.module, store.names)
+                                                         : ({ name: "", address: "" })
+    readonly property var sent: message ? Logic.sentLabel(message.sent, row.newestMine) : null
+    property bool foldOpen: false
+
     signal quoteClicked(string key)
 
     function may(what) {
-        return message.can.indexOf(what) >= 0
+        return !!message && !!menus && message.can.indexOf(what) >= 0
     }
 
-    function react(emoji, on) {
-        store.act({ type: "react", key: key, emoji: emoji, on: on }, "Could not react")
+    // Who a quote is from, which only says an address.
+    function quoted(address) {
+        if (!address)
+            return "Someone"
+        var account = store.account(timeline.place)
+        return Logic.person({ address: address, name: timeline.senders[address], me: !!account && account.address === address },
+                            timeline.place.module, store.names).name
     }
 
-    objectName: "message:" + key
-    height: column.implicitHeight + Theme.spacing.small * 2
-    radius: Theme.spacing.radiusLarge
-    color: message.sender.me && !notice ? Theme.palette.surfaceRecessed : "transparent"
+    objectName: "message:" + row.key
+    implicitHeight: column.implicitHeight + column.anchors.topMargin + 2
+
+    Rectangle {
+        anchors.fill: parent
+        anchors.topMargin: lines.visible ? lines.height + column.anchors.topMargin : 0
+        anchors.leftMargin: Theme.spacing.tiny
+        anchors.rightMargin: Theme.spacing.tiny
+        radius: Theme.spacing.radiusSmall
+        color: hover.hovered && root.menus && !root.notice || root.menus && root.menus.openKey === root.row.key
+               ? Theme.palette.overlayLight : "transparent"
+        border.width: root.focused ? Theme.size.focusWidth : 0
+        border.color: Theme.palette.focus
+    }
 
     HoverHandler { id: hover }
+    TapHandler {
+        enabled: !!root.menus && !!root.message && !root.notice
+        acceptedButtons: Qt.RightButton
+        onTapped: function (point) { root.menus.show(root.message, root, point.position) }
+    }
+    TapHandler {
+        enabled: !!root.menus && !!root.message && !root.notice
+        acceptedDevices: PointerDevice.TouchScreen
+        onLongPressed: root.menus.show(root.message, root, point.position)
+    }
 
     ColumnLayout {
         id: column
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.margins: Theme.spacing.small
+        anchors.leftMargin: root.margin
+        anchors.rightMargin: root.margin
+        anchors.topMargin: root.row.first && !root.notice ? 10 : 2
         spacing: 3
 
+        // What starts here: a day, or what is new.
+        Loader {
+            id: lines
+            active: root.row.day !== "" || root.row.isNew
+            visible: active
+            Layout.fillWidth: true
+            Layout.bottomMargin: 6
+            sourceComponent: ColumnLayout {
+                spacing: 6
+                LogosText {
+                    objectName: "dayLine"
+                    visible: root.row.day !== ""
+                    Layout.fillWidth: true
+                    Layout.topMargin: 6
+                    horizontalAlignment: Text.AlignHCenter
+                    text: root.row.day
+                    color: Theme.palette.textSecondary
+                    font.pixelSize: 11
+                    font.weight: Theme.typography.weightMedium
+                }
+                RowLayout {
+                    objectName: "newLine"
+                    visible: root.row.isNew
+                    Layout.fillWidth: true
+                    spacing: Theme.spacing.small
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.palette.accentOrange }
+                    LogosText {
+                        text: "New"
+                        color: Theme.palette.accentOrange
+                        font.pixelSize: 11
+                        font.weight: Theme.typography.weightBold
+                    }
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.palette.accentOrange }
+                }
+            }
+        }
+
         LogosText {
+            objectName: "noticeText"
             visible: root.notice
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
-            color: Theme.palette.textSecondary
+            color: Theme.palette.textTertiary
             font.pixelSize: Theme.typography.secondaryText
             text: root.notice ? Logic.clean(root.body.value) : ""
         }
 
-        // Names are chosen by their owners, so the address is always beside them.
+        // Several events, or messages that can't be read.
+        Loader {
+            Layout.fillWidth: true
+            active: !root.message
+            visible: active
+            sourceComponent: ColumnLayout {
+                width: parent.width
+                spacing: 3
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spacing.small
+                    Item { Layout.fillWidth: true }
+                    LogosText {
+                        objectName: "foldText"
+                        visible: root.row.type === "locked"
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: implicitWidth + 1
+                        wrapMode: Text.Wrap
+                        color: Theme.palette.textSecondary
+                        font.pixelSize: Theme.typography.secondaryText
+                        font.italic: true
+                        text: (root.row.messages || []).length + " messages this device can't read"
+                    }
+                    LogosLink {
+                        readonly property var adapter: root.timeline.place ? root.store.adapter(root.timeline.place.module) : null
+                        visible: root.row.type === "events" || !!adapter
+                        objectName: "foldLink"
+                        underline: false
+                        labelItem.font.pixelSize: Theme.typography.secondaryText
+                        linkColor: root.row.type === "events" ? Theme.palette.textTertiary : Theme.palette.primary
+                        text: root.row.type === "events" ? root.row.messages.length + " events" + (root.foldOpen ? ", hide" : "")
+                                                         : adapter ? "Open " + Logic.clean(adapter.info.protocol) + " settings" : ""
+                        onActivated: root.row.type === "events" ? root.foldOpen = !root.foldOpen
+                                                                : root.store.launch(adapter.info.settings_app)
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+                Repeater {
+                    model: root.foldOpen ? root.row.messages : []
+                    LogosText {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        color: Theme.palette.textTertiary
+                        font.pixelSize: Theme.typography.secondaryText
+                        text: Logic.clock(modelData.timestamp_ms) + "  " + Logic.clean(modelData.body.value)
+                    }
+                }
+            }
+        }
+
+        // People pick their own names, so the address is beside those.
         RowLayout {
-            visible: !root.notice
+            visible: !!root.row.first && !root.notice
             Layout.fillWidth: true
             spacing: Theme.spacing.small
             LogosText {
-                Layout.maximumWidth: column.width * 0.4
-                text: root.message.sender.me ? "You" : Logic.clean(root.message.sender.name || root.message.sender.address)
+                objectName: "sender"
+                Layout.fillWidth: true
+                Layout.maximumWidth: implicitWidth + 1
+                Layout.minimumWidth: Math.min(implicitWidth, 60)
+                text: root.who.name
                 elide: Text.ElideRight
                 font.weight: Theme.typography.weightBold
-                font.pixelSize: Theme.typography.secondaryText
-                color: root.message.sender.me ? Theme.palette.accentOrange : Theme.palette.text
+                color: root.message && root.message.sender.me ? Theme.palette.accentOrange : Theme.palette.text
             }
             LogosText {
+                objectName: "senderAddress"
+                visible: text !== ""
                 Layout.fillWidth: true
-                // Shown once when there is no name to tell it apart from.
-                text: root.message.sender.me || root.message.sender.name
-                      ? Logic.clean(root.message.sender.address) : ""
+                Layout.maximumWidth: implicitWidth + 1
+                text: root.who.address
                 elide: Text.ElideMiddle
                 color: Theme.palette.textTertiary
                 font.pixelSize: 11
+                HoverHandler { id: overAddress }
+                Loader {
+                    active: overAddress.hovered
+                    sourceComponent: LogosToolTip {
+                        text: root.message ? Logic.clean(root.message.sender.address) : ""
+                        visible: text !== root.who.address
+                    }
+                }
             }
+            Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
             LogosText {
-                text: Logic.time(root.message.timestamp_ms, Date.now())
+                text: root.message ? Logic.clock(root.message.timestamp_ms) : ""
                 color: Theme.palette.textTertiary
                 font.pixelSize: 11
             }
         }
 
-        Rectangle {
-            objectName: "quote"
-            visible: !!root.message.reply_to
+        Loader {
+            active: !!root.message && !!root.message.reply_to
+            visible: active
             Layout.fillWidth: true
-            implicitHeight: quote.implicitHeight + 6
-            color: Theme.palette.backgroundMuted
-            radius: Theme.spacing.radiusSmall
-            Rectangle {
-                width: 3
-                height: parent.height
-                color: Theme.palette.accentOrange
-            }
-            LogosText {
-                id: quote
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.leftMargin: 10
-                anchors.rightMargin: 6
-                elide: Text.ElideRight
-                color: Theme.palette.textSecondary
-                font.pixelSize: Theme.typography.secondaryText
-                text: {
-                    var q = root.message.reply_to
-                    if (!q)
-                        return ""
-                    if (!q.preview && !q.sender)
-                        return "Reply to a message that is not available"
-                    return Logic.clean(q.sender || "Unknown sender") + ": " + Logic.clean(q.preview || "not available")
+            Layout.maximumWidth: 560
+            sourceComponent: Rectangle {
+                objectName: "quote"
+                implicitHeight: quote.implicitHeight + 8
+                color: Theme.palette.backgroundMuted
+                radius: Theme.spacing.radiusTiny
+                Rectangle {
+                    width: 2
+                    height: parent.height
+                    color: Theme.palette.borderTertiary
                 }
-            }
-            TapHandler {
-                onTapped: if (root.message.reply_to && root.message.reply_to.key)
-                              root.quoteClicked(root.message.reply_to.key)
+                LogosText {
+                    id: quote
+                    objectName: "quoteText"
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 6
+                    elide: Text.ElideRight
+                    color: Theme.palette.textSecondary
+                    font.pixelSize: Theme.typography.secondaryText
+                    text: {
+                        var q = root.message ? root.message.reply_to : null
+                        if (!q)
+                            return ""
+                        if (!q.preview && !q.sender)
+                            return "Reply to a message that isn't available"
+                        return root.quoted(q.sender) + ": " + Logic.clean(q.preview || "not available")
+                    }
+                }
+                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                TapHandler {
+                    onTapped: if (root.message.reply_to && root.message.reply_to.key)
+                                  root.quoteClicked(root.message.reply_to.key)
+                }
             }
         }
 
@@ -131,6 +275,7 @@ Rectangle {
             readOnly: true
             selectByMouse: true
             persistentSelection: false
+            activeFocusOnTab: false
             color: Theme.palette.text
             selectionColor: Theme.palette.primaryPressed
             font.family: Theme.typography.publicSans
@@ -139,7 +284,7 @@ Rectangle {
 
         LogosText {
             objectName: "bodyNote"
-            visible: !root.notice && root.body.type !== "text"
+            visible: !!root.message && !root.notice && root.body.type !== "text"
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             font.italic: true
@@ -148,16 +293,16 @@ Rectangle {
         }
 
         Flow {
-            visible: root.message.reactions.length > 0
+            visible: !!root.message && root.message.reactions.length > 0
             Layout.fillWidth: true
             spacing: Theme.spacing.tiny
             Repeater {
-                model: root.message.reactions
+                model: root.message ? root.message.reactions : []
                 Rectangle {
                     required property var modelData
                     objectName: "reaction"
                     width: reaction.implicitWidth + 14
-                    height: reaction.implicitHeight + 4
+                    height: reaction.implicitHeight + 6
                     radius: height / 2
                     color: modelData.mine ? Theme.colors.getColor(Theme.palette.accentOrange, 0.25)
                                           : Theme.palette.surface
@@ -169,98 +314,157 @@ Rectangle {
                         text: Logic.clean(modelData.emoji).slice(0, 16) + " " + modelData.count
                         font.pixelSize: Theme.typography.secondaryText
                     }
+                    HoverHandler { cursorShape: root.may("react") ? Qt.PointingHandCursor : Qt.ArrowCursor }
                     TapHandler {
                         enabled: root.may("react")
-                        onTapped: root.react(modelData.emoji, !modelData.mine)
+                        onTapped: root.menus.react(root.message, modelData.emoji, !modelData.mine)
                     }
                 }
             }
         }
 
+        Loader {
+            active: !!root.menus && !!root.message && !!root.message.thread
+            visible: active
+            sourceComponent: RowLayout {
+                id: threadRow
+                readonly property var thread: root.message ? root.message.thread : null
+                spacing: Theme.spacing.small
+                LogosIcon {
+                    Layout.preferredWidth: 14
+                    Layout.preferredHeight: 14
+                    source: Icons.thread
+                    color: Theme.palette.textSecondary
+                }
+                LogosLink {
+                    objectName: "threadLine"
+                    underline: false
+                    labelItem.font.pixelSize: Theme.typography.secondaryText
+                    text: threadRow.thread ? Logic.threadLine(threadRow.thread, root.store.now) : ""
+                    onActivated: root.store.openThread(root.message)
+                }
+                LogosText {
+                    visible: text !== ""
+                    text: threadRow.thread && threadRow.thread.unread ? Logic.count(threadRow.thread.unread) + " new" : ""
+                    font.pixelSize: Theme.typography.secondaryText
+                    font.weight: Theme.typography.weightBold
+                }
+            }
+        }
+
         RowLayout {
-            visible: !root.notice && (root.message.edited || !!root.message.sent)
+            id: stateLine
+            // A message on its way says so only once that takes a while.
+            property bool late: false
+            readonly property bool queued: !!root.message && !!root.message.sent && root.message.sent.type === "queued"
+            readonly property string says: !root.sent || queued && !late ? "" : root.sent.text
+            visible: !!root.message && !root.notice && (root.message.edited || says !== "")
             spacing: Theme.spacing.small
+            Timer { running: stateLine.queued && !stateLine.late; interval: 2000; onTriggered: stateLine.late = true }
             LogosText {
-                visible: root.message.edited
-                text: "edited"
+                visible: !!root.message && root.message.edited
+                text: "Edited"
                 color: Theme.palette.textTertiary
                 font.pixelSize: 11
             }
             LogosText {
                 objectName: "sentState"
-                visible: !!root.message.sent
-                text: Logic.sentLabel(root.message.sent)
-                color: root.message.sent && root.message.sent.type === "failed" ? Theme.palette.error
-                                                                                : Theme.palette.textTertiary
+                visible: text !== ""
+                text: stateLine.says
+                color: root.sent && root.sent.error ? Theme.palette.error : Theme.palette.textTertiary
                 font.pixelSize: 11
             }
-            LogosButton {
-                objectName: "retry"
-                visible: !!root.message.sent && root.message.sent.type === "failed" && root.message.sent.value.retry
-                text: "Retry"
-                compact: true
-                onClicked: root.store.act({ type: "retry", key: root.key }, "Could not retry")
+            Loader {
+                active: !!root.sent && root.sent.info
+                visible: active
+                sourceComponent: LogosInfoButton {
+                    title: "Did it arrive?"
+                    text: "This network doesn't tell Hurdling Cats whether a message arrived. If it matters, ask for a reply."
+                }
+            }
+            Loader {
+                active: !!root.sent && root.sent.retry && !!root.menus
+                visible: active
+                sourceComponent: LogosLink {
+                    objectName: "retry"
+                    text: "Send again"
+                    labelItem.font.pixelSize: 11
+                    onActivated: root.store.act(root.timeline.place, { type: "retry", key: root.message.key }, "Couldn't send it again")
+                }
             }
         }
     }
 
     // Over the row, so that showing it moves nothing.
-    Rectangle {
-        visible: (hover.hovered || emojiMenu.opened) && root.message.can.length > 0
+    Loader {
+        id: tools
+        active: !!root.menus && !!root.message && !root.notice
+                && (hover.hovered || root.focused || root.menus.openKey === root.message.key)
         anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.margins: 2
-        width: actions.implicitWidth + 4
-        height: actions.implicitHeight + 4
-        radius: Theme.spacing.radiusLarge
-        color: Theme.palette.surfaceRaised
-        border.width: 1
-        border.color: Theme.palette.border
+        anchors.rightMargin: root.margin
+        y: (lines.visible ? lines.height : 0) + column.anchors.topMargin - 6
+        sourceComponent: Rectangle {
+            objectName: "messageTools"
+            width: actions.implicitWidth + 4
+            height: actions.implicitHeight + 4
+            radius: Theme.spacing.radiusLarge
+            color: Theme.palette.backgroundSecondary
+            border.width: 1
+            border.color: Theme.palette.border
 
-        Row {
-            id: actions
-            anchors.centerIn: parent
-            spacing: 2
-            LogosButton {
-                objectName: "reply"
-                visible: root.may("reply")
-                text: "Reply"
-                compact: true
-                onClicked: root.replyRequested(root.message)
+            component Tool: LogosIconButton {
+                property string tip: ""
+                flat: true
+                size: 26
+                iconSize: 16
+                iconColor: isActive ? Theme.palette.text : Theme.palette.textSubtle
+                focusPolicy: Qt.NoFocus
+                activeFocusOnTab: false
+                Accessible.name: tip
+                LogosToolTip { text: parent.tip; visible: parent.hovered }
             }
-            LogosButton {
-                id: reactButton
-                objectName: "react"
-                visible: root.may("react")
-                text: "React"
-                compact: true
-                onClicked: emojiMenu.popup(reactButton, 0, reactButton.height)
-            }
-            LogosButton {
-                objectName: "edit"
-                visible: root.may("edit") && root.body.type === "text"
-                text: "Edit"
-                compact: true
-                onClicked: root.editRequested(root.message)
-            }
-            LogosButton {
-                objectName: "delete"
-                visible: root.may("delete")
-                text: "Delete"
-                compact: true
-                onClicked: root.deleteRequested(root.key)
-            }
-        }
-    }
 
-    LogosMenu {
-        id: emojiMenu
-        Repeater {
-            model: ["👍", "❤️", "😂", "🎉", "👋"]
-            LogosMenuItem {
-                required property string modelData
-                text: modelData
-                onTriggered: root.react(modelData, true)
+            Row {
+                id: actions
+                anchors.centerIn: parent
+                LogosText {
+                    visible: !root.row.first
+                    anchors.verticalCenter: parent.verticalCenter
+                    leftPadding: 6
+                    rightPadding: 6
+                    text: Logic.clock(root.message.timestamp_ms)
+                    color: Theme.palette.textTertiary
+                    font.pixelSize: 11
+                }
+                Tool {
+                    id: reactTool
+                    objectName: "react"
+                    visible: root.may("react")
+                    tip: "React"
+                    iconSource: Icons.react
+                    onClicked: root.menus.showEmojis(root.message, reactTool)
+                }
+                Tool {
+                    objectName: "reply"
+                    visible: root.may("reply")
+                    tip: "Reply"
+                    iconSource: Icons.reply
+                    onClicked: root.menus.replyRequested(root.message)
+                }
+                Tool {
+                    objectName: "thread"
+                    visible: root.may("thread")
+                    tip: "Reply in thread"
+                    iconSource: Icons.thread
+                    onClicked: root.store.openThread(root.message)
+                }
+                Tool {
+                    id: moreTool
+                    objectName: "messageMore"
+                    tip: "More"
+                    iconSource: LogosIcons.more
+                    onClicked: root.menus.show(root.message, moreTool, null)
+                }
             }
         }
     }

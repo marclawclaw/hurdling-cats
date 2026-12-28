@@ -38,7 +38,7 @@ Wide, with a thread open. Orange counts are drawn `(2)`, bold is `*name*`:
 ```
 +--------------------------+----------------------------------+-----------------------+
 | Chats 3   Spaces 2   + ⋯ | Core dev                    i  ⋯ | Thread             x  |
-| [ Search          Ctrl+K]| End-to-end encrypted · Matrix    | Core dev              |
+| [ Search          Ctrl+F]| End-to-end encrypted · Matrix    | Core dev              |
 |--------------------------|----------------------------------|-----------------------|
 | Bob                    • |              Today               | Alice           13:40 |
 |   Matrix · Invited you   | Alice                      13:40 | Ship it on Monday?    |
@@ -60,7 +60,7 @@ The Spaces tab, then two pages of the same app under 600 wide:
 ```
 +--------------------------+     +---------------------------+   +---------------------------+
 | Chats 3   Spaces 2   + ⋯ |     | Chats 3   Spaces 2    + ⋯ |   | <  Core dev          i  ⋯ |
-| [ Search          Ctrl+K]|     | [ Search                 ]|   |    End-to-end encrypted…  |
+| [ Search          Ctrl+F]|     | [ Search                 ]|   |    End-to-end encrypted…  |
 |--------------------------|     |---------------------------|   |---------------------------|
 | v Logos          Matrix  |     | Alice         14:02   (2) |   | Alice               13:40 |
 |     general         (@1) |     |   Matrix · see you there  |   | Ship it on Monday?        |
@@ -94,7 +94,7 @@ so they survive a new chat and show in groups too.
 `⋯` is a `LogosMenu`: "Unread only" (check mark when on), one entry per account if there are several ("Only fry · Matrix"), "Settings", "Keyboard shortcuts".
 With a filter on, a line sits under the search: "Unread only" and a `LogosLink` "Clear".
 
-**Search:** `LogosSearchBar`, 36 high, `shortcutHint: "Ctrl+K"`. While it holds text, results replace the list, from both tabs, under the headings "Chats",
+**Search:** `LogosSearchBar`, 36 high, `shortcutHint: "Ctrl+F"`. While it holds text, results replace the list, from both tabs, under the headings "Chats",
 "Channels", "Spaces", "Earlier chats". It matches local name, own name, address, protocol and space name, not the messages. Names that start with the text
 come first. Enter opens the first, Down moves into the results, Esc clears. If the text could be an address (no spaces, 8 or more characters) and nothing
 matches, the only row is "Start a chat with <text>…".
@@ -229,7 +229,7 @@ protocol. The settings app says so if its protocol allows only one account.
 | App | hub not answering | `LogosStateView.Loading`: "Starting…"; after 10 s `.Error`: "Hurdling Cats isn't answering." "Try again" |
 | Chats | none, and an account is connecting / none | "Loading chats…" with a spinner / "No chats yet" and the addresses, as above |
 | Spaces, lists | none; filter or search finds nothing | "No spaces" / "Spaces you join show up here."; "Nothing unread" / "No match for <text>" |
-| Main pane | nothing open | "Select a chat" and "Ctrl+K to search" |
+| Main pane | nothing open | "Select a chat" and "Ctrl+F to search" |
 | Messages | `older` is `start` / `gone` / `more` | "Start of the chat" / "Older messages are no longer available." / spinner. The first load shows a spinner after 300 ms |
 | Messages | reading failed | `LogosNotice` Error above the messages, which stay: "Couldn't read the messages. <reason>" "Try again" |
 | Chat | account `connecting` | nothing for 5 s, then a thin line "Connecting…" |
@@ -256,7 +256,7 @@ Sentence case, contractions, no exclamation marks. Say "chat" for direct chats a
 ## Keyboard
 | Keys | Does |
 |---|---|
-| Ctrl+K, Ctrl+N, Ctrl+1, Ctrl+2 | Search, new chat, Chats, Spaces |
+| Ctrl+F (or Ctrl+K), Ctrl+N, Ctrl+1, Ctrl+2 | Search, new chat, Chats, Spaces |
 | Alt+Down, Alt+Up; with Shift | Next, previous in the list; the same, unread only |
 | Ctrl+Shift+R, Ctrl+I, Ctrl+End | Mark as unread or read, Details, newest message |
 | Ctrl+, and Ctrl+/ | Settings, keyboard list |
@@ -267,9 +267,11 @@ Sentence case, contractions, no exclamation marks. Say "chat" for direct chats a
 | Esc | The first that applies: close the menu or dialog, stop editing or replying, clear the search, close the panel, go back (narrow), go to the newest message |
 
 - Declare the Ctrl and Alt ones as `Shortcut` items directly in `Main.qml`, never in a `Loader` or delegate: Basecamp copies an app's shortcuts when its tab
-  is shown and misses later ones. Turn them off with `enabled` while a dialog is open. Single letters are `Keys` handlers on the message list, or they would
-  fire while typing.
+  is shown and misses later ones. Turn them off with `enabled` while a dialog is open or another app is in front. Single letters are `Keys` handlers on the
+  message list, or they would fire while typing.
 - Basecamp uses Ctrl+Q, Ctrl+M (minimise) and Ctrl+Shift+L. Linux input methods use Ctrl+Shift+U.
+- Two bugs of Basecamp 0.4.2: its hidden Welcome page takes every third Ctrl+K, so we show Ctrl+F; and an app's shortcut is activated twice on every other
+  press, so toggles and steps go through `once()` in `Main.qml`.
 - Tab order: tabs, search, list, header, messages, composer. The focused row has a visible ring (`Theme.palette.focus`). Every icon button has an
   `Accessible.name`.
 
