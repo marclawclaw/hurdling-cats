@@ -1,0 +1,177 @@
+//! chat_module, through the client generated from its contract.
+//!
+//! Never the client's blocking calls: those wait on this process's main thread, which then takes no
+//! other call until chat_module has answered. Its `shutdown` is never called, because the stock Chat
+//! app shares it.
+
+use crate::modules;
+use hurdling_cats_logos::chat::{self, Chat, Fail, Result};
+use hurdling_cats_logos::Adapter;
+use logos_rust_sdk::{EventData, EventSubscription, LogosError, SubStatus};
+use serde_json::Value;
+use std::sync::mpsc::sync_channel;
+use std::sync::{OnceLock, Weak};
+use std::time::Duration;
+
+type Client = crate::chat_module::ChatModuleClient;
+type Callback<T> = Box<dyn FnOnce(std::result::Result<T, LogosError>) + Send>;
+
+/// For what chat_module answers from memory.
+const QUICK: Duration = Duration::from_secs(10);
+/// For what waits for its registry or its network. Less than the hub's minute.
+const NETWORK: Duration = Duration::from_secs(50);
+
+fn ask<T: Send + 'static>(timeout: Duration, call: impl FnOnce(&Client, Callback<T>)) -> Result<T> {
+    let (tell, answer) = sync_channel(1);
+    call(&modules().chat_module, Box::new(move |reply| drop(tell.try_send(reply))));
+    match answer.recv_timeout(timeout) {
+        Ok(Ok(reply)) => Ok(reply),
+        _ => Err(Fail::Unreachable),
+    }
+}
+
+/// The generated client's `Ok` says only that the call arrived; the verdict is the envelope it carries.
+fn verdict(mut envelope: Value) -> Result<Value> {
+    match envelope["success"].as_bool() {
+        Some(true) => Ok(envelope["value"].take()),
+        _ => Err(Fail::Refused(envelope["error"].as_str().unwrap_or("chat_module gave no reason").into())),
+    }
+}
+
+fn id(value: Value) -> Result<String> {
+    value.as_str().filter(|s| !s.is_empty()).map(String::from).ok_or_else(|| Fail::Refused("chat_module gave no id".into()))
+}
+
+fn non_empty(s: Option<String>) -> Option<String> {
+    s.filter(|s| !s.is_empty())
+}
+
+pub struct Module;
+
+impl Chat for Module {
+    fn init(&self, preset: &str) -> Result<()> {
+        let config = crate::chat_module::ChatConfig { delivery_preset: Some(preset.into()), log_level: None };
+        verdict(ask(NETWORK, |c, f| c.init_async_with_timeout(&config, NETWORK, f))?).map(drop)
+    }
+
+    fn status(&self) -> Result<chat::Status> {
+        let s = ask(QUICK, |c, f| c.status_async_with_timeout(QUICK, f))?;
+        Ok(chat::Status { delivery_state: s.delivery_state, detail: s.detail })
+    }
+
+    fn address(&self) -> Result<String> {
+        ask(QUICK, |c, f| c.get_address_async_with_timeout(QUICK, f))
+    }
+
+    fn display_name(&self, address: &str) -> Result<String> {
+        ask(QUICK, |c, f| c.get_display_name_async_with_timeout(address, QUICK, f))
+    }
+
+    fn conversations(&self) -> Result<Vec<chat::Conversation>> {
+        let all = ask(QUICK, |c, f| c.list_conversations_async_with_timeout(QUICK, f))?;
+        Ok(all
+            .into_iter()
+            .map(|c| chat::Conversation {
+                id: c.convo_id,
+                nickname: non_empty(c.nickname),
+                message_count: c.message_count.max(0) as u64,
+                last_activity_ms: c.last_activity_ms.max(0) as u64,
+                group: c.kind == "group",
+                peer: non_empty(c.peer),
+                name: non_empty(c.name),
+                history_only: c.history_only,
+            })
+            .collect())
+    }
+
+    fn messages(&self, conversation: &str) -> Result<Vec<chat::Message>> {
+        let all = ask(QUICK, |c, f| c.get_messages_async_with_timeout(conversation, QUICK, f))?;
+        Ok(all
+            .into_iter()
+            .map(|m| chat::Message {
+                from_self: m.from_self,
+                content: m.content,
+                timestamp_ms: m.timestamp_ms.max(0) as u64,
+                sender: non_empty(m.sender),
+                message_id: non_empty(m.message_id),
+                delivered: m.delivered,
+            })
+            .collect())
+    }
+
+    fn members(&self, conversation: &str) -> Result<Vec<chat::Member>> {
+        let all = ask(QUICK, |c, f| c.list_group_members_async_with_timeout(conversation, QUICK, f))?;
+        Ok(all.into_iter().map(|m| chat::Member { address: m.address, pending: m.pending }).collect())
+    }
+
+    fn create_direct(&self, address: &str) -> Result<String> {
+        id(verdict(ask(NETWORK, |c, f| c.create_conversation_async_with_timeout(address, NETWORK, f))?)?)
+    }
+
+    fn create_group(&self, name: &str) -> Result<String> {
+        id(verdict(ask(NETWORK, |c, f| c.create_group_conversation_async_with_timeout(name, "", NETWORK, f))?)?)
+    }
+
+    fn add_members(&self, conversation: &str, addresses: &[String]) -> Result<()> {
+        verdict(ask(NETWORK, |c, f| c.add_group_members_async_with_timeout(conversation, addresses, NETWORK, f))?).map(drop)
+    }
+
+    fn send(&self, conversation: &str, text: &str) -> Result<()> {
+        verdict(ask(NETWORK, |c, f| c.send_message_async_with_timeout(conversation, text, NETWORK, f))?).map(drop)
+    }
+
+    fn delete(&self, conversation: &str) -> Result<()> {
+        verdict(ask(QUICK, |c, f| c.delete_conversation_async_with_timeout(conversation, QUICK, f))?).map(drop)
+    }
+}
+
+type Tell = fn(&Adapter, &EventData);
+
+fn listen(events: std::result::Result<EventSubscription, LogosError>, adapter: Weak<OnceLock<Adapter>>, tell: Tell) {
+    let Ok(events) = events else {
+        return eprintln!("hurdling_cats_logos: cannot follow an event of chat_module");
+    };
+    std::thread::spawn(move || {
+        for event in events {
+            let Some(cell) = adapter.upgrade() else { return };
+            if let Some(a) = cell.get() {
+                tell(a, &event);
+            }
+        }
+    });
+}
+
+/// What chat_module reports only says what to read again. It is read on a timer too.
+pub fn follow(adapter: Weak<OnceLock<Adapter>>) {
+    let mut chat = modules().chat_module;
+    let one: Tell = |a, e| a.changed(e.get_str(0));
+    let all: Tell = |a, _| a.changed(None);
+    let named: Tell = |a, e| {
+        if let (Some(address), Some(name)) = (e.get_str(0), e.get_str(1)) {
+            a.renamed(address, name);
+        }
+    };
+    for (events, tell) in [
+        (chat.on_message_received(), one),
+        (chat.on_message_delivered(), one),
+        (chat.on_members_changed(), one),
+        (chat.on_conversation_updated(), one),
+        (chat.on_conversation_created(), all),
+        (chat.on_conversation_deleted(), all),
+        (chat.on_delivery_state_changed(), all),
+        (chat.on_display_name_changed(), named),
+    ] {
+        listen(events, adapter.clone(), tell);
+    }
+    let again = adapter.clone();
+    let status = chat.on_subscription_status(move |status, _| {
+        if status == SubStatus::Armed {
+            if let Some(a) = again.upgrade().as_ref().and_then(|c| c.get()) {
+                a.changed(None);
+            }
+        }
+    });
+    if status.is_err() {
+        eprintln!("hurdling_cats_logos: cannot follow chat_module");
+    }
+}

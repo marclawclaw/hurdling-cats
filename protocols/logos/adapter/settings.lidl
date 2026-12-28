@@ -1,0 +1,6 @@
+  ; For the settings app. All but `settings` answer at once; `settings` shows how the work goes.
+  method settings() -> tstr
+  method start(preset: tstr) -> tstr
+  method create_group(name: tstr) -> tstr
+  method invite(group: tstr, address: tstr) -> tstr
+  event settings_changed()

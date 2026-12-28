@@ -16,21 +16,26 @@ chmod 700 "$profile"
 basecamp=github:logos-co/logos-basecamp/0.4.2
 # The package manager that release was built with.
 lgpm=github:logos-co/logos-package-manager/88fd48e985fb566b2dfd50b1a5b69b3264a7125e
-packages=(hub ui protocols/matrix/adapter protocols/matrix/settings)
+packages=(hub#lgx ui#lgx protocols/matrix/adapter#lgx protocols/matrix/settings#lgx protocols/logos/adapter#lgx protocols/logos/settings#lgx)
+# What Logos Chat runs on, at the versions its adapter was built with.
+for module in chat_module delivery_module rln_module rln_lez_module membership_allocation_client_module; do
+  packages+=("protocols/logos/adapter#$module-lgx")
+done
 
+link() { tr "/#" "--" <<<"$1"; }
 build() { nix build --accept-flake-config "$1" -o "$out/$2"; }
 echo "Building. The first time takes a while."
 build "$basecamp#app" basecamp
 build "$lgpm#cli" lgpm
-for dir in "${packages[@]}"; do build "git+file://$repo?dir=$dir#lgx" "${dir//\//-}"; done
+for p in "${packages[@]}"; do build "git+file://$repo?dir=$p" "$(link "$p")"; done
 
 if pgrep -f "LogosBasecamp.*--user-dir $profile\$" >/dev/null; then
   echo "Hurdling Cats is running. Close it, then run this again to update." >&2
   exit 1
 fi
-for dir in "${packages[@]}"; do
+for p in "${packages[@]}"; do
   "$out/lgpm/bin/lgpm" --modules-dir "$profile/modules" --ui-plugins-dir "$profile/plugins" \
-    --allow-unsigned --file "$out/${dir//\//-}"/*.lgx install >/dev/null
+    --allow-unsigned --file "$out/$(link "$p")"/*.lgx install >/dev/null
 done
 
 echo "Profile: $profile"

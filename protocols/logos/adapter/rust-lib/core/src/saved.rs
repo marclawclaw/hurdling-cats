@@ -1,0 +1,54 @@
+//! The only thing the adapter writes to disk: no message text, names or keys. chat_module keeps the
+//! history itself.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct Saved {
+    /// The network the person chose, once they have started the account here.
+    pub preset: Option<String>,
+    /// When the adapter first ran: what arrived before counts as read.
+    pub since: u64,
+    /// By conversation id, the time of the newest message seen.
+    pub read: BTreeMap<String, u64>,
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+pub struct File(PathBuf);
+
+impl File {
+    pub fn open(dir: &Path) -> (File, Saved) {
+        let path = dir.join("state.json");
+        let saved = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let file = File(path);
+        let saved = saved.unwrap_or_else(|| {
+            let saved = Saved { since: now_ms(), ..Saved::default() };
+            file.write(&saved);
+            saved
+        });
+        (file, saved)
+    }
+
+    pub fn write(&self, saved: &Saved) {
+        let new = self.0.with_extension("new");
+        let written = (|| {
+            std::fs::create_dir_all(self.0.parent().unwrap_or(Path::new(".")))?;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            options.open(&new)?.write_all(&serde_json::to_vec(saved)?)?;
+            std::fs::rename(&new, &self.0)
+        })();
+        if let Err(e) = written {
+            eprintln!("hurdling_cats_logos: cannot save state: {e}");
+        }
+    }
+}

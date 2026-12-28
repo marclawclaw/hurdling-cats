@@ -1,9 +1,9 @@
 # Hurdling Cats
 
-One chat app for many protocols, on Logos Basecamp. A proof of concept: Matrix works, Logos Chat is next.
+One chat app for many protocols, on Logos Basecamp. A proof of concept: Matrix and Logos Chat work.
 
 - **Try it:** `./dogfood.sh` builds everything with Nix and starts it in a Basecamp of its own. Open
-  Hurdling Cats, press "Add account" and choose Matrix Settings.
+  Hurdling Cats, press "Add account" and choose the Matrix or Logos Chat settings app.
 - **How it works and what is planned:** [PLAN.md](PLAN.md)
 
 | | |
@@ -24,5 +24,18 @@ One chat app for many protocols, on Logos Basecamp. A proof of concept: Matrix w
 - Images and files show as their name only. One account at a time.
 - To leave, use "Log out" in Matrix Settings. "Remove anyway" can leave the session open on the server.
 - Module names aren't signed in Basecamp, so any module you install could pose as Hurdling Cats.
+
+## Before you use Logos Chat
+
+- **Every restart ends your chats.** After you or the other person restarts, start a new chat. Yours turn
+  read-only when you restart. If only the other person did, yours still looks open, but what you send in it
+  is lost without a warning.
+- "Handed to the network" doesn't mean it arrived. Logos Chat doesn't report failed sends either.
+- Message history is stored by Logos Chat itself, under a key derived from the file's path. Treat it as
+  unencrypted.
+- Both people must be on the same network. This app starts on `logos.dev`; the stock Chat app defaults to
+  `logos.test`.
+- In a profile shared with the stock Chat app, both use one account: whichever starts first picks the
+  network, and "Leave" deletes the chat there too. `./dogfood.sh` uses its own profile.
 
 Licensed under MIT or Apache-2.0, at your option.

@@ -216,7 +216,7 @@ Each one ends with something you can run.
 | **M0** | Spikes below | Each has a written answer, and this plan is updated |
 | **M1** | **Done.** Contract as LIDL, mock adapter, hub, conformance suite | The hub merges two mock accounts headlessly; killing one adapter leaves the other working |
 | **M2** | **Done.** UI on the mock adapter | List, thread, send and failed send work in Basecamp; the mock settings app connects its adapter through the confirmation; the other intents reach it |
-| **M3** | Logos adapter and settings app | Two Basecamp profiles chat on `logos.dev`; a restart shows old chats as read-only |
+| **M3** | **Done**, with a headless second peer instead of a second Basecamp. Logos adapter and settings app | Two Basecamp profiles chat on `logos.dev`; a restart shows old chats as read-only |
 | **M4** | **Works on a local server; next, a real account.** Matrix adapter (sync, text, encryption) and settings app (login, verification by recovery key) | An encrypted room works both ways with Element, including after a restart |
 | **M5** | Matrix images, replies, edits, reactions. Contract 1.0 | Both adapters pass conformance |
 | **M6** | Packaging and first release | A clean Basecamp installs it from a catalogue |
