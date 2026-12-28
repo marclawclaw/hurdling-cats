@@ -115,7 +115,7 @@ ctl bob daemon start --detach >/dev/null
 load bob
 online bob
 [[ $(set_up bob settings | jq -r .ok.address) == "${address[bob]}" ]] || fail "bob's address changed"
-until_true 30 "old chat is read-only" "any(.[]; .place.conversation == \"$chat\" and .conversation.state.type == \"read_only\")" chats bob
+until_true 30 "old chat is read-only" "any(.[]; .place.conversation == \"$chat\" and .conversation.state.type == \"ended\")" chats bob
 chats bob | jq -r ".ok[] | select(.place.conversation == \"$chat\") | .conversation.state.value"
 reads bob "$chat" "hello from the marmalade cat"
 [[ $(ask bob act "$(place bob "$chat")" "$(message "too late")" | code) == not_possible ]] || fail "bob wrote into an old chat"

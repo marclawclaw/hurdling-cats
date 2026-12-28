@@ -53,6 +53,8 @@ pub trait Chat: Send + Sync + 'static {
     fn address(&self) -> Result<String>;
     /// Empty when the account has set none, or it isn't known yet.
     fn display_name(&self, address: &str) -> Result<String>;
+    /// Public, and can be replaced but not removed.
+    fn set_display_name(&self, name: &str) -> Result<()>;
     fn conversations(&self) -> Result<Vec<Conversation>>;
     fn messages(&self, conversation: &str) -> Result<Vec<Message>>;
     fn members(&self, conversation: &str) -> Result<Vec<Member>>;

@@ -48,7 +48,8 @@ TestCase {
 
     function none(more) {
         return Object.assign({ address: null, preset: null, presets: ["logos.dev", "logos.test"], running: false,
-                               connection: { type: "attention", value: "stopped" }, busy: false, error: null, groups: [] }, more)
+                               connection: { type: "attention", value: "stopped" }, busy: false, error: null, groups: [],
+                               name: null, in_hub: false, ended: 0 }, more)
     }
 
     function some(more) {
@@ -105,6 +106,32 @@ TestCase {
         compare(bridge.requests[0].params, { module: "hurdling_cats_logos_module" })
         bridge.requests[0].done({ ok: false, error: "cancelled" })
         compare(shown("connected").text, "Not connected: you cancelled.")
+        bridge.now(some({ in_hub: true }))
+        verify(!shown("register"))
+        compare(shown("connected").text, "Hurdling Cats shows your Logos chats.")
+    }
+
+    function test_own_name_is_not_overwritten_while_typing() {
+        start(some({ name: "Fry" }))
+        compare(shown("ownName").text, "Fry")
+        verify(!shown("setName").enabled)
+        shown("ownName").text = "Leela "
+        bridge.now(some({ name: "Fry", ended: 1 }))
+        compare(shown("ownName").text, "Leela ")
+        press("setName")
+        compare(bridge.calls.pop(), ["set_name", "Leela"])
+    }
+
+    function test_deleting_ended_chats_is_asked_twice() {
+        start(some())
+        verify(!shown("deleteEnded"))
+        bridge.now(some({ ended: 3 }))
+        press("deleteEnded")
+        press("keepEnded")
+        compare(bridge.calls.length, 0)
+        press("deleteEnded")
+        press("deleteEnded")
+        compare(bridge.calls, [["delete_ended"]])
     }
 
     function test_groups_keep_the_choice_when_news_arrives() {

@@ -88,6 +88,9 @@ impl Chat for Fake {
     fn display_name(&self, address: &str) -> chat::Result<String> {
         Ok(if address == BOB { "Bob".into() } else { String::new() })
     }
+    fn set_display_name(&self, name: &str) -> chat::Result<()> {
+        if name.is_empty() { Err(Fail::Refused("nothing visible is left".into())) } else { Ok(()) }
+    }
     fn conversations(&self) -> chat::Result<Vec<Convo>> {
         Ok(self.held.lock().unwrap().convs.iter().map(|(c, _)| c.clone()).collect())
     }
@@ -363,6 +366,28 @@ fn starts_again_soon_when_chat_module_was_not_ready() {
     let a = Adapter::open(&dir, fake.clone(), Arc::new(Heard::default()));
     until("the account to start", || a.accounts().unwrap().iter().any(|a| a.state == AccountState::Online));
     assert_eq!(fake.held.lock().unwrap().inits, ["logos.dev"]);
+}
+
+#[test]
+fn what_the_settings_app_can_do() {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir("settings"));
+    a.set_name(" Fry ").unwrap();
+    until("named", || a.settings().name.as_deref() == Some("Fry"));
+    a.set_name("  ").unwrap();
+    until("refused", || a.settings().error.is_some());
+    assert_eq!(a.settings().name.as_deref(), Some("Fry"));
+
+    assert!(!a.settings().in_hub);
+    a.hub_reads();
+    assert!(a.settings().in_hub);
+
+    let ended = a.settings().ended;
+    let live = a.conversations(ME).unwrap().len() as u32 - ended;
+    assert!(ended > 0);
+    a.delete_ended().unwrap();
+    until("deleted", || a.settings().ended == 0 && !a.settings().busy);
+    assert_eq!(a.conversations(ME).unwrap().len() as u32, live);
 }
 
 #[test]

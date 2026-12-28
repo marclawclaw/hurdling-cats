@@ -69,7 +69,10 @@ impl HurdlingCatsLogosModule for Logos {
     }
 
     fn conversations(&self, account: String) -> String {
-        self.answer(HUB, |a| a.conversations(&account))
+        self.answer(HUB, |a| {
+            a.hub_reads();
+            a.conversations(&account)
+        })
     }
 
     fn spaces(&self, account: String) -> String {
@@ -116,6 +119,14 @@ impl HurdlingCatsLogosModule for Logos {
 
     fn create_group(&self, name: String) -> String {
         self.answer(SETTINGS, |a| a.create_group(&name))
+    }
+
+    fn set_name(&self, name: String) -> String {
+        self.answer(SETTINGS, |a| a.set_name(&name))
+    }
+
+    fn delete_ended(&self) -> String {
+        self.answer(SETTINGS, |a| a.delete_ended())
     }
 
     fn invite(&self, group: String, address: String) -> String {

@@ -92,9 +92,9 @@ Rectangle {
 
     // Events sent while the adapter starts are lost.
     Timer {
-        interval: 3000
+        interval: root.ready && !root.busy ? 30000 : 3000
         repeat: true
-        running: !root.ready || root.busy
+        running: true
         onTriggered: root.refresh()
     }
 
@@ -195,7 +195,26 @@ Rectangle {
                     objectName: "account"
                     visible: root.ready
                     Layout.fillWidth: true
+                    rightActions: [
+                        LogosButton {
+                            objectName: "setName"
+                            text: "Save name"
+                            enabled: !root.busy && ownName.text.trim() !== "" && ownName.text.trim() !== ownName.known
+                            onClicked: root.act("set_name", [ownName.text.trim()])
+                        }
+                    ]
 
+                    LogosFormField {
+                        label: "Your name"
+                        help: "Public: anyone with your address can see it, and every name you had. It can be replaced but not removed."
+                        LogosTextField {
+                            id: ownName
+                            objectName: "ownName"
+                            readonly property string known: root.settings ? root.clean(root.settings.name) : ""
+                            // News must not take away what is being typed.
+                            onKnownChanged: text = known
+                        }
+                    }
                     LogosFormField {
                         label: "Your address"
                         help: "Give it to people who should be able to write to you."
@@ -248,15 +267,15 @@ Rectangle {
 
                 LogosButton {
                     objectName: "register"
-                    visible: root.ready
+                    visible: root.ready && !root.settings.in_hub
                     text: "Add to Hurdling Cats"
                     variant: LogosButton.Variant.Primary
                     onClicked: root.register()
                 }
                 Note {
                     objectName: "connected"
-                    visible: root.connected !== ""
-                    text: root.connected
+                    visible: text !== ""
+                    text: root.settings && root.settings.in_hub ? "Hurdling Cats shows your Logos chats." : root.connected
                 }
 
                 LogosFormLayout {
@@ -316,11 +335,42 @@ Rectangle {
                     }
                 }
 
-                Note {
+                LogosText {
                     visible: root.ready
-                    text: "When Logos Chat restarts, earlier chats can only be read: start new ones. Someone who restarted "
-                          + "no longer gets what you write in the old chat. If the Logos Chat app is installed, it shares "
-                          + "this account and its chats."
+                    Layout.topMargin: Theme.spacing.medium
+                    text: "Good to know"
+                    font.weight: Theme.typography.weightBold
+                }
+                Note {
+                    objectName: "limits"
+                    visible: root.ready
+                    text: "Every restart of Logos Chat ends your chats: start new ones to go on. If only the other person "
+                          + "restarted, your chat looks open, but what you send in it is lost.\n\n"
+                          + "Nobody is told whether you read their messages. Messages are kept on this computer without "
+                          + "real encryption.\n\n"
+                          + "If the Logos Chat app is installed in this profile, it shares this account and its chats."
+                }
+                RowLayout {
+                    visible: root.ready && root.settings.ended > 0
+                    spacing: Theme.spacing.small
+                    LogosButton {
+                        objectName: "deleteEnded"
+                        // Asks once more in place.
+                        property bool sure: false
+                        text: sure ? "Delete them for good" : "Delete ended chats (" + (root.settings ? root.settings.ended : 0) + ")…"
+                        enabled: !root.busy
+                        onClicked: {
+                            if (sure)
+                                root.act("delete_ended", [])
+                            sure = !sure
+                        }
+                    }
+                    LogosButton {
+                        objectName: "keepEnded"
+                        visible: parent.children[0].sure
+                        text: "Keep them"
+                        onClicked: parent.children[0].sure = false
+                    }
                 }
 
                 LogosSpinner {

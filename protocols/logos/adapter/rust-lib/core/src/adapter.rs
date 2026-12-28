@@ -21,6 +21,8 @@ const FULL: u32 = 12;
 /// after loading it.
 const AGAIN: Duration = Duration::from_secs(1);
 const RESTART_AFTER: Duration = Duration::from_secs(60);
+/// The hub reads the list of a connected adapter at least twice in this time.
+const HUB_READS: Duration = Duration::from_secs(75);
 const SECURITY: &str = "End-to-end encrypted";
 const STOPPED: &str = "Logos Chat is stopped. Start it again in Logos Chat Settings.";
 
@@ -36,6 +38,12 @@ pub trait Events: Send + Sync + 'static {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Settings {
     pub address: Option<String>,
+    /// The name others see.
+    pub name: Option<String>,
+    /// Whether Hurdling Cats is reading our chats.
+    pub in_hub: bool,
+    /// How many chats a restart ended.
+    pub ended: u32,
     pub preset: Option<String>,
     pub presets: Vec<String>,
     /// Whether chat_module has been started, by us or by the stock Chat app.
@@ -99,6 +107,8 @@ struct State {
     names: HashMap<String, String>,
     busy: u32,
     error: Option<String>,
+    /// When the hub last read the chats.
+    hub_read: Option<Instant>,
 }
 
 enum Job {
@@ -109,6 +119,8 @@ enum Job {
     Start(String),
     CreateGroup(String),
     Invite(String, String),
+    SetName(String),
+    DeleteEnded,
     Named(String, String),
 }
 
@@ -331,6 +343,9 @@ impl State {
         groups.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
         Settings {
             address: self.address.clone(),
+            name: self.address.as_deref().and_then(|a| self.name(a)),
+            in_hub: self.hub_read.is_some_and(|at| at.elapsed() < HUB_READS),
+            ended: self.convs.values().filter(|c| c.info.history_only).count() as u32,
             preset: self.saved.preset.clone(),
             presets: PRESETS.map(String::from).to_vec(),
             running: self.running(),
@@ -495,6 +510,18 @@ impl Inner {
         self.chat.init(preset).map_err(why)
     }
 
+    fn delete(&self, conversation: &str) -> chat::Result<()> {
+        self.chat.delete(conversation)?;
+        self.update(&[conversation], |s| {
+            s.convs.remove(conversation);
+            s.outbox.retain(|o| o.conversation != conversation);
+            if s.saved.read.remove(conversation).is_some() {
+                self.file.write(&s.saved);
+            }
+        });
+        Ok(())
+    }
+
     /// Runs what the settings app asked for, and shows how it went.
     fn asked(&self, work: impl FnOnce() -> std::result::Result<(), String>) {
         let result = work();
@@ -544,6 +571,18 @@ impl Inner {
                 Ok(())
             }),
             Job::Invite(group, address) => self.asked(|| self.chat.add_members(&group, &[address]).map_err(why)),
+            Job::SetName(name) => self.asked(|| {
+                self.chat.set_display_name(&name).map_err(why)?;
+                self.update(&[], |s| s.address.clone().map(|me| s.names.insert(me, name)));
+                Ok(())
+            }),
+            Job::DeleteEnded => self.asked(|| {
+                let ended: Vec<String> = {
+                    let s = self.lock();
+                    s.convs.values().filter(|c| c.info.history_only).map(|c| c.info.id.clone()).collect()
+                };
+                ended.iter().try_for_each(|id| self.delete(id)).map_err(why)
+            }),
             Job::Named(address, name) => self.update(&[], |s| drop(s.names.insert(address, name))),
         }
     }
@@ -591,6 +630,7 @@ impl Adapter {
                 names: HashMap::new(),
                 busy: 0,
                 error: None,
+                hub_read: None,
             }),
             opening: Mutex::new(()),
         });
@@ -680,6 +720,24 @@ impl Adapter {
         }
         self.ask(Job::CreateGroup(name.trim().into()));
         Ok(())
+    }
+
+    pub fn set_name(&self, name: &str) -> Result<()> {
+        if !self.inner.lock().running() {
+            return Err(not_possible("start the account first"));
+        }
+        self.ask(Job::SetName(name.trim().into()));
+        Ok(())
+    }
+
+    pub fn delete_ended(&self) -> Result<()> {
+        self.ask(Job::DeleteEnded);
+        Ok(())
+    }
+
+    /// The hub read our chats, so it is connected.
+    pub fn hub_reads(&self) {
+        self.inner.update(&[], |s| s.hub_read = Some(Instant::now()));
     }
 
     pub fn invite(&self, group: &str, typed: &str) -> Result<()> {
@@ -876,14 +934,6 @@ impl Provider for Adapter {
 
     fn leave(&self, account: &str, conversation: &str) -> Result<()> {
         self.inner.lock().conv(account, conversation)?;
-        self.inner.chat.delete(conversation).map_err(failed)?;
-        self.inner.update(&[conversation], |s| {
-            s.convs.remove(conversation);
-            s.outbox.retain(|o| o.conversation != conversation);
-            if s.saved.read.remove(conversation).is_some() {
-                self.inner.file.write(&s.saved);
-            }
-        });
-        Ok(())
+        self.inner.delete(conversation).map_err(failed)
     }
 }

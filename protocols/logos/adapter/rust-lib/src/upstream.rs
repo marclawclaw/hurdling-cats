@@ -104,6 +104,10 @@ impl Chat for Module {
         Ok(all.into_iter().map(|m| chat::Member { address: m.address, pending: m.pending }).collect())
     }
 
+    fn set_display_name(&self, name: &str) -> Result<()> {
+        verdict(ask(NETWORK, |c, f| c.set_display_name_async_with_timeout(name, NETWORK, f))?).map(drop)
+    }
+
     fn create_direct(&self, address: &str) -> Result<String> {
         id(verdict(ask(NETWORK, |c, f| c.create_conversation_async_with_timeout(address, NETWORK, f))?)?)
     }

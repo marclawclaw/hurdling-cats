@@ -3,4 +3,7 @@
   method start(preset: tstr) -> tstr
   method create_group(name: tstr) -> tstr
   method invite(group: tstr, address: tstr) -> tstr
+  method set_name(name: tstr) -> tstr
+  ; Deletes every chat that a restart ended, from chat_module too.
+  method delete_ended() -> tstr
   event settings_changed()
