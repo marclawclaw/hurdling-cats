@@ -27,6 +27,8 @@ struct Fake {
     held: Mutex<Held>,
     refuse: AtomicBool,
     hang: AtomicBool,
+    /// Sends get no answer: 1 before the message went, 2 after.
+    silent: AtomicU64,
     /// Calls left to refuse without an answer, as Logos does just after loading a module.
     deaf: AtomicU64,
     clock: AtomicU64,
@@ -89,7 +91,11 @@ impl Chat for Fake {
         Ok(if address == BOB { "Bob".into() } else { String::new() })
     }
     fn set_display_name(&self, name: &str) -> chat::Result<()> {
-        if name.is_empty() { Err(Fail::Refused("nothing visible is left".into())) } else { Ok(()) }
+        if name.is_empty() {
+            Err(Fail::Refused("nothing visible is left".into()))
+        } else {
+            Ok(())
+        }
     }
     fn conversations(&self) -> chat::Result<Vec<Convo>> {
         Ok(self.held.lock().unwrap().convs.iter().map(|(c, _)| c.clone()).collect())
@@ -121,6 +127,10 @@ impl Chat for Fake {
         if self.refuse.load(Ordering::Relaxed) {
             return Err(Fail::Refused("no".into()));
         }
+        let silent = self.silent.swap(0, Ordering::Relaxed);
+        if silent == 1 {
+            return Err(Fail::Unreachable);
+        }
         let at = self.now();
         let message_id = {
             let mut held = self.held.lock().unwrap();
@@ -129,7 +139,7 @@ impl Chat for Fake {
         };
         let m = Message { from_self: true, content: text.into(), timestamp_ms: at, message_id: Some(message_id), ..Default::default() };
         self.push(id, m);
-        Ok(())
+        if silent == 2 { Err(Fail::Unreachable) } else { Ok(()) }
     }
     fn delete(&self, id: &str) -> chat::Result<()> {
         let mut held = self.held.lock().unwrap();
@@ -264,6 +274,21 @@ fn a_refused_send_can_be_retried() {
     a.act(ME, "direct", Action::Retry { key: key.clone() }).unwrap();
     until("handed off", || sent(&a, "direct", &key) == Sent::HandedOff);
     assert_eq!(a.window(ME, "direct", None, 10).unwrap().messages.len(), 1);
+}
+
+#[test]
+fn a_send_without_an_answer_is_settled_by_the_history() {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir("silent"));
+    fake.silent.store(1, Ordering::Relaxed);
+    let lost = a.act(ME, "direct", say("lost", "r1")).unwrap().unwrap();
+    until("failed", || sent(&a, "direct", &lost) == Sent::Failed { retry: true });
+    fake.silent.store(2, Ordering::Relaxed);
+    let went = a.act(ME, "direct", say("went", "r2")).unwrap().unwrap();
+    until("handed off", || sent(&a, "direct", &went) == Sent::HandedOff);
+    a.act(ME, "direct", Action::Retry { key: lost.clone() }).unwrap();
+    until("sent again", || sent(&a, "direct", &lost) == Sent::HandedOff);
+    assert_eq!(a.window(ME, "direct", None, 10).unwrap().messages.len(), 2);
 }
 
 #[test]

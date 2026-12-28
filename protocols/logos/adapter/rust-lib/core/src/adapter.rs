@@ -93,6 +93,8 @@ struct Outgoing {
     state: Out,
     /// chat_module has been asked to send it.
     asked: bool,
+    /// It didn't answer, so the message may or may not have gone.
+    unsure: bool,
     /// chat_module's id for it, once found in its history.
     id: Option<String>,
 }
@@ -208,7 +210,11 @@ impl State {
     }
 
     fn account(&self, id: &str) -> Result<()> {
-        if self.address.as_deref() == Some(id) { Ok(()) } else { Err(not_found("account")) }
+        if self.address.as_deref() == Some(id) {
+            Ok(())
+        } else {
+            Err(not_found("account"))
+        }
     }
 
     fn conv(&self, account: &str, id: &str) -> Result<&Conv> {
@@ -267,8 +273,7 @@ impl State {
     fn timeline(&self, c: &Conv) -> Vec<Message> {
         let mine: Vec<&Outgoing> = self.outbox.iter().filter(|o| o.conversation == c.info.id).collect();
         let by_id = mine.iter().filter_map(|o| Some((o.id.as_deref()?, o.key.as_str()))).collect();
-        let mut all: Vec<Message> =
-            keys(&c.messages, &by_id).into_iter().zip(&c.messages).map(|(k, m)| self.message(k, m)).collect();
+        let mut all: Vec<Message> = keys(&c.messages, &by_id).into_iter().zip(&c.messages).map(|(k, m)| self.message(k, m)).collect();
         let known: HashSet<String> = all.iter().map(|m| m.key.clone()).collect();
         for o in mine.iter().filter(|o| !known.contains(&o.key)) {
             let unrecorded = chat::Message { from_self: true, content: o.text.clone(), timestamp_ms: o.queued_ms, ..Default::default() };
@@ -322,10 +327,7 @@ impl State {
     }
 
     fn accounts(&self) -> Vec<Account> {
-        self.address
-            .iter()
-            .map(|a| Account { id: a.clone(), address: a.clone(), name: self.name(a), state: self.connection() })
-            .collect()
+        self.address.iter().map(|a| Account { id: a.clone(), address: a.clone(), name: self.name(a), state: self.connection() }).collect()
     }
 
     fn settings(&self) -> Settings {
@@ -357,11 +359,12 @@ impl State {
     }
 
     /// Ties messages chat_module has recorded to the ones we asked it to send.
-    fn bind(&mut self, conversation: &str) {
+    /// `fresh` says its history was just read: a message we are unsure of that isn't there has not gone.
+    fn bind(&mut self, conversation: &str, fresh: bool) {
         let Some(c) = self.convs.get(conversation) else { return };
         let mut taken: HashSet<String> = self.outbox.iter().filter_map(|o| o.id.clone()).collect();
         for o in &mut self.outbox {
-            if o.conversation != conversation || o.id.is_some() || !o.asked || matches!(o.state, Out::Failed { .. }) {
+            if o.conversation != conversation || o.id.is_some() || !o.asked || !o.unsure && matches!(o.state, Out::Failed { .. }) {
                 continue;
             }
             let found = c.messages.iter().find(|m| {
@@ -374,6 +377,8 @@ impl State {
                 o.id = m.message_id.clone();
                 o.state = Out::Handed;
                 taken.extend(o.id.clone());
+            } else if o.unsure && fresh {
+                o.state = Out::Failed { retry: true };
             }
         }
     }
@@ -467,10 +472,8 @@ impl Inner {
         addresses.extend(read.values().flatten().filter_map(|m| m.sender.clone()));
         addresses.insert(address.clone());
         addresses.retain(|a| self.lock().name(a).is_none());
-        let names: Vec<(String, String)> = addresses
-            .into_iter()
-            .filter_map(|a| Some((self.chat.display_name(&a).ok()?, a)).map(|(n, a)| (a, n)))
-            .collect();
+        let names: Vec<(String, String)> =
+            addresses.into_iter().filter_map(|a| Some((self.chat.display_name(&a).ok()?, a)).map(|(n, a)| (a, n))).collect();
 
         let mut touched: HashSet<String> = read.keys().chain(rosters.keys()).cloned().collect();
         touched.extend(list.iter().map(|c| c.id.clone()));
@@ -486,6 +489,7 @@ impl Inner {
                 let have = s.convs.entry(c.id.clone()).or_insert_with(|| Conv { created_ms: now, ..Conv::default() });
                 have.listed = true;
                 // Counts are kept only with the messages they belong to, so a failed read is tried again.
+                let fresh = read.contains_key(&c.id);
                 match read.remove(&c.id) {
                     Some(messages) => {
                         have.messages = messages;
@@ -501,7 +505,7 @@ impl Inner {
                 if let Some(members) = rosters.remove(&c.id) {
                     have.members = members;
                 }
-                s.bind(&c.id);
+                s.bind(&c.id, fresh);
             }
         });
     }
@@ -549,8 +553,8 @@ impl Inner {
             match result {
                 Ok(()) => o.state = Out::Handed,
                 Err(Fail::Refused(_)) => o.state = Out::Failed { retry: !gone },
-                // It may have been sent: it stays queued until chat_module's history says so.
-                Err(Fail::Unreachable) => {}
+                // Its history will say.
+                Err(Fail::Unreachable) => o.unsure = true,
             }
         });
         self.sync(Some(&conversation), false);
@@ -565,7 +569,12 @@ impl Inner {
             Job::CreateGroup(name) => self.asked(|| {
                 let id = self.chat.create_group(&name).map_err(why)?;
                 self.update(&[&id], |s| {
-                    let info = chat::Conversation { id: id.clone(), group: true, name: Some(name).filter(|n| !n.is_empty()), ..Default::default() };
+                    let info = chat::Conversation {
+                        id: id.clone(),
+                        group: true,
+                        name: Some(name).filter(|n| !n.is_empty()),
+                        ..Default::default()
+                    };
                     s.convs.entry(id.clone()).or_insert_with(|| Conv { info, created_ms: now_ms(), ..Conv::default() });
                 });
                 Ok(())
@@ -869,6 +878,7 @@ impl Provider for Adapter {
                         queued_ms,
                         state: Out::Queued,
                         asked: false,
+                        unsure: false,
                         id: None,
                     });
                     (key, true)
@@ -884,7 +894,7 @@ impl Provider for Adapter {
                     let o = s.outbox.iter_mut().find(|o| o.key == key && o.state == Out::Failed { retry: true });
                     o.map(|o| {
                         o.state = Out::Queued;
-                        o.asked = false;
+                        (o.asked, o.unsure) = (false, false);
                         o.queued_ms = now_ms();
                     })
                 });
