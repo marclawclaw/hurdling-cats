@@ -17,6 +17,8 @@ LogosDialog {
     property bool made: false
     readonly property var adapter: place ? store.adapter(place.module) : null
     readonly property string hint: place ? adapter ? Logic.clean(adapter.info.address_hint) : "" : picker.from ? picker.from.hint : ""
+    // People can only be invited with a link, once the group is made.
+    readonly property bool byLink: !place && !!picker.from && picker.from.newGroups === "link"
     readonly property var addresses: people.text.split(/[\s,]+/).filter(function (a, i, all) { return a !== "" && all.indexOf(a) === i })
     readonly property bool complete: place ? addresses.length > 0 : !!picker.from && name.text.trim() !== ""
     property bool busy: false
@@ -52,9 +54,10 @@ LogosDialog {
                 return failed(r.error.code === "unavailable"
                               ? "No answer. The group may have been made: look in the list before trying again."
                               : Logic.clean(r.error.message))
+            var alone = byLink || addresses.length === 0
             place = r.ok
             made = true
-            if (addresses.length > 0)
+            if (!alone)
                 invite()
             else
                 finish()
@@ -120,11 +123,12 @@ LogosDialog {
             Keys.onReturnPressed: root.submit()
             Keys.onEnterPressed: root.submit()
         }
-        Label { text: root.place ? "People" : "People, optional" }
+        Label { visible: people.visible; text: root.place ? "People" : "People, optional" }
         LogosTextField {
             id: people
             objectName: "groupPeople"
             Layout.fillWidth: true
+            visible: !root.byLink
             placeholderText: root.hint
             enabled: !root.busy
             Keys.onReturnPressed: root.submit()
@@ -133,7 +137,8 @@ LogosDialog {
         Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            text: "Their addresses, with spaces or commas between them."
+            text: root.byLink ? "Once it is made, its details give you a link to invite people with."
+                              : "Their addresses, with spaces or commas between them."
         }
         LogosText {
             id: problem

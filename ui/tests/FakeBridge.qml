@@ -81,6 +81,7 @@ QtObject {
             return { ok: null }
         case "open_chat": return { ok: { module: args[0], account: args[1], conversation: "with " + args[2] } }
         case "create_group": return { ok: { module: args[0], account: args[1], conversation: "group " + args[2] } }
+        case "invite_link": return { ok: { link: "https://p.example/#" + (++nextKey) + "x".repeat(480), note: "Lets one person in" } }
         case "inspect_adapter":
             return infos[args[0]] ? { ok: infos[args[0]] } : { error: { code: "unavailable", message: "gone" } }
         case "window": {

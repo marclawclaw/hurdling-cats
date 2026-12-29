@@ -16,7 +16,7 @@ Rectangle {
     readonly property alias store: store
     readonly property bool narrow: !shell.twoPane
     property bool showSettings: false
-    readonly property bool dialogOpen: newChatDialog.opened || groupDialog.opened || confirmDialog.opened || renameDialog.opened || askDialog.opened
+    readonly property bool dialogOpen: newChatDialog.opened || groupDialog.opened || inviteLinkDialog.opened || confirmDialog.opened || renameDialog.opened || askDialog.opened
                                        || infoDialog.opened
     readonly property bool ready: store.loaded && store.adaptersLoaded
     readonly property bool usable: ready && store.adapters.length > 0
@@ -234,7 +234,12 @@ Rectangle {
                         store: root.store
                         onNameRequested: function (listed) { renameDialog.ask(root.store, listed) }
                         onLeaveRequested: function (listed) { root.askLeave(listed) }
-                        onInviteRequested: function (listed) { groupDialog.begin(listed.place, "") }
+                        onInviteRequested: function (listed) {
+                            if (listed.conversation.invites === "link")
+                                inviteLinkDialog.begin(listed.place)
+                            else
+                                groupDialog.begin(listed.place, "")
+                        }
                         onMemberMenuRequested: function (member, item, at) { memberMenu.show(member, item, at) }
                     }
                 }
@@ -348,6 +353,12 @@ Rectangle {
 
     GroupDialog {
         id: groupDialog
+        parent: root
+        store: store
+    }
+
+    InviteLinkDialog {
+        id: inviteLinkDialog
         parent: root
         store: store
     }

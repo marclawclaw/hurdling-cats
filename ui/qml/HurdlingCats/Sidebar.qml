@@ -16,7 +16,7 @@ Item {
     readonly property bool filtered: store.filter.unread || store.filter.account !== ""
     readonly property var accounts: store.adapters.reduce(function (all, a) {
         return all.concat(a.accounts.map(function (x) {
-            return { key: JSON.stringify([a.module, x.id]), label: Logic.accountName(x) + " · " + Logic.clean(a.info.protocol),
+            return { key: JSON.stringify([a.module, x.id]), label: [Logic.accountName(x), Logic.clean(a.info.protocol)].filter(Boolean).join(" · "),
                      address: Logic.clean(x.address), protocol: Logic.clean(a.info.protocol),
                      connecting: x.state.type === "connecting" }
         }))
@@ -334,7 +334,8 @@ Item {
                      : root.spaces ? "No spaces"
                      : kind === LogosStateView.Loading ? "Loading chats…" : "No chats yet"
                 message: root.searching || root.filtered ? "" : root.spaces ? "Spaces you join show up here."
-                       : kind === LogosStateView.Empty && addresses ? "Give others your address, or write to theirs." : ""
+                       : kind !== LogosStateView.Empty || !addresses ? ""
+                       : own.count > 0 ? "Give others your address, or write to theirs." : "Start one, or join one with an invitation."
                 rightActions: [
                     LogosButton {
                         visible: list.count === 0 && root.accounts.length > 0 && !root.searching && !root.filtered && !root.spaces
@@ -354,20 +355,22 @@ Item {
                 anchors.margins: Theme.spacing.medium
                 spacing: Theme.spacing.small
                 Repeater {
-                    model: root.accounts
+                    id: own
+                    model: root.accounts.filter(function (a) { return a.address !== "" })
                     Column {
-                        id: own
+                        id: account
                         required property var modelData
                         width: parent.width
                         LogosText {
-                            text: "Your " + own.modelData.protocol + " address"
+                            text: "Your " + account.modelData.protocol + " address"
                             color: Theme.palette.textTertiary
                             font.pixelSize: 11
                         }
                         LogosCopyableText {
+                            objectName: "emptyAddress"
                             width: parent.width
-                            text: Logic.short(own.modelData.address)
-                            copyText: own.modelData.address
+                            text: Logic.short(account.modelData.address)
+                            copyText: account.modelData.address
                         }
                     }
                 }

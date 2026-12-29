@@ -727,6 +727,10 @@ Item {
         callSlow("invite", [JSON.stringify(place), JSON.stringify(addresses)], done)
     }
 
+    function inviteLink(place, done) {
+        callSlow("invite_link", [JSON.stringify(place)], done)
+    }
+
     // A chat with someone in particular, opened when it is there. By place, `waiting` says it is on its way.
     function message(module, accountId, address, from) {
         var k = from ? Logic.key(from) : ""

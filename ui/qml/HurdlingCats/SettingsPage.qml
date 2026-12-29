@@ -168,6 +168,8 @@ ColumnLayout {
                                                 text: Logic.clean(account.modelData.name)
                                             }
                                             LogosCopyableText {
+                                                objectName: "accountAddress"
+                                                visible: text !== ""
                                                 Layout.fillWidth: true
                                                 text: Logic.clean(account.modelData.address)
                                                 copyText: account.modelData.address

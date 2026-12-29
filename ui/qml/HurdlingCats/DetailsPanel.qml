@@ -153,7 +153,7 @@ ListView {
             }
             LogosButton {
                 objectName: "detailsInvite"
-                visible: !!root.store.current && root.chat.invites === "addresses"
+                visible: !!root.store.current && !!root.chat.invites && root.chat.invites !== "none"
                 text: "Invite people…"
                 compact: true
                 onClicked: root.inviteRequested(root.listed)

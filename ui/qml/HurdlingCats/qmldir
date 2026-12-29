@@ -18,6 +18,7 @@ ThreadsPanel 1.0 ThreadsPanel.qml
 SettingsPage 1.0 SettingsPage.qml
 NewChatDialog 1.0 NewChatDialog.qml
 GroupDialog 1.0 GroupDialog.qml
+InviteLinkDialog 1.0 InviteLinkDialog.qml
 AccountPicker 1.0 AccountPicker.qml
 ConfirmAdapterDialog 1.0 ConfirmAdapterDialog.qml
 RenameDialog 1.0 RenameDialog.qml

@@ -787,6 +787,141 @@ TestCase {
         compare(app.store.panel, "details")
     }
 
+    // One account, whose protocol has no addresses for people and invites with links.
+    function linksOnly() {
+        bridge.adapterList = [bridge.adapter("one")]
+        Object.assign(bridge.adapterList[0].accounts[0], { address: "", new_groups: "link" })
+        bridge.event("adapters_changed")
+        bridge.chatList[1].conversation.invites = "link"
+        bridge.event("conversations_changed")
+    }
+
+    function askForLink() {
+        open(1)
+        app.store.showPanel("details")
+        tryVerify(() => all("detailsInvite").length === 1 && one("detailsInvite").visible)
+        waitForRendering(app)
+        mouseClick(one("detailsInvite"))
+        tryVerify(() => app.dialogOpen)
+        waitForRendering(app)
+    }
+
+    function test_a_link_to_invite_with_is_shown_and_copied() {
+        linksOnly()
+        bridge.hold = true
+        askForLink()
+        verify(child("linkBusy").visible && !child("linkAgain").enabled)
+        verify(!child("inviteLink").visible)
+        bridge.hold = false
+        bridge.release()
+        compare(bridge.called("invite_link").map(c => c.args), [[JSON.stringify(bridge.chatList[1].place)]])
+        verify(!child("linkBusy").visible)
+        compare(child("linkNote").text, "Lets one person in")
+        const shown = child("inviteLink")
+        const first = shown.text
+        compare(first.length, 500)
+        waitForRendering(app)
+        verify(shown.textItem.contentWidth <= shown.textItem.width, "all of it can be seen")
+        const paste = createTemporaryQmlObject("import QtQuick; TextEdit {}", test)
+        mouseClick(child("copyLink"))
+        paste.paste()
+        compare(paste.text, first)
+        mouseClick(child("linkAgain"))
+        verify(shown.visible && shown.text !== first)
+        keyClick(Qt.Key_Space)
+        keyClick(Qt.Key_Return)
+        compare(bridge.called("invite_link").length, 2)
+        mouseClick(child("linkClose"))
+        tryVerify(() => !app.dialogOpen)
+        compare(shown.text + shown.copyText + child("linkNote").text, "")
+        verify(bridge.uiState.indexOf("p.example") < 0)
+    }
+
+    function test_a_link_that_failed_can_be_asked_for_again() {
+        linksOnly()
+        bridge.failures = { invite_link: "failed" }
+        askForLink()
+        compare(child("linkError").text, "no")
+        verify(!child("inviteLink").visible)
+        bridge.failures = { invite_link: "unavailable" }
+        compare(child("linkAgain").text, "Try again")
+        mouseClick(child("linkAgain"))
+        verify(child("linkError").text.indexOf("No answer") === 0)
+        bridge.failures = {}
+        mouseClick(child("linkAgain"))
+        verify(!child("linkError").visible && child("inviteLink").visible)
+    }
+
+    function test_a_link_that_comes_after_closing_is_not_kept() {
+        linksOnly()
+        bridge.hold = true
+        askForLink()
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !app.dialogOpen)
+        bridge.hold = false
+        bridge.release()
+        compare(child("inviteLink").text, "")
+    }
+
+    function test_a_group_whose_people_come_with_a_link_asks_for_nobody() {
+        groups()
+        bridge.adapterList[2].accounts[0].new_groups = "link"
+        bridge.event("adapters_changed")
+        newGroup()
+        child("groupPeople").text = "@bob"
+        verify(child("groupPeople").visible)
+        const picker = child("groupAccount")
+        picker.currentIndex = 1
+        picker.activated(1)
+        verify(!child("groupPeople").visible)
+        child("groupName").text = "Cats"
+        mouseClick(child("groupButton"))
+        tryVerify(() => !app.dialogOpen)
+        compare(app.store.selected.conversation, "group Cats")
+        compare(bridge.called("invite").length + bridge.called("invite_link").length, 0)
+    }
+
+    function test_an_account_without_an_address_offers_none() {
+        keyClick(Qt.Key_N, Qt.ControlModifier)
+        tryVerify(() => app.dialogOpen)
+        verify(child("ownAddress").visible)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !app.dialogOpen)
+        linksOnly()
+        keyClick(Qt.Key_N, Qt.ControlModifier)
+        tryVerify(() => app.dialogOpen)
+        verify(!child("ownAddress").visible)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !app.dialogOpen)
+        keyClick(Qt.Key_Comma, Qt.ControlModifier)
+        tryVerify(() => all("accountState").length === 1)
+        verify(!one("accountAddress").visible)
+        keyClick(Qt.Key_Escape)
+        bridge.chatList = []
+        bridge.event("conversations_changed")
+        tryVerify(() => one("emptyList").visible)
+        verify(one("emptyList").message.indexOf("address") < 0)
+        compare(all("emptyAddress").length, 0)
+    }
+
+    function test_a_pasted_invitation_goes_out_whole() {
+        linksOnly()
+        const invitation = "https://p.example/?invitation=" + "Ab9".repeat(170)
+        const copy = createTemporaryQmlObject("import QtQuick; TextEdit {}", test)
+        // As a mail program breaks it.
+        copy.text = "  " + invitation.slice(0, 100) + "\n" + invitation.slice(100) + "\n"
+        copy.selectAll()
+        copy.copy()
+        keyClick(Qt.Key_N, Qt.ControlModifier)
+        tryVerify(() => child("addressField").textInput.activeFocus)
+        keyClick(Qt.Key_V, Qt.ControlModifier)
+        keyClick(Qt.Key_Return)
+        compare(bridge.called("open_chat").map(c => c.args), [["one", "a", invitation]])
+        tryVerify(() => !app.dialogOpen)
+        compare(child("addressField").text, "")
+        verify(bridge.uiState.indexOf("p.example") < 0)
+    }
+
     function test_a_message_s_menu_does_not_outlive_its_chat() {
         const m = bridge.message("m1", "hi", false)
         m.can = ["delete", "react"]

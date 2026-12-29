@@ -33,7 +33,8 @@ LogosDialog {
     }
 
     function start() {
-        var to = address.text.trim()
+        // A long invitation may have been copied with line breaks in it.
+        var to = address.text.replace(/\s*[\r\n\u2028\u2029]+\s*/g, "").trim()
         if (!from || to === "" || busy)
             return
         busy = true
@@ -61,6 +62,8 @@ LogosDialog {
     onClosed: {
         asked++
         busy = false
+        // It may be an invitation, which is a secret.
+        address.text = ""
     }
 
     component Label: LogosText {
@@ -76,7 +79,7 @@ LogosDialog {
             store: root.store
             enabled: !root.busy
         }
-        Label { text: "Address" }
+        Label { text: root.from && root.from.address === "" ? "Invitation or address" : "Address" }
         LogosTextField {
             id: address
             objectName: "addressField"
@@ -112,14 +115,17 @@ LogosDialog {
             text: "Starting the chat. This can take a minute."
         }
         Rectangle {
+            visible: own.visible || root.canMakeGroups
             Layout.fillWidth: true
             Layout.topMargin: Theme.spacing.small
             Layout.preferredHeight: 1
             color: Theme.palette.border
         }
-        Label { text: "Your address, to give to others" }
+        Label { visible: own.visible; text: "Your address, to give to others" }
         LogosCopyableText {
+            id: own
             objectName: "ownAddress"
+            visible: text !== ""
             Layout.fillWidth: true
             text: root.from ? Logic.clean(root.from.address) : ""
             copyText: root.from ? root.from.address : ""
