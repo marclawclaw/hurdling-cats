@@ -1,7 +1,8 @@
 # Hurdling Cats
 
 One chat app for many protocols, on Logos Basecamp. Direct chats and private groups of every protocol are in
-one list; Matrix spaces and Discord servers are in another. New groups can be made in Matrix and Logos Chat.
+one list; Matrix spaces and Discord servers are in another. New groups can be made in Matrix, Logos Chat
+and Freenet.
 
 > [!WARNING]
 > **Use at your own risk.** This is an early experiment that nobody has audited. It can lose messages, and it holds
@@ -14,6 +15,7 @@ one list; Matrix spaces and Discord servers are in another. New groups can be ma
 | Logos Chat | Works on `logos.dev` |
 | Discord | Written, tested only against a stand-in. As a bot, or **as yourself, which is against Discord's rules** and may cost you the account |
 | Signal | Written, tested only against a stand-in. See [its README](protocols/signal/README.md) first; AGPL-3.0 |
+| Freenet (River) | Works with a node that has no network. Not tried yet on the real Freenet. See [its README](protocols/freenet/README.md) first |
 
 - **Try it:** `./dogfood.sh --nightly` downloads the newest nightly build and starts it in a Basecamp of its own.
   `./dogfood.sh` builds this checkout instead. Open Hurdling Cats, press "Add account" and choose a protocol's
@@ -67,6 +69,18 @@ on Discord's page for a bot; for your own account, end the session under Setting
 - In a profile shared with the stock Chat app, both use one account: whichever starts first picks the
   network, and "Leave" deletes the chat there too. `./dogfood.sh` uses its own profile.
 
+## Before you use Freenet
+
+- You need a Freenet node on this computer: get it from [freenet.org](https://freenet.org) and start it. Hurdling Cats
+  connects to it by itself, and shows River's rooms.
+- An invitation lets in whoever uses it first, and whoever sees it can read the room with it. Send it to one person,
+  privately. It can't be taken back.
+- Rooms you make are private: only members can read them. Freenet still shows anyone how many members a room has and when
+  they write. Public rooms can be read by anyone.
+- River keeps a room's newest 100 messages. Hurdling Cats keeps all it has seen, encrypted on this computer.
+- You are somebody else in every room, with a key that is only here. After losing this profile, or leaving a room, you
+  need a new invitation. If you made the room, nobody can manage it after that.
+
 ## Development
 
 - **Checks:** `./check.sh` runs what CI runs, and `./check.sh quick`, `rust` or `nix` a part of it. It needs Nix,
@@ -98,8 +112,8 @@ before it is merged, start that workflow by hand on the branch. The last seven o
 3. Look at the draft release that the workflow makes, then publish it.
 
 Releases also have what the licences ask for (`ci/release.sh legal <dir>` makes it): the notices of all code by
-others, and the complete source of the Signal packages, which are under the AGPL-3.0. Publish these files with
-the packages, always.
+others, the complete source of the Signal packages, which are under the AGPL-3.0, and that of the Freenet adapter,
+which contains libraries under the LGPL. Publish these files with the packages, always.
 
 Releases have x86-64 Linux packages for a released Basecamp. An adapter with a file `NO_RELEASE` in its
 directory is left out, and test modules are refused. Packages aren't signed: no key exists. Once one does, keep it
@@ -114,7 +128,7 @@ endorsed by Logos or the Institute of Free Technology. The project, including it
 functionality, is the sole responsibility of its contributor(s) and should not be attributed to Logos or the Institute
 of Free Technology.
 
-Nor is it made, reviewed or endorsed by Discord, Signal, the Matrix.org Foundation, or anyone else whose network it
+Nor is it made, reviewed or endorsed by Discord, Signal, the Matrix.org Foundation, Freenet, or anyone else whose network it
 connects to. Their names only say what it works with.
 
 You use it at your own risk. It comes without any warranty, as the licences say. What happens to your accounts,
@@ -127,3 +141,4 @@ above all for Discord, which forbids signing in as yourself in any app but its o
 
 The exception is `protocols/signal/`, which is [AGPL-3.0](protocols/signal/LICENSE) only, because it is built on
 Signal's own library. Code by others keeps its own licence, such as the copy of `matrix-sdk` (Apache-2.0).
+The Freenet adapter contains libraries under the LGPL: see [its licence notice](protocols/freenet/LICENSE).

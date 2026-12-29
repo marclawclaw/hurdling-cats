@@ -1,8 +1,8 @@
 # Hurdling Cats: plan
 
-A multi-protocol chat app for Basecamp. Status, 2026-12-28: the hub, the chat app and four adapters exist, on
-contract 0.3. Logos Chat works on `logos.dev`, Matrix on local servers; Discord and Signal have only met
-stand-ins for their servers. How the chat app behaves is in [ui/DESIGN.md](ui/DESIGN.md).
+A multi-protocol chat app for Basecamp. Status, 2026-12-28: the hub, the chat app and five adapters exist, on
+contract 0.4. Logos Chat works on `logos.dev`, Matrix on local servers, Freenet on nodes without a network; Discord and
+Signal have only met stand-ins for their servers. How the chat app behaves is in [ui/DESIGN.md](ui/DESIGN.md).
 
 ## Goal
 
@@ -25,7 +25,7 @@ Not goals:
       |  chat_provider: the shared contract                                | the adapter's own API
       +-- hurdling_cats_logos_module    ->  chat_module                 <--+
       +-- hurdling_cats_matrix_module   ->  matrix-rust-sdk             <--+
-      +-- hurdling_cats_freenet_module  ->  local Freenet node  (later) <--+
+      +-- hurdling_cats_freenet_module  ->  local Freenet node          <--+
 ```
 
 The rule that makes this work: **share only what reading and writing chats needs. Everything else
@@ -111,7 +111,7 @@ protocol names in it, then shows all three. All tests pass.
 | | Tested against | Text | Reply | Edit | React | Delete | Unreadable |
 |---|---|---|---|---|---|---|---|
 | Matrix | Real SDK 0.21 timeline, its mock homeserver; text also on a real one | yes | yes | yes | yes | yes | mapped, untested |
-| River | Real `river-core` 0.7 signed messages | yes | yes | yes | yes | yes | yes |
+| River | Real `river-core` 0.8 signed messages | yes | yes | yes | yes | yes | yes |
 | Logos | Record copied from the 0.4.1 contract | yes | no API | no API | no API | no API | no API |
 
 What it changed:
@@ -211,15 +211,17 @@ Its `HURDLING-CATS.md` says when to drop it.
 
 ### Freenet (River)
 
-Next. Feasible: `river-core` and `riverctl` are Rust, `riverctl` also builds as a
-library, and it talks to a local Freenet node over WebSocket.
+[`protocols/freenet`](protocols/freenet/README.md), on `river-core`. Tested with real nodes in local mode and `riverctl`
+as the other person. Next, the real Freenet.
 
-- **Conversation ids** must be the room owner's key: contract keys change when River updates its contract.
-- **Needs a running Freenet node.** Connect to the user's own first. A `freenet_node_module` that runs
-  one can follow, as `logos-bitcoin-node-module` does for Bitcoin.
-- **Moving fast.** freenet-core reached 1.0.0 on 25 December, and River desktop is still pre-release.
-  Waiting costs little.
-- **LGPL-3.0-only.** Get a licence check before shipping.
+- **Conversation ids** are the room owner's key: contract keys change when River updates its contract. We ship that
+  contract, and stop writing when River's author has signed a newer one.
+- **A node says yes to messages that the contract drops.** So the adapter calls a message sent only once it is in the room.
+- **Needs a running Freenet node,** the user's own. A `freenet_node_module` that runs one can follow, as
+  `logos-bitcoin-node-module` does for Bitcoin.
+- **Moving fast.** freenet-core reached 1.0.0 on 25 December, and River desktop is still pre-release. Each new room
+  contract needs a release of ours.
+- **LGPL libraries.** The package goes out with their licences and its complete source, which `ci/release.sh` packs.
 
 ### Later candidates
 
@@ -250,7 +252,7 @@ Each one ends with something you can run.
 | **M5** | **Mostly done.** Matrix replies, edits, reactions, threads, spaces. Images and contract 1.0 are left | Every adapter passes conformance |
 | **M5b** | **Written.** Discord and Signal adapters and settings apps | Each holds a conversation with the real service |
 | **M6** | **Pipeline done**, nothing released. Packaging and first release | A clean Basecamp installs it from a catalogue |
-| **M7** | Freenet adapter and settings app | A River room works with **no chat UI change**. That is the test of the design |
+| **M7** | **Written**, and tried with real nodes that have no network. Freenet adapter and settings app | A River room works with **no chat UI change**. That is the test of the design |
 
 M3 and M4 can run in parallel after M1.
 
