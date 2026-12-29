@@ -134,7 +134,7 @@ list, media, and any of it across module boundaries.
 | Info | `provider_info`: interface version, protocol name, settings app name |
 | Read | `accounts`, `conversations`, `window(conversation, before, limit)`, `members`, `spaces`, `threads`. Fetching media waits for S3 |
 | Write | `act`: send, retry, edit, delete, react, start a thread, mark read or unread |
-| Start | `open_chat(address)`, `accept_invite`, `leave`, `create_group(name)`, `invite(conversation, addresses)`. An account says `can_create_groups` and a conversation `can_invite`: today Logos Chat and Matrix |
+| Start | `open_chat(address)`, `accept_invite`, `leave`, `create_group(name)`, `invite(conversation, addresses)`, `invite_link(conversation)`. A conversation says in `invites` which of the two it takes, if any, and an account in `new_groups` what a group it makes will take: addresses in Logos Chat and Matrix, a link in Freenet, when it is there |
 | Events | `changed(conversation)`, `conversations_changed(account)`, `accounts_changed`. What needs attention is part of an account's state |
 
 - **Events carry no content.** The signer manager's source notes that the event plane is
@@ -145,6 +145,8 @@ list, media, and any of it across module boundaries.
 - **A thread is a conversation** with its own id, which the list leaves out. It is read, written to and marked
   like any other. A protocol without threads never offers one.
 - **Marking unread works everywhere.** Where a protocol can't, the hub remembers the mark, in its own file.
+- **An invitation link is a secret,** as whoever has it can use it. It is never logged, put in an error or saved by
+  the UI. `open_chat` takes one where the protocol has them, and an account may then have no address of its own.
 - **A space is a named list of conversations,** in sections. It covers Matrix spaces and Discord servers.
 - **Known gaps:** a joined space can't be left; "read by the other person" can't be told; a failed edit or
   deletion can't be shown on its message; threads have no name of their own.

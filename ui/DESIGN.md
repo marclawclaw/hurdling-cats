@@ -1,6 +1,6 @@
 # Hurdling Cats: UI design
 
-What the chat app looks like, says and does. Written against contract 0.2 (`interface/src`), now 0.3. What it needs beyond 0.2 is listed under "Needed from the
+What the chat app looks like, says and does. Written against contract 0.2 (`interface/src`), now 0.4. What it needs beyond 0.2 is listed under "Needed from the
 contract and the hub" and marked **[C1]** to **[H3]** where used.
 
 ## Principles
@@ -205,27 +205,33 @@ there is no count.
 **Details** (replaces Members), a `LogosSidePanel` with one scrolling page: name with "Name this person" or "Rename for me", and "Calls themselves <name>" if
 that differs; "Address" in full, wrapped, in a `LogosCopyableText` (direct only); "Protocol", "Your account", "Who can read this" (`security`), "In spaces";
 `LogosListRow` with `LogosSwitch` for "Pinned" and "Muted"; "Members (24)", with a filter field from 20 up, and per member a menu: Message, Name this person…,
-Copy address; "Invite people…" beside "Members" if the chat has `can_invite`; last "Leave…" or "Delete chat…".
+Copy address; "Invite people…" beside "Members" unless the chat's `invites` is `none`; last "Leave…" or "Delete chat…".
 
 **New chat**, `LogosDialog`: "From" (account; hidden if there is one, else the last used), "Address" (`address_hint` as placeholder), "Name, only for you"
-(optional, sets the local name). Under a line: "Your address, to give to others" with a copy button. Last line, if some account has `can_create_groups`:
-the link "Make a group instead", to New group with the same account. Main button "Start chat".
+(optional, sets the local name). Under a line: "Your address, to give to others" with a copy button. An account without an address has "Invitation or address"
+for the first and nothing for the second. Line breaks in a pasted invitation are dropped. Last line, unless every account's `new_groups` is `none`: the link
+"Make a group instead", to New group with the same account. Main button "Start chat".
 
-**New group**, `LogosDialog`: "From" (only accounts with `can_create_groups`; hidden if there is one), "Group name", "People, optional" (addresses with spaces
+**New group**, `LogosDialog`: "From" (not accounts whose `new_groups` is `none`; hidden if there is one), "Group name", "People, optional" (addresses with spaces
 or commas between them, `address_hint` as placeholder). Main button "Create group". Then the group opens. Once it is made, the same dialog is **Invite people**:
 only "People", with the main button "Invite". So if inviting fails, it stays open with the addresses, says "The group is made, but inviting didn't work." and why,
-and never makes a second group. Details opens it like that too.
+and never makes a second group. Details opens it like that too. Where `new_groups` is `link`, "People" gives way to "Once it is made, its details give you a link
+to invite people with."
+
+**Invite people, with a link** (`invites` is `link`), `LogosDialog`: asks for a link as it opens, "Making a link. This can take a minute." Then the protocol's
+`note` on what giving it away means, and the link in full, wrapped, in a `LogosCopyableText`. Buttons "Close" and "Make another link", as one may serve only one
+person; after a failure, the reason and "Try again". The link is gone when the dialog closes.
 
 **Settings**, `LogosSections`:
-- *Accounts.* A card per adapter: protocol, state, and per account its name, address with a copy button, state. Buttons "Open settings" and, in `⋯`,
+- *Accounts.* A card per adapter: protocol, state, and per account its name, address with a copy button (if it has one), state. Buttons "Open settings" and, in `⋯`,
   "Disconnect…". Page button "Add account". "Reconnect" when one isn't running. The module name is small print.
 - *Chats.* "Send with" (Enter / Ctrl+Enter), "Mark chats read when I see them" (on), "Show message previews in the list" (on). A third section, *Keyboard*, is
   the table below.
 
 ## First run and more accounts
 With nothing connected, one `LogosStateView` fills the app, with no empty panes. "Add account" opens Basecamp's chooser, then the protocol's settings app.
-Back here comes the connect dialog, then the Chats tab with "Loading chats…". With no chats yet it says "No chats yet", with "New chat" and every account's
-address with a copy button. A second account is the same button in Settings > Accounts, for the same or another protocol. From then on rows name their
+Back here comes the connect dialog, then the Chats tab with "Loading chats…". With no chats yet it says "No chats yet", with "New chat" and the address of every
+account that has one, with a copy button. A second account is the same button in Settings > Accounts, for the same or another protocol. From then on rows name their
 protocol. The settings app says so if its protocol allows only one account.
 
 ## States
