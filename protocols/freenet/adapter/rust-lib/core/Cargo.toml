@@ -1,0 +1,42 @@
+[package]
+name = "hurdling-cats-freenet"
+version = "0.0.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "What hurdling_cats_freenet_module does, without Logos."
+
+[workspace]
+
+[dependencies]
+blake3 = "1"
+bs58 = "0.5"
+ciborium = "0.2"
+ed25519-dalek = "2.1.1"
+freenet-migrate = "0.8"
+freenet-scaffold = "0.2.2"
+freenet-stdlib = { version = "0.12.4", features = ["contract", "net"] }
+futures-util = "0.3"
+hex = "0.4"
+hurdling-cats-interface = { path = "../interface" }
+# SQLCipher with Rust's own crypto, so that no OpenSSL is linked. As for Signal.
+libsqlite3-sys = { version = "0.36", features = ["bundled-sqlcipher-custom-crypto"] }
+rand = "0.8"
+# Exactly the version whose rules river/room_contract.wasm enforces.
+river-core = { version = "=0.8.0", features = ["ecies-randomized", "ecies-client", "invitation", "mentions", "migration", "pq-kem-randomized"] }
+rusqlite = { git = "https://github.com/whisperfish/rusqlite", rev = "2a42b3354c9194700d08aa070f70a131a470e7dc" }
+secret-service = { version = "6", default-features = false, features = ["rt-tokio", "crypto-rust"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+# The one freenet-stdlib has, for the type of its connection.
+tokio-tungstenite = { version = "0.27", default-features = false, features = ["connect", "handshake"] }
+
+[dev-dependencies]
+hurdling-cats-interface = { path = "../interface", features = ["conformance"] }
+
+[patch.crates-io]
+libsqlite3-sys = { version = "0.36.0", git = "https://github.com/whisperfish/rusqlite", rev = "2a42b3354c9194700d08aa070f70a131a470e7dc" }
+
+# River's signatures and key exchange are very slow without.
+[profile.dev.package."*"]
+opt-level = 2
