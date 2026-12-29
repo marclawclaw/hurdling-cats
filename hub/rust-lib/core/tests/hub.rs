@@ -112,6 +112,9 @@ impl Provider for Module {
     fn invite(&self, account: &str, conversation: &str, addresses: &[String]) -> Result<()> {
         self.mock()?.invite(account, conversation, addresses)
     }
+    fn invite_link(&self, account: &str, conversation: &str) -> Result<InviteLink> {
+        self.mock()?.invite_link(account, conversation)
+    }
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()> {
         self.mock()?.accept_invite(account, conversation)
     }
@@ -254,7 +257,7 @@ fn installed_adapters_are_not_connected_by_themselves() {
 fn merges_newest_first_and_routes_by_place() {
     let s = Setup::connected();
     let list = s.hub().conversations();
-    assert_eq!((s.listed(A), s.listed(B)), (8, 8));
+    assert_eq!((s.listed(A), s.listed(B)), (9, 9));
     assert!(list.windows(2).all(|w| w[0].conversation.activity_ms >= w[1].conversation.activity_ms));
     assert!(list.iter().all(|l| l.protocol == if l.place.module == A { "Aa" } else { "Bb" }));
 
@@ -293,9 +296,9 @@ fn adapter_events_become_the_hubs() {
 fn chats_are_opened_accepted_and_left() {
     let s = Setup::connected();
     let opened = s.hub().open_chat(A, ACCOUNT, "@carol:mock").unwrap();
-    eventually("opened", || s.listed(A) == 9);
+    eventually("opened", || s.listed(A) == 10);
     s.hub().leave(&opened).unwrap();
-    eventually("left", || s.listed(A) == 8);
+    eventually("left", || s.listed(A) == 9);
     s.hub().accept_invite(&place(A, "invite")).unwrap();
     s.hub().act(&place(A, "invite"), send("thanks")).unwrap();
     assert_eq!(s.hub().open_chat(A, ACCOUNT, "nonsense").unwrap_err().code, Code::Invalid);
@@ -304,13 +307,14 @@ fn chats_are_opened_accepted_and_left() {
 #[test]
 fn groups_are_made_and_people_invited() {
     let s = Setup::connected();
-    assert!(s.hub().adapters()[0].accounts[0].can_create_groups);
+    assert_eq!(s.hub().adapters()[0].accounts[0].new_groups, Invites::Addresses);
     let group = s.hub().create_group(B, ACCOUNT, "Vet visits").unwrap();
     assert_eq!((group.module.as_str(), group.account.as_str()), (B, ACCOUNT));
     eventually("listed", || {
-        s.hub().conversations().iter().any(|l| l.place == group && l.conversation.name == "Vet visits" && l.conversation.can_invite)
+        let listed = |l: &Listed| l.conversation.name == "Vet visits" && l.conversation.invites == Invites::Addresses;
+        s.hub().conversations().iter().any(|l| l.place == group && listed(l))
     });
-    assert_eq!(s.listed(A), 8);
+    assert_eq!(s.listed(A), 9);
 
     let invite = |addresses: &[&str]| s.hub().invite(&group, &addresses.iter().map(|a| a.to_string()).collect::<Vec<_>>());
     assert_eq!(invite(&["@carol:mock", "nonsense"]).unwrap_err().code, Code::Invalid);
@@ -322,6 +326,18 @@ fn groups_are_made_and_people_invited() {
 }
 
 #[test]
+fn a_link_is_made_with_every_call() {
+    let s = Setup::connected();
+    let link = |at: &Place| s.hub().invite_link(at);
+    let one = link(&place(A, "street")).unwrap();
+    assert!(one.link.starts_with("https://") && !one.note.is_empty());
+    assert_ne!(link(&place(A, "street")).unwrap().link, one.link);
+    assert_eq!(link(&place(A, "direct")).unwrap_err().code, Code::NotPossible);
+    assert_eq!(link(&place(A, "group")).unwrap_err().code, Code::NotPossible);
+    assert_eq!(link(&place("other", "group")).unwrap_err().code, Code::NotFound);
+}
+
+#[test]
 fn pinned_come_first_and_marks_survive_a_restart() {
     let mut s = Setup::connected();
     // A group: a direct chat shares its mark with others.
@@ -330,7 +346,7 @@ fn pinned_come_first_and_marks_survive_a_restart() {
     s.hub().set_mark(&last, mark).unwrap();
     s.restart();
     assert_eq!(s.hub().adapters().len(), 2);
-    eventually("both are back", || s.hub().conversations().len() == 16);
+    eventually("both are back", || s.hub().conversations().len() == 18);
     let first = s.hub().conversations().remove(0);
     assert_eq!((first.place, first.mark), (last.clone(), Mark { pinned: true, muted: true, name: Some("Mum".into()) }));
 
@@ -391,7 +407,7 @@ fn a_hanging_adapter_delays_nobody() {
         let calls: Vec<_> = (0..8).map(|_| scope.spawn(|| s.hub().window(&place(A, "direct"), None, 5))).collect();
         std::thread::sleep(Duration::from_millis(50));
         prompt(|| s.hub().adapters());
-        prompt(|| assert_eq!(s.hub().conversations().len(), 16));
+        prompt(|| assert_eq!(s.hub().conversations().len(), 18));
         prompt(|| s.hub().window(&place(B, "direct"), None, 5)).unwrap();
         prompt(|| s.hub().act(&place(B, "direct"), send("quick"))).unwrap();
         eventually("b's list goes on", || s.preview(&place(B, "direct")).as_deref() == Some("quick"));
@@ -413,7 +429,7 @@ fn a_misbehaving_adapter_breaks_only_itself() {
     *s.a.unreadable.lock().unwrap() = true;
     assert_eq!(s.hub().window(&place(A, "direct"), None, 3).unwrap_err().code, Code::Failed);
     eventually("given up on", || s.state(A) == AdapterState::Incompatible);
-    assert_eq!((s.state(B), s.listed(B)), (AdapterState::Running, 8));
+    assert_eq!((s.state(B), s.listed(B)), (AdapterState::Running, 9));
 }
 
 #[test]
@@ -423,7 +439,7 @@ fn a_stopped_adapter_stays_listed_and_comes_back() {
     eventually("stopped", || s.state(A) == AdapterState::NotRunning);
     let gone = s.hub().adapters().remove(0);
     assert_eq!((gone.info.protocol.as_str(), gone.accounts.len()), ("Aa", 0));
-    assert_eq!((s.listed(A), s.listed(B)), (0, 8));
+    assert_eq!((s.listed(A), s.listed(B)), (0, 9));
     assert_eq!(s.hub().act(&place(A, "direct"), send("x")).unwrap_err().code, Code::Unavailable);
     s.hub().act(&place(B, "direct"), send("y")).unwrap();
 
@@ -432,7 +448,7 @@ fn a_stopped_adapter_stays_listed_and_comes_back() {
     assert_eq!((s.state(A), s.hub().adapters()[0].info.protocol.as_str()), (AdapterState::NotRunning, "Aa"));
 
     s.a.load("Aa two");
-    eventually("back", || s.state(A) == AdapterState::Running && s.listed(A) == 8);
+    eventually("back", || s.state(A) == AdapterState::Running && s.listed(A) == 9);
     assert_eq!(s.hub().adapters()[0].info.protocol, "Aa two");
     s.events.lock().unwrap().clear();
     s.a.mock().unwrap().receive(ACCOUNT, "direct", "@alice:mock", "again").unwrap();
@@ -445,7 +461,7 @@ fn an_adapter_that_stopped_without_saying_so_is_noticed() {
     *s.a.down.lock().unwrap() = true;
     eventually("noticed", || s.state(A) == AdapterState::NotRunning);
     *s.a.down.lock().unwrap() = false;
-    eventually("back", || s.state(A) == AdapterState::Running && s.listed(A) == 8);
+    eventually("back", || s.state(A) == AdapterState::Running && s.listed(A) == 9);
 }
 
 #[test]
@@ -454,7 +470,7 @@ fn disconnecting_forgets_the_adapter_and_keeps_its_marks() {
     let mark = Mark { pinned: true, ..Mark::default() };
     s.hub().set_mark(&place(A, "direct"), mark.clone()).unwrap();
     s.hub().disconnect_adapter(A).unwrap();
-    assert_eq!((s.hub().adapters().len(), s.listed(A), s.listed(B)), (1, 0, 8));
+    assert_eq!((s.hub().adapters().len(), s.listed(A), s.listed(B)), (1, 0, 9));
     assert_eq!(s.hub().act(&place(A, "direct"), send("x")).unwrap_err().code, Code::NotFound);
     eventually("nobody listens", || s.a.listeners.lock().unwrap().is_empty());
     s.restart();
@@ -475,7 +491,7 @@ fn a_chat_can_be_marked_unread_whatever_its_protocol() {
         eventually("marked", || marked(&s, p));
     }
     s.restart();
-    eventually("both are back", || s.hub().conversations().len() == 16);
+    eventually("both are back", || s.hub().conversations().len() == 18);
     for p in &both {
         assert!(marked(&s, p), "{p:?} after a restart");
         s.hub().act(p, Action::MarkUnread { on: false }).unwrap();
@@ -510,7 +526,7 @@ fn a_direct_chats_mark_belongs_to_the_person() {
     let find = |s: &Setup, id: &str| s.hub().conversations().into_iter().find(|l| l.place == place(A, id)).unwrap();
     s.hub().set_mark(&place(A, "ended"), Mark { pinned: true, muted: false, name: Some("Al".into()) }).unwrap();
     s.restart();
-    eventually("both are back", || s.hub().conversations().len() == 16);
+    eventually("both are back", || s.hub().conversations().len() == 18);
     // Another chat with the same person has it all, and the same person elsewhere has none of it.
     assert_eq!(find(&s, "direct").mark, Mark { pinned: true, muted: false, name: Some("Al".into()) });
     assert_eq!(s.hub().people(), [Person { module: A.into(), address: "@alice:mock".into(), name: "Al".into() }]);

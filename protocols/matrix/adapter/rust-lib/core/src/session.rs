@@ -372,7 +372,13 @@ impl Session {
             ),
             Link::Online => AccountState::Online,
         };
-        Account { id: self.id.clone(), address: self.id.clone(), name: self.name.lock().unwrap().clone(), state, can_create_groups: true }
+        Account {
+            id: self.id.clone(),
+            address: self.id.clone(),
+            name: self.name.lock().unwrap().clone(),
+            state,
+            new_groups: Invites::Addresses,
+        }
     }
 
     pub fn conversations(&self) -> Vec<Conversation> {
@@ -890,7 +896,7 @@ impl Session {
             return Err(nobody());
         }
         let (at, room, row) = self.find(conversation)?;
-        if at.root.is_some() || !row.conversation.can_invite {
+        if at.root.is_some() || row.conversation.invites != Invites::Addresses {
             return Err(nobody());
         }
         let invalid = |a: &str, why: &str| Error::new(Code::Invalid, format!("{a} can't be invited: {why}"));
@@ -915,6 +921,13 @@ impl Session {
             }
             if refused.is_empty() { Ok(()) } else { Err(failed(format!("Not invited: {}", refused.join("; ")))) }
         })
+    }
+
+    pub fn invite_link(&self, conversation: &str) -> Result<InviteLink> {
+        if self.joinable(conversation).is_none() {
+            self.find(conversation)?;
+        }
+        Err(impossible("Matrix has no invitation links. Invite people by address."))
     }
 
     pub fn accept_invite(&self, conversation: &str) -> Result<()> {
@@ -1625,7 +1638,7 @@ impl Session {
                 activity_ms: activity.map_or(if invited && otherwise == 0 { now_ms() } else { otherwise }, |t| t.0.into()),
                 preview,
                 state,
-                can_invite: joined && !direct && !room.is_tombstoned() && may_invite,
+                invites: if joined && !direct && !room.is_tombstoned() && may_invite { Invites::Addresses } else { Invites::None },
             },
             rights: Rights {
                 write: joined && !room.is_tombstoned() && may_write,

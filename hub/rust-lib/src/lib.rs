@@ -31,11 +31,12 @@ pub trait HurdlingCatsModule: Send + Sync + 'static {
     /// An empty `before` asks for the newest messages.
     fn window(&self, place: String, before: String, limit: i64) -> String;
     fn act(&self, place: String, action: String) -> String;
-    /// This and the next four wait for the network, for up to a minute.
+    /// This and the next five wait for the network, for up to a minute.
     fn open_chat(&self, module: String, account: String, address: String) -> String;
     fn create_group(&self, module: String, account: String, name: String) -> String;
     /// The addresses are a JSON list.
     fn invite(&self, place: String, addresses: String) -> String;
+    fn invite_link(&self, place: String) -> String;
     fn accept_invite(&self, place: String) -> String;
     fn leave(&self, place: String) -> String;
     fn set_mark(&self, place: String, mark: String) -> String;
@@ -142,6 +143,10 @@ impl HurdlingCatsModule for Module {
 
     fn invite(&self, at: String, addresses: String) -> String {
         self.answer(|h| h.invite(&place(&at)?, &argument::<Vec<String>>(&addresses)?))
+    }
+
+    fn invite_link(&self, at: String) -> String {
+        self.answer(|h| h.invite_link(&place(&at)?))
     }
 
     fn accept_invite(&self, at: String) -> String {

@@ -92,7 +92,7 @@ took
 if [[ ${GROUP:-} ]]; then
   echo "-- group"
   group=$(ok alice create_group "$(str $A)" "$(str "${address[alice]}")" '"Cats"' | jq -r 'if type == "object" then .conversation else . end')
-  until_true 60 "group made" "any(.[]; .place.conversation == \"$group\" and .conversation.can_invite)" chats alice
+  until_true 60 "group made" "any(.[]; .place.conversation == \"$group\" and .conversation.invites == \"addresses\")" chats alice
   ok alice invite "$(place alice "$group")" "$(jq -nc --arg b "${address[bob]}" '[$b] | tojson')" >/dev/null
   members() { ask alice members "$(place alice "$group")"; }
   until_true 60 "bob joining" 'any(.[]; .name // "" | contains("(joining"))' members

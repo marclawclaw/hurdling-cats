@@ -327,6 +327,10 @@ impl Hub {
         self.link(&place.module)?.call(|p| p.invite(&place.account, &place.conversation, addresses))
     }
 
+    pub fn invite_link(&self, place: &Place) -> Result<InviteLink> {
+        self.link(&place.module)?.call(|p| p.invite_link(&place.account, &place.conversation))
+    }
+
     pub fn accept_invite(&self, place: &Place) -> Result<()> {
         self.link(&place.module)?.call(|p| p.accept_invite(&place.account, &place.conversation))
     }

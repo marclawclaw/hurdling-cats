@@ -75,7 +75,7 @@ say bob "hello from the tortoiseshell"; reads alice "hello from the tortoiseshel
 
 echo "-- a group"
 group=$(ok alice create_group "$(str $A)" '"@alice:localhost"' '"Marmalades"' | jq -r 'if type == "object" then .conversation else . end')
-until_true "alice has the group" "any(.[]; .place.conversation == \"$group\" and .conversation.can_invite)" ask alice conversations
+until_true "alice has the group" "any(.[]; .place.conversation == \"$group\" and .conversation.invites == \"addresses\")" ask alice conversations
 ok alice invite "$(place alice "$group")" "$(jq -nc '["@bob:localhost"] | tojson')" >/dev/null
 until_true "bob is invited to it" "any(.[]; .place.conversation == \"$group\" and .conversation.state.type == \"invited\")" ask bob conversations
 

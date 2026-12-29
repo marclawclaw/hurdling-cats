@@ -6,8 +6,8 @@
 //! - `connect_adapter(module)`, `disconnect_adapter(module)`: `null`
 //! - `conversations()`: `Vec<Listed>`, pinned first, then newest first
 //! - `spaces()`: `Vec<ListedSpace>`, by adapter and account, each in its protocol's order
-//! - `members(place)`, `window(place, before, limit)`, `act(place, action)`, `accept_invite(place)`,
-//!   `leave(place)`: as in the contract, with a `Place` as JSON for the account and conversation. `MarkUnread`
+//! - `members(place)`, `window(place, before, limit)`, `act(place, action)`, `invite_link(place)`,
+//!   `accept_invite(place)`, `leave(place)`: as in the contract, with a `Place` as JSON for the account and conversation. `MarkUnread`
 //!   always works: what the protocol can't keep, the hub does
 //! - `open_chat(module, account, address)`, `create_group(module, account, name)`: `Place`
 //! - `invite(place, addresses)`: as in the contract, with a JSON list of at least one address

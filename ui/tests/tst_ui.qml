@@ -629,8 +629,8 @@ TestCase {
     // With two accounts that can make groups and one that can't.
     function groups() {
         bridge.adapterList = ["one", "two", "three"].map(m => bridge.adapter(m))
-        bridge.adapterList[1].accounts[0].can_create_groups = true
-        bridge.adapterList[2].accounts[0].can_create_groups = true
+        bridge.adapterList[1].accounts[0].new_groups = "addresses"
+        bridge.adapterList[2].accounts[0].new_groups = "addresses"
         bridge.adapterList[2].info.address_hint = "@three"
         bridge.event("adapters_changed")
     }
@@ -761,7 +761,7 @@ TestCase {
     }
 
     function test_people_are_invited_from_the_details() {
-        bridge.chatList[1].conversation.can_invite = true
+        bridge.chatList[1].conversation.invites = "addresses"
         bridge.event("conversations_changed")
         open(0)
         app.store.showPanel("details")

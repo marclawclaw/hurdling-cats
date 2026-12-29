@@ -12,7 +12,7 @@ LogosDialog {
     required property var store
     readonly property var from: picker.from
     readonly property bool canMakeGroups: store.adapters.some(function (a) {
-        return a.accounts.some(function (x) { return x.can_create_groups })
+        return a.accounts.some(function (x) { return x.new_groups !== "none" })
     })
     property bool busy: false
     property string error: ""

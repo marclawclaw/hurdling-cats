@@ -2,7 +2,7 @@
 
 use hurdling_cats_interface::conformance::{self as suite, Check};
 use hurdling_cats_interface::contract::*;
-use hurdling_cats_interface::mock::{ACCOUNT, Mock};
+use hurdling_cats_interface::mock::{ACCOUNT, Config, Mock};
 use hurdling_cats_interface::{Can, Message, Older, Sender, Window};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -33,6 +33,10 @@ enum Fault {
     InvitesUnoffered,
     InvitesTheGoodOnes,
     HidesTheBadAddress,
+    LinksUnoffered,
+    InvitesOtherwise,
+    RepeatsALink,
+    HidesWhatALinkMeans,
 }
 
 struct Broken {
@@ -51,7 +55,11 @@ impl Provider for Broken {
 
     fn accounts(&self) -> Result<Vec<Account>> {
         let mut all = self.mock.accounts()?;
-        all.iter_mut().for_each(|a| a.can_create_groups = self.fault != Fault::MakesUnofferedGroups);
+        match self.fault {
+            Fault::MakesUnofferedGroups => all.iter_mut().for_each(|a| a.new_groups = Invites::None),
+            Fault::InvitesOtherwise => all.iter_mut().for_each(|a| a.new_groups = Invites::Link),
+            _ => {}
+        }
         Ok(all)
     }
 
@@ -65,7 +73,7 @@ impl Provider for Broken {
         }
         match self.fault {
             Fault::MakesChannels => all.iter_mut().filter(|c| c.name == "conformance").for_each(|c| c.kind = Kind::Channel),
-            Fault::InvitesUnoffered => all.iter_mut().for_each(|c| c.can_invite = false),
+            Fault::InvitesUnoffered => all.iter_mut().for_each(|c| c.invites = Invites::None),
             Fault::HidesAChannel => all.retain(|c| c.id != "general"),
             Fault::NamesByAddress => all.iter_mut().for_each(|c| c.name = c.peer.clone().unwrap_or_default()),
             Fault::ListsThreads => {
@@ -174,6 +182,16 @@ impl Provider for Broken {
         }
     }
 
+    fn invite_link(&self, account: &str, conversation: &str) -> Result<InviteLink> {
+        let link = self.mock.invite_link(account, conversation);
+        match self.fault {
+            Fault::LinksUnoffered => Ok(InviteLink { link: "x".into(), note: "x".into() }),
+            Fault::RepeatsALink => link.map(|l| InviteLink { link: "x".into(), ..l }),
+            Fault::HidesWhatALinkMeans => link.map(|l| InviteLink { note: "".into(), ..l }),
+            _ => link,
+        }
+    }
+
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()> {
         self.mock.accept_invite(account, conversation)
     }
@@ -183,9 +201,17 @@ impl Provider for Broken {
     }
 }
 
+fn with_links() -> Mock {
+    Mock::new(Config { invites: Invites::Link, ..Config::default() })
+}
+
 #[test]
 fn the_mock_passes() {
-    let mock = Mock::default();
+    passes(Mock::default());
+    passes(with_links());
+}
+
+fn passes(mock: Mock) {
     assert_eq!(suite::reading(&mock), Ok(()));
     for conversation in ["direct", "group", "general"] {
         assert_eq!(suite::sending(&mock, ACCOUNT, conversation), Ok(()));
@@ -196,8 +222,12 @@ fn the_mock_passes() {
 }
 
 fn caught(fault: Fault, check: impl Fn(&dyn Provider) -> Check, saying: &str) {
-    assert_eq!(check(&Mock::default()), Ok(()));
-    let error = check(&Broken { mock: Mock::default(), fault }).expect_err(saying);
+    caught_in(Mock::default, fault, check, saying);
+}
+
+fn caught_in(mock: fn() -> Mock, fault: Fault, check: impl Fn(&dyn Provider) -> Check, saying: &str) {
+    assert_eq!(check(&mock()), Ok(()));
+    let error = check(&Broken { mock: mock(), fault }).expect_err(saying);
     assert!(error.contains(saying), "wanted {saying:?} in {error:?}");
 }
 
@@ -229,6 +259,7 @@ catches! {
     makes_unoffered_groups: MakesUnofferedGroups, refused_groups, "wanted NotPossible, but it succeeded";
     invites_unoffered: InvitesUnoffered, refused_groups, "which it doesn't offer";
     hides_the_bad_address: HidesTheBadAddress, refused_groups, "which address is bad";
+    links_unoffered: LinksUnoffered, refused_groups, "invite_link, which it doesn't offer";
 }
 
 #[test]
@@ -251,6 +282,17 @@ fn invites_the_good_ones() {
 #[test]
 fn makes_channels() {
     caught(Fault::MakesChannels, |p| suite::group(p, ACCOUNT), "made Channel");
+}
+
+#[test]
+fn invites_to_a_new_group_otherwise_than_the_account_says() {
+    caught(Fault::InvitesOtherwise, |p| suite::group(p, ACCOUNT), "the account says Link, the group Addresses");
+}
+
+#[test]
+fn links_that_say_too_little() {
+    caught_in(with_links, Fault::RepeatsALink, |p| suite::group(p, ACCOUNT), "the same link twice");
+    caught_in(with_links, Fault::HidesWhatALinkMeans, |p| suite::group(p, ACCOUNT), "no note");
 }
 
 macro_rules! catches_sending {

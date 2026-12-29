@@ -190,6 +190,9 @@ impl Provider for Patient<'_> {
     fn invite(&self, account: &str, conversation: &str, addresses: &[String]) -> Result<()> {
         self.0.invite(account, conversation, addresses)
     }
+    fn invite_link(&self, account: &str, conversation: &str) -> Result<InviteLink> {
+        self.0.invite_link(account, conversation)
+    }
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()> {
         self.0.accept_invite(account, conversation)
     }

@@ -91,6 +91,10 @@ impl Provider for Ipc {
         self.ask(NETWORK, |c, f| c.invite_async_with_timeout(account, conversation, &addresses, NETWORK, f))
     }
 
+    fn invite_link(&self, account: &str, conversation: &str) -> Result<InviteLink> {
+        self.ask(NETWORK, |c, f| c.invite_link_async_with_timeout(account, conversation, NETWORK, f))
+    }
+
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()> {
         self.ask(NETWORK, |c, f| c.accept_invite_async_with_timeout(account, conversation, NETWORK, f))
     }

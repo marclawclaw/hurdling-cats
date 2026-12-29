@@ -1,7 +1,7 @@
 //! The mock adapter as a Logos module: `chat_provider`, plus controls for tests. Anyone may call
 //! either, so never load it beside anything real.
 
-use hurdling_cats_interface::contract::{self, Action, Provider, Result};
+use hurdling_cats_interface::contract::{self, Action, Invites, Provider, Result};
 use hurdling_cats_interface::mock::{Config, Event, Mock};
 use serde_json::Value;
 use std::time::Duration;
@@ -20,6 +20,7 @@ impl Default for Module {
                 address: "@me:mock2".into(),
                 settings_app: "hurdling_cats_mock2_ui".into(),
                 marks_unread: false,
+                invites: Invites::Link,
             };
         }
         let mock = Mock::new(config);
@@ -88,6 +89,10 @@ impl HurdlingCatsMockModule for Module {
 
     fn invite(&mut self, account: String, conversation: String, addresses_json: String) -> String {
         contract::write(contract::argument(&addresses_json).and_then(|all: Vec<String>| self.0.invite(&account, &conversation, &all)))
+    }
+
+    fn invite_link(&mut self, account: String, conversation: String) -> String {
+        contract::write(self.0.invite_link(&account, &conversation))
     }
 
     fn accept_invite(&mut self, account: String, conversation: String) -> String {

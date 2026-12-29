@@ -448,7 +448,7 @@ fn groups() {
 
     let made = a.create_group(ME, " Dogs ").unwrap();
     let group = find(&a, &made);
-    assert_eq!((group.name.as_str(), group.kind, group.can_invite), ("Dogs", Kind::Group, true));
+    assert_eq!((group.name.as_str(), group.kind, group.invites), ("Dogs", Kind::Group, Invites::Addresses));
     let invite = |to: &str, addresses: &[&str]| a.invite(ME, to, &addresses.iter().map(|a| a.to_string()).collect::<Vec<_>>());
     let bad = invite(&made, &[BOB, "bob"]).unwrap_err();
     assert!(bad.code == Code::Invalid && bad.message.starts_with("bob "), "{bad:?}");
@@ -466,7 +466,7 @@ fn groups() {
     invite("group", &[EVE, BOB]).unwrap();
     assert_eq!(fake.added.lock().unwrap()[1..], [[BOB]]);
     for chat in ["direct", "old"] {
-        assert!(!find(&a, chat).can_invite);
+        assert_eq!(find(&a, chat).invites, Invites::None);
         assert_eq!(invite(chat, &[CAT]).unwrap_err().code, Code::NotPossible);
     }
 }
@@ -477,7 +477,7 @@ fn nobody_can_be_invited_to_a_group_that_a_restart_ended() {
     fake.add("over", Convo { group: true, history_only: true, ..Default::default() });
     let (a, _) = open(&fake, &dir("over"));
     until("listed", || a.conversations(ME).unwrap().iter().any(|c| c.id == "over"));
-    assert!(!find(&a, "over").can_invite);
+    assert_eq!(find(&a, "over").invites, Invites::None);
     assert_eq!(a.invite(ME, "over", &[CAT.into()]).unwrap_err().code, Code::NotPossible);
 }
 

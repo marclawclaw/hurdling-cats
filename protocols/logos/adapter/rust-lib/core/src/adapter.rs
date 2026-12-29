@@ -342,7 +342,7 @@ impl State {
             marked_unread: false,
             activity_ms,
             preview,
-            can_invite: c.info.group && !c.info.history_only,
+            invites: if c.info.group && !c.info.history_only { Invites::Addresses } else { Invites::None },
         }
     }
 
@@ -355,7 +355,13 @@ impl State {
     fn accounts(&self) -> Vec<Account> {
         self.address
             .iter()
-            .map(|a| Account { id: a.clone(), address: a.clone(), name: self.name(a), state: self.connection(), can_create_groups: true })
+            .map(|a| Account {
+                id: a.clone(),
+                address: a.clone(),
+                name: self.name(a),
+                state: self.connection(),
+                new_groups: Invites::Addresses,
+            })
             .collect()
     }
 
@@ -953,7 +959,7 @@ impl Provider for Adapter {
         let missing = {
             let s = self.inner.lock();
             let c = s.conv(account, conversation)?;
-            if !s.conversation(c).can_invite {
+            if s.conversation(c).invites != Invites::Addresses {
                 return Err(not_possible("nobody can be invited to this chat"));
             }
             let mut missing = Vec::new();
@@ -975,6 +981,11 @@ impl Provider for Adapter {
             self.job(Job::Sync);
         }
         Ok(())
+    }
+
+    fn invite_link(&self, account: &str, conversation: &str) -> Result<InviteLink> {
+        self.inner.lock().conv(account, conversation)?;
+        Err(not_possible("Logos Chat has no invitation links: invite people by address"))
     }
 
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()> {

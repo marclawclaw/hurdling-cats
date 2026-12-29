@@ -1,8 +1,9 @@
 //! An in-memory `Provider` with a few seeded conversations, and controls that make it misbehave.
 //!
 //! One account, `ACCOUNT`. The conversations are `direct` (every `Sent`), `group` (more history
-//! than one window, every `Body`), `invite`, `archive` (read-only, older history gone), `ended`, and in the space
-//! `club` the channels `general` (a thread, a mention), `kittens` and `lobby` (not joined).
+//! than one window, every `Body`), `invite`, `archive` (read-only, older history gone), `ended`, `street`
+//! (invites with links), and in the space `club` the channels `general` (a thread, a mention), `kittens`
+//! and `lobby` (not joined).
 
 use crate::contract::*;
 use crate::{Body, Can, Message, Older, Quote, Reaction, Sender, Sent, Thread, Window};
@@ -21,11 +22,19 @@ pub struct Config {
     pub settings_app: String,
     /// Whether the protocol has `MarkUnread`.
     pub marks_unread: bool,
+    /// How people are invited to its groups, `street` excepted.
+    pub invites: Invites,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { protocol: "Mock".into(), address: "@me:mock".into(), settings_app: "hurdling_cats_mock_ui".into(), marks_unread: true }
+        Config {
+            protocol: "Mock".into(),
+            address: "@me:mock".into(),
+            settings_app: "hurdling_cats_mock_ui".into(),
+            marks_unread: true,
+            invites: Invites::Addresses,
+        }
     }
 }
 
@@ -71,6 +80,7 @@ struct Conv {
     mentions: u32,
     marked_unread: bool,
     pruned: bool,
+    invites_by_link: bool,
     /// The conversation and message a thread hangs from.
     parent: Option<(String, String)>,
 }
@@ -279,6 +289,17 @@ impl State {
         }
     }
 
+    fn invites(&self, c: &Conv) -> Invites {
+        let ours = c.kind == Kind::Group && c.state == ConversationState::Joined && c.parent.is_none();
+        if !ours {
+            Invites::None
+        } else if c.invites_by_link {
+            Invites::Link
+        } else {
+            self.config.invites
+        }
+    }
+
     /// Where a new send ends up, using up `fail_next`.
     fn outcome(&mut self) -> Sent {
         match self.fail_next.take() {
@@ -391,10 +412,6 @@ fn can(c: &Conv, r: &Row) -> Vec<Can> {
     can
 }
 
-fn can_invite(c: &Conv) -> bool {
-    c.kind == Kind::Group && c.state == ConversationState::Joined && c.parent.is_none()
-}
-
 fn react(reactions: &mut Vec<Reaction>, emoji: String, on: bool) {
     let i = reactions.iter().position(|r| r.emoji == emoji).unwrap_or_else(|| {
         reactions.push(Reaction { emoji, count: 0, mine: false });
@@ -439,7 +456,7 @@ impl Provider for Mock {
             address: s.config.address.clone(),
             name: Some("Me".into()),
             state: AccountState::Online,
-            can_create_groups: true,
+            new_groups: s.config.invites,
         }])
     }
 
@@ -462,7 +479,7 @@ impl Provider for Mock {
                 marked_unread: c.marked_unread,
                 activity_ms: c.rows.last().map_or(c.created_ms, |r| r.timestamp_ms),
                 preview: c.rows.last().map(|r| preview(&r.body)),
-                can_invite: can_invite(c),
+                invites: s.invites(c),
             })
             .collect())
     }
@@ -574,7 +591,7 @@ impl Provider for Mock {
     fn invite(&self, account: &str, conversation: &str, addresses: &[String]) -> Result<()> {
         let mut s = self.answer();
         let at = s.index(account, conversation)?;
-        if !can_invite(&s.conversations[at]) {
+        if s.invites(&s.conversations[at]) != Invites::Addresses {
             return Err(not_possible());
         }
         if let Some(bad) = addresses.iter().find(|a| !is_person(a) || **a == s.config.address) {
@@ -590,6 +607,18 @@ impl Provider for Mock {
         drop(s);
         self.emit(&events);
         Ok(())
+    }
+
+    /// As long as River's can be.
+    fn invite_link(&self, account: &str, conversation: &str) -> Result<InviteLink> {
+        let mut s = self.answer();
+        let at = s.index(account, conversation)?;
+        if s.invites(&s.conversations[at]) != Invites::Link {
+            return Err(not_possible());
+        }
+        s.next_key += 1;
+        let link = format!("https://mock.invalid/#invitation={}{}", s.next_key, "KittensNap9".repeat(42));
+        Ok(InviteLink { link, note: "It lets one person in, whoever that is.".into() })
     }
 
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()> {
@@ -630,6 +659,7 @@ fn conv(id: &str, name: &str, kind: Kind, state: ConversationState, others: Vec<
         mentions: 0,
         marked_unread: false,
         pruned: false,
+        invites_by_link: false,
         parent: None,
     }
 }
@@ -728,6 +758,10 @@ fn seed(config: Config) -> State {
     kittens.rows.push(row(&mut s, Some(&bob), Body::text("Six weeks old today")));
     let lobby = conv("lobby", "lobby", Kind::Channel, ConversationState::Joinable, Vec::new());
 
-    s.conversations = vec![direct, group, invite, archive, ended, general, feeding, kittens, lobby];
+    let mut street = conv("street", "Street party", Kind::Group, ConversationState::Joined, vec![bob.clone()]);
+    street.rows.push(row(&mut s, Some(&bob), Body::text("Who else is coming?")));
+    street.invites_by_link = true;
+
+    s.conversations = vec![direct, group, invite, archive, ended, general, feeding, kittens, lobby, street];
     s
 }

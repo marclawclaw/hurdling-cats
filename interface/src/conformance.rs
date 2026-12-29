@@ -218,6 +218,7 @@ pub fn not_found(p: &dyn Provider) -> Check {
     expect_code(p.open_chat(UNKNOWN, UNKNOWN), nf, "open_chat on an unknown account")?;
     expect_code(p.create_group(UNKNOWN, "conformance"), nf, "create_group on an unknown account")?;
     expect_code(p.invite(UNKNOWN, UNKNOWN, &[UNKNOWN.into()]), nf, "invite on an unknown account")?;
+    expect_code(p.invite_link(UNKNOWN, UNKNOWN), nf, "invite_link on an unknown account")?;
     for a in p.accounts().context("accounts")? {
         let a = a.id.as_str();
         expect_code(p.members(a, UNKNOWN), nf, "members of an unknown conversation")?;
@@ -225,6 +226,7 @@ pub fn not_found(p: &dyn Provider) -> Check {
         expect_code(p.window(a, UNKNOWN, None, 1), nf, "window of an unknown conversation")?;
         expect_code(p.act(a, UNKNOWN, mark()), nf, "act in an unknown conversation")?;
         expect_code(p.invite(a, UNKNOWN, &[UNKNOWN.into()]), nf, "invite to an unknown conversation")?;
+        expect_code(p.invite_link(a, UNKNOWN), nf, "invite_link to an unknown conversation")?;
         expect_code(p.accept_invite(a, UNKNOWN), nf, "accept_invite of an unknown conversation")?;
         expect_code(p.leave(a, UNKNOWN), nf, "leave of an unknown conversation")?;
     }
@@ -253,7 +255,7 @@ pub fn closed_offer_nothing(p: &dyn Provider) -> Check {
 /// Groups are made and people invited only where that is offered, and not with a blank name or a bad address.
 pub fn refused_groups(p: &dyn Provider) -> Check {
     for a in p.accounts().context("accounts")? {
-        if a.can_create_groups {
+        if a.new_groups != Invites::None {
             expect_code(p.create_group(&a.id, " "), Code::Invalid, "create_group with a blank name")?;
         } else {
             expect_code(p.create_group(&a.id, "conformance"), Code::NotPossible, "create_group, which the account doesn't offer")?;
@@ -262,7 +264,10 @@ pub fn refused_groups(p: &dyn Provider) -> Check {
     let all = everything(p)?;
     for (a, c) in &all {
         let what = format!("{a}/{}: invite", c.id);
-        if !c.can_invite {
+        if c.invites != Invites::Link {
+            expect_code(p.invite_link(a, &c.id), Code::NotPossible, &format!("{what}_link, which it doesn't offer"))?;
+        }
+        if c.invites != Invites::Addresses {
             expect_code(p.invite(a, &c.id, &[UNKNOWN.into()]), Code::NotPossible, &format!("{what}, which it doesn't offer"))?;
             continue;
         }
@@ -402,17 +407,22 @@ pub fn thread(p: &dyn Provider, account: &str, conversation: &str) -> Check {
 
 /// Where it is offered, a new group is ours alone, and people can be invited to it.
 pub fn group(p: &dyn Provider, account: &str) -> Check {
-    if !p.accounts().context("accounts")?.iter().any(|a| a.id == account && a.can_create_groups) {
-        return Ok(());
-    }
+    let accounts = p.accounts().context("accounts")?;
+    let Some(a) = accounts.iter().find(|a| a.id == account && a.new_groups != Invites::None) else { return Ok(()) };
     let id = p.create_group(account, "conformance").context("create_group, which the account offers")?;
     let listed = p.conversations(account).context("conversations")?.into_iter().find(|c| c.id == id);
     let c = listed.ok_or("create_group: the group is not listed")?;
     ensure!(c.kind == Kind::Group && c.state == ConversationState::Joined, "create_group: made {:?}, {:?}", c.kind, c.state);
-    ensure!(c.can_invite, "create_group: nobody can be invited to the group");
+    ensure!(c.invites == a.new_groups, "create_group: the account says {:?}, the group {:?}", a.new_groups, c.invites);
     let members = p.members(account, &id).context("members of a new group")?;
     ensure!(members.iter().all(|m| m.me), "create_group: others are in it already");
     refused_groups(p)?;
+    if c.invites == Invites::Link {
+        let link = || p.invite_link(account, &id).context("invite_link, which the group offers");
+        let (one, two) = (link()?, link()?);
+        ensure!(!one.link.is_empty() && !one.note.is_empty(), "invite_link: no link, or no note");
+        ensure!(one.link != two.link, "invite_link: the same link twice");
+    }
     p.leave(account, &id).context("leave the new group")
 }
 

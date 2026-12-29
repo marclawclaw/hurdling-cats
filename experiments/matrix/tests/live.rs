@@ -139,6 +139,9 @@ impl Provider for Settled<'_> {
     fn invite(&self, a: &str, c: &str, addresses: &[String]) -> Result<()> {
         self.0.adapter.invite(a, c, addresses)
     }
+    fn invite_link(&self, a: &str, c: &str) -> Result<InviteLink> {
+        self.0.adapter.invite_link(a, c)
+    }
     fn accept_invite(&self, a: &str, c: &str) -> Result<()> {
         self.0.adapter.accept_invite(a, c)
     }
@@ -542,7 +545,7 @@ fn a_message_the_server_refuses_and_a_room_that_may_only_be_read() {
     let news_row = until("the room to say it can only be read", || {
         bob.conversation(&news).filter(|c| matches!(c.state, ConversationState::ReadOnly(_)) && c.security.starts_with("Not encrypted"))
     });
-    assert!(!news_row.can_invite);
+    assert_eq!(news_row.invites, Invites::None);
     assert_eq!(bob.adapter.invite(&bob.me, &news, &["@carol:localhost".into()]).unwrap_err().code, Code::NotPossible);
     let heard = bob.see_text(&news, "hear ye");
     assert_eq!(heard.can, []);
@@ -892,7 +895,7 @@ fn a_new_group_and_being_put_out_of_it() {
     assert!(bad.code == Code::Invalid && bad.message.starts_with("carol "), "{bad:?}");
     assert_eq!(invite(&alice, &[&bob.me, &alice.me]).unwrap_err().code, Code::Invalid);
     let room = until("the group", || alice.conversation(&id).filter(|c| c.name == "Vet visits"));
-    assert_eq!((room.security.as_str(), room.kind, room.can_invite), ("End-to-end encrypted", Kind::Group, true));
+    assert_eq!((room.security.as_str(), room.kind, room.invites), ("End-to-end encrypted", Kind::Group, Invites::Addresses));
     assert!(bob.conversation(&id).is_none());
 
     // The server knows no @nobody, and those after them are invited all the same.
@@ -900,7 +903,7 @@ fn a_new_group_and_being_put_out_of_it() {
     assert!(refused.code == Code::Failed && refused.message.contains("@nobody:elsewhere.invalid"), "{refused:?}");
     assert!(!refused.message.contains(&bob.me), "{refused:?}");
     let invited = until("the invite", || bob.conversation(&id));
-    assert_eq!((invited.state, invited.can_invite), (ConversationState::Invited, false));
+    assert_eq!((invited.state, invited.invites), (ConversationState::Invited, Invites::None));
     bob.adapter.accept_invite(&bob.me, &room.id).unwrap();
     until("bob to be in", || alice.adapter.members(&alice.me, &room.id).unwrap().iter().any(|m| m.address == bob.me).then_some(()));
     // Bob is in, so only Carol is new.

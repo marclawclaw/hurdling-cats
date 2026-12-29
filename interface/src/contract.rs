@@ -16,7 +16,7 @@ use crate::{Message, Sender, Window};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// The contract's version. While it is 0.x, hub and adapter must agree on the first two numbers.
-pub const VERSION: &str = "0.3.0";
+pub const VERSION: &str = "0.4.0";
 
 /// The most messages one window holds. A larger `limit` is treated as this.
 pub const MAX_WINDOW: u32 = 200;
@@ -26,7 +26,8 @@ pub const MAX_THREADS: usize = 50;
 /// One protocol. Implemented by adapters, by the mock, and by the hub's calls to another module.
 ///
 /// Calls answer from what the adapter holds and do not wait for the network, `open_chat`, `create_group`,
-/// `invite`, `accept_invite` and `leave` excepted: give those a minute. Ids are the adapter's own and mean nothing to the hub.
+/// `invite`, `invite_link`, `accept_invite` and `leave` excepted: give those a minute. Ids are the adapter's own and mean
+/// nothing to the hub.
 pub trait Provider: Send + Sync {
     fn info(&self) -> Result<Info>;
     fn accounts(&self) -> Result<Vec<Account>>;
@@ -41,16 +42,21 @@ pub trait Provider: Send + Sync {
     /// `Send` answers with the new message's key, which is in the next window, and `Thread` with the
     /// thread's conversation id. The rest answer `None`.
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>>;
-    /// Starts or finds the direct chat with an address, or joins the room it names. Answers its id.
+    /// Starts or finds the direct chat with an address, or joins the room it names. Answers its id. Where
+    /// `Info::address_hint` says so it also takes an invitation, which is a secret: never logged or put in an error.
     fn open_chat(&self, account: &str, address: &str) -> Result<String>;
     /// Makes a private group with only us in it, and answers its id. Others come in by invitation only, and it is
-    /// end-to-end encrypted where the protocol can. A blank name is `Invalid`. `NotPossible` without
-    /// `Account::can_create_groups`.
+    /// end-to-end encrypted where the protocol can. A blank name is `Invalid`. `NotPossible` where
+    /// `Account::new_groups` is `None`.
     fn create_group(&self, account: &str, name: &str) -> Result<String>;
     /// Invites people. All addresses are checked first, so `Invalid` means that nobody was invited, and its message names
     /// the bad one. Success means that the invitations were handed over, not that anyone joined. Whoever is in or invited
-    /// already is passed over, so asking again after a failure is safe. `NotPossible` without `Conversation::can_invite`.
+    /// already is passed over, so asking again after a failure is safe. `NotPossible` unless `Conversation::invites` is
+    /// `Addresses`.
     fn invite(&self, account: &str, conversation: &str, addresses: &[String]) -> Result<()>;
+    /// Makes an invitation that whoever has it can use, a new one with every call. A secret, like those `open_chat` takes.
+    /// `NotPossible` unless `Conversation::invites` is `Link`.
+    fn invite_link(&self, account: &str, conversation: &str) -> Result<InviteLink>;
     /// Also how a `Joinable` conversation is joined.
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()>;
     /// Also how an invite is declined.
@@ -72,12 +78,31 @@ pub struct Info {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
     pub id: String,
-    /// Our own address, as other people would type it.
+    /// Our own address, as other people would type it. Empty where the protocol has none for a person.
     pub address: String,
     pub name: Option<String>,
     pub state: AccountState,
-    /// Whether the protocol lets this account use `create_group`.
-    pub can_create_groups: bool,
+    /// How people are invited to a group made with `create_group`. `None` where the account can't make one.
+    pub new_groups: Invites,
+}
+
+/// How people can be invited to a conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Invites {
+    /// Not here, or not by us.
+    None,
+    /// With `invite`.
+    Addresses,
+    /// With `invite_link`.
+    Link,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteLink {
+    pub link: String,
+    /// What giving it away means, in the protocol's own words: "It lets one person in."
+    pub note: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,8 +139,8 @@ pub struct Conversation {
     pub activity_ms: u64,
     /// One line of the newest message.
     pub preview: Option<String>,
-    /// Whether we may `invite` people here.
-    pub can_invite: bool,
+    /// How we may invite people here.
+    pub invites: Invites,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

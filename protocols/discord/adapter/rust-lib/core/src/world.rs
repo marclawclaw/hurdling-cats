@@ -1132,7 +1132,7 @@ impl World {
             address: self.me.handle(),
             name: self.me.global_name.clone().filter(|n| *n != self.me.handle()),
             state: self.state.clone(),
-            can_create_groups: false,
+            new_groups: Invites::None,
         }]
     }
 
@@ -1181,7 +1181,7 @@ impl World {
             marked_unread: false,
             activity_ms: newest.as_ref().map_or(0, |m| m.timestamp_ms).max(activity),
             preview: newest.map(|m| preview(&m.body)),
-            can_invite: false,
+            invites: Invites::None,
         }
     }
 

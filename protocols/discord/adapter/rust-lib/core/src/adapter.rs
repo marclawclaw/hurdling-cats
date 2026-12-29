@@ -392,7 +392,7 @@ impl Provider for Adapter {
             address: k.user.handle(),
             name: k.user.global_name.clone(),
             state,
-            can_create_groups: false,
+            new_groups: Invites::None,
         };
         Ok(match &self.inner.lock().phase {
             Phase::Empty => vec![],
@@ -439,6 +439,11 @@ impl Provider for Adapter {
     fn invite(&self, account: &str, conversation: &str, _: &[String]) -> Result<()> {
         self.session(account)?.world(|w| w.place(conversation))?;
         Err(Error::new(Code::NotPossible, "People can't be invited to Discord chats from here."))
+    }
+
+    fn invite_link(&self, account: &str, conversation: &str) -> Result<InviteLink> {
+        self.session(account)?.world(|w| w.place(conversation))?;
+        Err(Error::new(Code::NotPossible, "Discord invitations can't be made from here."))
     }
 
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()> {

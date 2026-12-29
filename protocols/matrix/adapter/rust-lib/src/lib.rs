@@ -103,6 +103,10 @@ impl HurdlingCatsMatrixModule for Matrix {
         self.answer(HUB, |a| a.invite(&account, &conversation, &argument::<Vec<String>>(&addresses_json)?))
     }
 
+    fn invite_link(&self, account: String, conversation: String) -> String {
+        self.answer(HUB, |a| a.invite_link(&account, &conversation))
+    }
+
     fn accept_invite(&self, account: String, conversation: String) -> String {
         self.answer(HUB, |a| a.accept_invite(&account, &conversation))
     }
