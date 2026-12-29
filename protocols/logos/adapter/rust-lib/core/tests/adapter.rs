@@ -3,7 +3,7 @@
 use hurdling_cats_interface::contract::*;
 use hurdling_cats_interface::{conformance, Body, Older, Sent};
 use hurdling_cats_logos::chat::{self, Chat, Conversation as Convo, Fail, Member, Message};
-use hurdling_cats_logos::{Adapter, Events};
+use hurdling_cats_logos::{Adapter, Events, Waits};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -33,6 +33,9 @@ struct Fake {
     deaf: AtomicU64,
     /// The network node has not started. chat_module loses what it is asked to send, and says it went well.
     starting: AtomicBool,
+    offline: AtomicBool,
+    /// When each message was handed over.
+    sent_at: Mutex<Vec<Instant>>,
     clock: AtomicU64,
 }
 
@@ -86,6 +89,7 @@ impl Chat for Fake {
         let state = match self.held.lock().unwrap().running {
             false => "stopped",
             true if self.starting.load(Ordering::Relaxed) => "initialising",
+            true if self.offline.load(Ordering::Relaxed) => "offline",
             true => "online",
         };
         Ok(chat::Status { delivery_state: state.into(), detail: String::new() })
@@ -130,6 +134,7 @@ impl Chat for Fake {
     }
     fn send(&self, id: &str, text: &str) -> chat::Result<()> {
         self.stall();
+        self.sent_at.lock().unwrap().push(Instant::now());
         if self.refuse.load(Ordering::Relaxed) {
             return Err(Fail::Refused("no".into()));
         }
@@ -205,9 +210,11 @@ fn fake() -> Arc<Fake> {
     fake
 }
 
+const SHORT: Waits = Waits { first_message: Duration::from_millis(300), offline: Duration::from_millis(300) };
+
 fn open(fake: &Arc<Fake>, dir: &std::path::Path) -> (Adapter, Arc<Heard>) {
     let heard = Arc::new(Heard::default());
-    let adapter = Adapter::open(dir, fake.clone(), heard.clone());
+    let adapter = Adapter::open(dir, fake.clone(), heard.clone(), SHORT);
     until("loaded", || adapter.conversations(ME).is_ok_and(|c| c.len() >= 3));
     (adapter, heard)
 }
@@ -360,7 +367,7 @@ fn unread_and_the_read_position_outlive_a_restart_and_no_text_is_saved() {
 fn starts_only_what_was_started_here_and_is_not_running() {
     let fake = Arc::new(Fake::default());
     let dir = dir("start");
-    let a = Adapter::open(&dir, fake.clone(), Arc::new(Heard::default()));
+    let a = Adapter::open(&dir, fake.clone(), Arc::new(Heard::default()), SHORT);
     until("stopped", || !a.settings().running);
     std::thread::sleep(Duration::from_millis(100));
     assert!(fake.held.lock().unwrap().inits.is_empty() && a.accounts().unwrap().is_empty());
@@ -372,10 +379,10 @@ fn starts_only_what_was_started_here_and_is_not_running() {
     // After a restart it starts again by itself, but leaves a running chat_module alone.
     drop(a);
     fake.held.lock().unwrap().running = false;
-    let a = Adapter::open(&dir, fake.clone(), Arc::new(Heard::default()));
+    let a = Adapter::open(&dir, fake.clone(), Arc::new(Heard::default()), SHORT);
     until("started again", || fake.held.lock().unwrap().inits.len() == 2);
     drop(a);
-    let a = Adapter::open(&dir, fake.clone(), Arc::new(Heard::default()));
+    let a = Adapter::open(&dir, fake.clone(), Arc::new(Heard::default()), SHORT);
     until("running", || a.settings().running);
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(fake.held.lock().unwrap().inits.len(), 2);
@@ -398,7 +405,7 @@ fn starts_again_soon_when_chat_module_was_not_ready() {
     std::fs::write(dir.join("state.json"), r#"{"preset":"logos.dev","since":0,"read":{}}"#).unwrap();
     fake.held.lock().unwrap().running = false;
     fake.deaf.store(3, Ordering::Relaxed);
-    let a = Adapter::open(&dir, fake.clone(), Arc::new(Heard::default()));
+    let a = Adapter::open(&dir, fake.clone(), Arc::new(Heard::default()), SHORT);
     until("the account to start", || a.accounts().unwrap().iter().any(|a| a.state == AccountState::Online));
     assert_eq!(fake.held.lock().unwrap().inits, ["logos.dev"]);
 }
@@ -460,4 +467,52 @@ fn nothing_is_started_with_anyone_before_the_network_is_there() {
     until("online", || a.accounts().unwrap()[0].state == AccountState::Online);
     a.open_chat(ME, EVE).unwrap();
     assert_eq!(chats(), before + 1);
+}
+
+#[test]
+fn the_first_message_waits_until_the_other_side_listens() {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir("first"));
+    let id = a.open_chat(ME, EVE).unwrap();
+    let opened = Instant::now();
+    let one = a.act(ME, &id, say("one", "r1")).unwrap().unwrap();
+    let two = a.act(ME, &id, say("two", "r2")).unwrap().unwrap();
+    assert_eq!(sent(&a, &id, &one), Sent::Queued);
+    until("handed over", || sent(&a, &id, &one) == Sent::HandedOff && sent(&a, &id, &two) == Sent::HandedOff);
+    assert!(fake.sent_at.lock().unwrap()[0] >= opened + Duration::from_millis(250));
+    let texts: Vec<String> = fake.messages(&id).unwrap().into_iter().map(|m| m.content).collect();
+    assert_eq!(texts, ["one", "two"]);
+
+    // A chat that has been there for a while doesn't wait.
+    let asked = Instant::now();
+    a.act(ME, "direct", say("now", "r3")).unwrap();
+    until("sent", || fake.sent_at.lock().unwrap().len() == 3);
+    assert!(asked.elapsed() < Duration::from_millis(250));
+}
+
+#[test]
+fn a_short_time_offline_is_connecting_and_does_not_stop_sending() {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir("offline"));
+    let state = || a.accounts().unwrap()[0].state.clone();
+    fake.offline.store(true, Ordering::Relaxed);
+    a.changed(None);
+    until("connecting", || state() == AccountState::Connecting);
+    a.act(ME, "direct", say("still goes", "r1")).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    a.changed(None);
+    until("offline", || matches!(state(), AccountState::Offline(_)));
+    fake.offline.store(false, Ordering::Relaxed);
+    a.changed(None);
+    until("online", || state() == AccountState::Online);
+}
+
+#[test]
+fn a_chat_without_its_first_message_says_so() {
+    let fake = fake();
+    fake.add("lost", Convo::default());
+    let (a, _) = open(&fake, &dir("lost"));
+    until("listed", || a.conversations(ME).unwrap().iter().any(|c| c.id == "lost"));
+    assert!(find(&a, "lost").preview.unwrap().contains("nothing arrived"));
+    assert_eq!(find(&a, "direct").preview, None);
 }

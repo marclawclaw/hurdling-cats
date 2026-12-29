@@ -26,6 +26,23 @@ const HUB_READS: Duration = Duration::from_secs(75);
 const SECURITY: &str = "End-to-end encrypted";
 const STOPPED: &str = "Logos Chat is stopped. Start it again in Logos Chat Settings.";
 
+/// How long to wait. Shorter in tests.
+#[derive(Clone, Copy)]
+pub struct Waits {
+    /// Between starting a chat and the first message in it. chat_module loses what is sent before the
+    /// other side listens in the new chat, and can't say when it does: that took 0.9 s when measured.
+    pub first_message: Duration,
+    /// Until "offline" is said. chat_module calls itself online when its node has started, and offline
+    /// until it has found others, which takes up to a minute and a half. Messages do go through then.
+    pub offline: Duration,
+}
+
+impl Default for Waits {
+    fn default() -> Waits {
+        Waits { first_message: Duration::from_secs(5), offline: Duration::from_secs(120) }
+    }
+}
+
 /// The contract's events, and the settings app's.
 pub trait Events: Send + Sync + 'static {
     fn accounts_changed(&self);
@@ -74,6 +91,8 @@ struct Conv {
     listed: bool,
     loaded: bool,
     created_ms: u64,
+    /// When we started this chat with somebody.
+    opened: Option<Instant>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -103,6 +122,9 @@ struct State {
     saved: Saved,
     address: Option<String>,
     delivery: chat::Status,
+    offline_since: Option<Instant>,
+    /// Offline for longer than it takes to find others.
+    offline_long: bool,
     reachable: bool,
     convs: HashMap<String, Conv>,
     outbox: Vec<Outgoing>,
@@ -130,6 +152,7 @@ struct Inner {
     chat: Arc<dyn Chat>,
     events: Arc<dyn Events>,
     file: File,
+    waits: Waits,
     state: Mutex<State>,
     /// Held while a direct chat is looked for and made, so two askers get one.
     opening: Mutex<()>,
@@ -214,6 +237,7 @@ impl State {
         match self.delivery.delivery_state.as_str() {
             "online" => AccountState::Online,
             "initialising" => AccountState::Connecting,
+            "offline" if !self.offline_long => AccountState::Connecting,
             "offline" => offline("no connection to the network"),
             "error" => offline("the network could not be started"),
             _ => AccountState::Attention(STOPPED.into()),
@@ -310,6 +334,9 @@ impl State {
             Body::Text { plain, .. } => Some(plain.lines().next().unwrap_or_default().chars().take(160).collect()),
             _ => None,
         });
+        // chat_module names whoever started a chat only with their first message, which it can lose.
+        let lost = timeline.is_empty() && !c.info.group && !c.info.history_only && c.info.peer.is_none();
+        let preview = preview.or_else(|| lost.then(|| "Somebody started this chat, but nothing arrived yet".into()));
         let newest = timeline.last().map_or(0, |m| m.timestamp_ms);
         let mut activity_ms = newest.max(c.info.last_activity_ms);
         if activity_ms == 0 && !c.info.history_only {
@@ -441,6 +468,8 @@ impl Inner {
         self.update(&[], |s| {
             s.reachable = true;
             s.delivery = status;
+            s.offline_since = (s.delivery.delivery_state == "offline").then(|| s.offline_since.unwrap_or_else(Instant::now));
+            s.offline_long = s.offline_since.is_some_and(|t| t.elapsed() >= self.waits.offline);
         });
         // A stopped module lists nothing, which says nothing about what there is.
         if stopped {
@@ -548,6 +577,14 @@ impl Inner {
     }
 
     fn send(&self, key: &str) {
+        let opened = {
+            let s = self.lock();
+            s.outbox.iter().find(|o| o.key == key).and_then(|o| s.convs.get(&o.conversation)?.opened)
+        };
+        // Here and not in a thread of its own, so that messages keep their order.
+        if let Some(opened) = opened {
+            std::thread::sleep(self.waits.first_message.saturating_sub(opened.elapsed()));
+        }
         let Some((conversation, text)) = ({
             let mut s = self.lock();
             s.outbox.iter_mut().find(|o| o.key == key && o.state == Out::Queued).map(|o| {
@@ -633,17 +670,20 @@ fn members(s: &State, c: &Conv) -> Vec<Sender> {
 
 impl Adapter {
     /// `dir` is where the adapter's own state goes. Returns at once; chat_module is read behind.
-    pub fn open(dir: &Path, chat: Arc<dyn Chat>, events: Arc<dyn Events>) -> Adapter {
+    pub fn open(dir: &Path, chat: Arc<dyn Chat>, events: Arc<dyn Events>, waits: Waits) -> Adapter {
         let (file, saved) = File::open(dir);
         let preset = saved.preset.clone();
         let inner = Arc::new(Inner {
             chat,
             events,
             file,
+            waits,
             state: Mutex::new(State {
                 saved,
                 address: None,
                 delivery: chat::Status::default(),
+                offline_since: None,
+                offline_long: false,
                 reachable: true,
                 convs: HashMap::new(),
                 outbox: Vec::new(),
@@ -938,7 +978,8 @@ impl Provider for Adapter {
         let id = self.inner.chat.create_direct(&peer).map_err(failed)?;
         self.inner.update(&[&id], |s| {
             let info = chat::Conversation { id: id.clone(), peer: Some(peer), ..Default::default() };
-            s.convs.entry(id.clone()).or_insert_with(|| Conv { info, created_ms: now_ms(), ..Conv::default() });
+            let c = s.convs.entry(id.clone()).or_insert_with(|| Conv { info, created_ms: now_ms(), ..Conv::default() });
+            c.opened = Some(Instant::now());
         });
         self.job(Job::Sync);
         Ok(id)

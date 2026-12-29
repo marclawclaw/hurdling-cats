@@ -56,7 +56,7 @@ impl HurdlingCatsLogosModule for Logos {
         std::thread::spawn(move || {
             // Before the adapter starts chat_module, so nothing it says first is missed.
             upstream::follow(Arc::downgrade(&cell));
-            let _ = cell.set(Adapter::open(Path::new(&dir), Arc::new(upstream::Module), Arc::new(Emit)));
+            let _ = cell.set(Adapter::open(Path::new(&dir), Arc::new(upstream::Module), Arc::new(Emit), Default::default()));
         });
     }
 

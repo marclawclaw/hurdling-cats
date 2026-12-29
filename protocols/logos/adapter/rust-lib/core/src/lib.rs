@@ -7,4 +7,4 @@ mod adapter;
 pub mod chat;
 mod saved;
 
-pub use adapter::{Adapter, Events, Group, Settings, PRESETS};
+pub use adapter::{Adapter, Events, Group, Settings, Waits, PRESETS};
