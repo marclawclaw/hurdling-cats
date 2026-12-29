@@ -49,6 +49,9 @@ fn two_people_talk_in_a_private_room() {
     assert_eq!((shown.name.as_str(), shown.kind, shown.invites), ("Garden", Kind::Group, Invites::Link));
     assert!(shown.security.contains("Private") && shown.security.contains("encrypted"));
 
+    let came = |person: &Person<Fake>, notice: &str| person.messages(&room).iter().any(|m| m.body == Body::Notice(notice.into()));
+    wait_for("Ben's coming", || (came(&ann, "Ben joined the room") && came(&ben, "You joined the room")).then_some(()));
+
     let key = ann.say(&room, "Who has seeds?");
     ann.sent(&room, &key, Sent::Accepted);
     let question = ben.sees(&room, "Who has seeds?");

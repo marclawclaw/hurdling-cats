@@ -357,7 +357,11 @@ impl Room {
                 None => Body::Locked,
                 Some(DecodedContent::Text(t)) => say(&t.text),
                 Some(DecodedContent::Reply(r)) => say(&r.text),
-                Some(c @ DecodedContent::Event(_)) => Body::Notice(c.to_display_string()),
+                Some(c @ DecodedContent::Event(_)) => {
+                    let author = m.message.author;
+                    let who = if author == self.me() { "You".into() } else { self.name_of(author).unwrap_or(author.to_string()) };
+                    Body::Notice(format!("{who} {}", c.to_display_string()))
+                }
                 Some(c) => Body::Unsupported(c.to_display_string()),
             };
             let deleted = body == Body::Deleted;
