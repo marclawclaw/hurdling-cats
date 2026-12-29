@@ -5,8 +5,7 @@ import Logos.Theme
 import Logos.Controls
 import Logos.Layouts
 
-// Starts the Logos Chat account and manages its groups. The adapter does the work and holds the
-// state; this shows `settings` as it is, and reads it again whenever told.
+// Starts the Logos Chat account. The adapter does the work and holds the state; this shows `settings` as it is, and reads it again whenever told.
 Rectangle {
     id: root
 
@@ -29,7 +28,6 @@ Rectangle {
 
     readonly property bool ready: settings !== null && settings.running && settings.address !== null
     readonly property bool busy: settings !== null && settings.busy
-    readonly property var groups: settings ? settings.groups : []
 
     // Text from the network: shown plain, on one line, and unable to reorder what is around it.
     function clean(text) {
@@ -276,63 +274,6 @@ Rectangle {
                     objectName: "connected"
                     visible: text !== ""
                     text: root.settings && root.settings.in_hub ? "Hurdling Cats shows your Logos chats." : root.connected
-                }
-
-                LogosFormLayout {
-                    visible: root.ready
-                    Layout.fillWidth: true
-                    rightActions: [
-                        LogosButton {
-                            objectName: "createGroup"
-                            text: "Create group"
-                            enabled: !root.busy && groupName.text.trim() !== ""
-                            onClicked: {
-                                root.act("create_group", [groupName.text.trim()])
-                                groupName.text = ""
-                            }
-                        }
-                    ]
-                    LogosFormField {
-                        label: "New group"
-                        help: "Everyone in it sees the name."
-                        LogosTextField {
-                            id: groupName
-                            objectName: "groupName"
-                        }
-                    }
-                }
-
-                LogosFormLayout {
-                    visible: root.ready && root.groups.length > 0
-                    Layout.fillWidth: true
-                    rightActions: [
-                        LogosButton {
-                            objectName: "invite"
-                            text: "Invite"
-                            enabled: !root.busy && group.currentIndex >= 0 && invitee.text.trim() !== ""
-                            onClicked: root.act("invite", [root.groups[group.currentIndex].id, invitee.text.trim()])
-                        }
-                    ]
-                    LogosFormField {
-                        label: "Group"
-                        LogosComboBox {
-                            id: group
-                            objectName: "group"
-                            // Kept by id: a new model would otherwise move the choice to another group.
-                            property string chosen: ""
-                            model: root.groups.map(g => root.clean(g.name) + " (" + g.members + (g.joining ? ", " + g.joining + " joining" : "") + ")")
-                            onActivated: index => chosen = root.groups[index].id
-                            onModelChanged: currentIndex = Math.max(root.groups.findIndex(g => g.id === chosen), root.groups.length ? 0 : -1)
-                        }
-                    }
-                    LogosFormField {
-                        label: "Address to invite"
-                        help: "Joining takes about two minutes. One invite at a time."
-                        LogosTextField {
-                            id: invitee
-                            objectName: "invitee"
-                        }
-                    }
                 }
 
                 LogosText {

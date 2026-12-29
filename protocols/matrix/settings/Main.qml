@@ -574,40 +574,6 @@ Rectangle {
                 text: root.clean(form.account.homeserver)
             }
 
-            Heading { text: "Groups" }
-            LogosFormField {
-                label: "New room"
-                help: "Encrypted and by invitation only. Your server and everyone in it see the name."
-                LogosTextField {
-                    id: roomName
-                    objectName: "roomName"
-                }
-            }
-            LogosFormField {
-                label: "Invite"
-                help: "Matrix addresses, with spaces between them. You can leave this empty."
-                LogosTextField {
-                    id: invite
-                    objectName: "invite"
-                    placeholderText: "@friend:example.org"
-                }
-            }
-            Row {
-                LogosButton {
-                    objectName: "createRoom"
-                    enabled: !root.busy && roomName.text.trim() !== ""
-                    text: "Create room"
-                    onClicked: {
-                        root.refused = ""
-                        root.ask("create_room", [roomName.text, invite.text], function () {
-                            roomName.text = ""
-                            invite.text = ""
-                            root.refresh()
-                        })
-                    }
-                }
-            }
-
             Heading { text: "Good to know" }
             Note {
                 objectName: "limits"

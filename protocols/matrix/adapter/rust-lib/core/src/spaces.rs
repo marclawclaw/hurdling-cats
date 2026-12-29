@@ -217,5 +217,6 @@ fn conversation(chunk: &SpaceHierarchyRoomsChunk) -> Conversation {
         marked_unread: false,
         activity_ms: 0,
         preview: None,
+        can_invite: false,
     }
 }

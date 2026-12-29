@@ -48,7 +48,7 @@ TestCase {
 
     function none(more) {
         return Object.assign({ address: null, preset: null, presets: ["logos.dev", "logos.test"], running: false,
-                               connection: { type: "attention", value: "stopped" }, busy: false, error: null, groups: [],
+                               connection: { type: "attention", value: "stopped" }, busy: false, error: null,
                                name: null, in_hub: false, ended: 0 }, more)
     }
 
@@ -134,26 +134,6 @@ TestCase {
         compare(bridge.calls, [["delete_ended"]])
     }
 
-    function test_groups_keep_the_choice_when_news_arrives() {
-        start(some())
-        verify(!shown("invite"))
-        shown("groupName").text = " Cats "
-        press("createGroup")
-        compare(bridge.calls.pop(), ["create_group", "Cats"])
-        const a = { id: "a", name: "Ants", members: 1, joining: 0 }
-        const b = { id: "b", name: "Bees\u202e<b>", members: 2, joining: 1 }
-        bridge.now(some({ groups: [a, b] }))
-        const combo = shown("group")
-        combo.currentIndex = 1
-        combo.activated(1)
-        compare(combo.currentText, "Bees <b> (2, 1 joining)")
-        bridge.now(some({ groups: [{ id: "0", name: "Aardvarks", members: 1, joining: 0 }, a, b] }))
-        compare(combo.currentIndex, 2)
-        shown("invitee").text = "cd34"
-        press("invite")
-        compare(bridge.calls.pop(), ["invite", "b", "cd34"])
-    }
-
     function test_a_request_for_an_account_is_answered_once_started() {
         start(none())
         bridge.intentRequested("r1", "chat.account.add", {}, "Hurdling Cats")
@@ -178,10 +158,10 @@ TestCase {
 
     function test_refusals_and_silence_show() {
         start(some())
-        bridge.refusal = "No <b>group</b>\u202e."
-        shown("groupName").text = "x"
-        press("createGroup")
-        compare(shown("error").message, "No <b>group</b> .")
+        bridge.refusal = "No <b>name</b>\u202e."
+        shown("ownName").text = "x"
+        press("setName")
+        compare(shown("error").message, "No <b>name</b> .")
         compare(shown("error").messageItem.textFormat, Text.PlainText)
         bridge.dead = true
         app.refresh()

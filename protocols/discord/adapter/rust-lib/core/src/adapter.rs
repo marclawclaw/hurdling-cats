@@ -387,8 +387,13 @@ impl Provider for Adapter {
     }
 
     fn accounts(&self) -> Result<Vec<Account>> {
-        let shut =
-            |k: &Known, state| Account { id: k.user.id.to_string(), address: k.user.handle(), name: k.user.global_name.clone(), state };
+        let shut = |k: &Known, state| Account {
+            id: k.user.id.to_string(),
+            address: k.user.handle(),
+            name: k.user.global_name.clone(),
+            state,
+            can_create_groups: false,
+        };
         Ok(match &self.inner.lock().phase {
             Phase::Empty => vec![],
             Phase::Opening(k) => vec![shut(k, AccountState::Connecting)],
@@ -424,6 +429,16 @@ impl Provider for Adapter {
     fn open_chat(&self, account: &str, address: &str) -> Result<String> {
         let session = self.session(account)?;
         self.wait(async { session.open_chat(address).await })
+    }
+
+    fn create_group(&self, account: &str, _: &str) -> Result<String> {
+        self.session(account)?;
+        Err(Error::new(Code::NotPossible, "Groups can't be made in Discord from here."))
+    }
+
+    fn invite(&self, account: &str, conversation: &str, _: &[String]) -> Result<()> {
+        self.session(account)?.world(|w| w.place(conversation))?;
+        Err(Error::new(Code::NotPossible, "People can't be invited to Discord chats from here."))
     }
 
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()> {

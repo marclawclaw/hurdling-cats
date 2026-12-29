@@ -16,7 +16,7 @@ use crate::{Message, Sender, Window};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// The contract's version. While it is 0.x, hub and adapter must agree on the first two numbers.
-pub const VERSION: &str = "0.2.0";
+pub const VERSION: &str = "0.3.0";
 
 /// The most messages one window holds. A larger `limit` is treated as this.
 pub const MAX_WINDOW: u32 = 200;
@@ -25,8 +25,8 @@ pub const MAX_THREADS: usize = 50;
 
 /// One protocol. Implemented by adapters, by the mock, and by the hub's calls to another module.
 ///
-/// Calls answer from what the adapter holds and do not wait for the network, `open_chat`,
-/// `accept_invite` and `leave` excepted: give those a minute. Ids are the adapter's own and mean nothing to the hub.
+/// Calls answer from what the adapter holds and do not wait for the network, `open_chat`, `create_group`,
+/// `invite`, `accept_invite` and `leave` excepted: give those a minute. Ids are the adapter's own and mean nothing to the hub.
 pub trait Provider: Send + Sync {
     fn info(&self) -> Result<Info>;
     fn accounts(&self) -> Result<Vec<Account>>;
@@ -43,6 +43,14 @@ pub trait Provider: Send + Sync {
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>>;
     /// Starts or finds the direct chat with an address, or joins the room it names. Answers its id.
     fn open_chat(&self, account: &str, address: &str) -> Result<String>;
+    /// Makes a private group with only us in it, and answers its id. Others come in by invitation only, and it is
+    /// end-to-end encrypted where the protocol can. A blank name is `Invalid`. `NotPossible` without
+    /// `Account::can_create_groups`.
+    fn create_group(&self, account: &str, name: &str) -> Result<String>;
+    /// Invites people. All addresses are checked first, so `Invalid` means that nobody was invited, and its message names
+    /// the bad one. Success means that the invitations were handed over, not that anyone joined. Whoever is in or invited
+    /// already is passed over, so asking again after a failure is safe. `NotPossible` without `Conversation::can_invite`.
+    fn invite(&self, account: &str, conversation: &str, addresses: &[String]) -> Result<()>;
     /// Also how a `Joinable` conversation is joined.
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()>;
     /// Also how an invite is declined.
@@ -68,6 +76,8 @@ pub struct Account {
     pub address: String,
     pub name: Option<String>,
     pub state: AccountState,
+    /// Whether the protocol lets this account use `create_group`.
+    pub can_create_groups: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +114,8 @@ pub struct Conversation {
     pub activity_ms: u64,
     /// One line of the newest message.
     pub preview: Option<String>,
+    /// Whether we may `invite` people here.
+    pub can_invite: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

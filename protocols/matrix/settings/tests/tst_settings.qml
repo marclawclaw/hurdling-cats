@@ -174,23 +174,6 @@ TestCase {
         verify(!receipts.checked)
     }
 
-    function test_a_new_room_keeps_what_was_typed_when_refused() {
-        start(some())
-        verify(!shown("createRoom").enabled)
-        shown("roomName").text = "Vet visits"
-        shown("invite").text = "bob"
-        bridge.refusal = "bob isn't a Matrix address."
-        press("createRoom")
-        compare(shown("invite").text, "bob")
-        compare(shown("error").message, "bob isn't a Matrix address.")
-        bridge.refusal = null
-        shown("invite").text = "@bob:example.org"
-        press("createRoom")
-        compare(bridge.calls.pop(), ["create_room", "Vet visits", "@bob:example.org"])
-        compare(shown("roomName").text, "")
-        compare(shown("error"), null)
-    }
-
     function test_offline_can_be_tried_now() {
         start(some())
         compare(shown("id").text, "@me:example.org")

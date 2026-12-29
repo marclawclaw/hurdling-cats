@@ -29,11 +29,7 @@ use matrix_sdk::{
     reqwest::Url,
     ruma::{
         UserId,
-        api::{
-            client::{room::create_room, session::get_login_types::v3::LoginType},
-            error::ErrorKind,
-        },
-        events::{InitialStateEvent, room::encryption::RoomEncryptionEventContent},
+        api::{client::session::get_login_types::v3::LoginType, error::ErrorKind},
         serde::Raw,
     },
     sliding_sync::{Version as SlidingSyncVersion, VersionBuilder},
@@ -72,7 +68,7 @@ struct Inner {
 struct State {
     phase: Phase,
     login: Login,
-    /// One thing at a time: a login, a recovery, a logout, or a new room.
+    /// One thing at a time: a login, a recovery, or a logout.
     busy: Option<Busy>,
     error: Option<String>,
     keyring: Option<bool>,
@@ -127,7 +123,6 @@ pub enum Busy {
     LoggingIn,
     Recovering,
     LoggingOut,
-    CreatingRoom,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -484,34 +479,6 @@ impl Adapter {
         Ok(())
     }
 
-    /// Makes an encrypted room and invites people to it, named by their addresses.
-    pub fn create_room(&self, name: String, invite: String) -> Result<()> {
-        let session = self.present()?;
-        let name = name.trim().to_owned();
-        if name.is_empty() {
-            return Err(Error::new(Code::Invalid, "The room needs a name."));
-        }
-        let people = invite
-            .split([' ', ',', '\n'])
-            .filter(|p| !p.is_empty())
-            .map(|p| {
-                UserId::parse(p).map_err(|_| Error::new(Code::Invalid, format!("{p} isn't a Matrix address: it looks like @user:server.")))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        self.start(Busy::CreatingRoom, async move {
-            let mut request = create_room::v3::Request::new();
-            request.name = Some(name);
-            request.invite = people;
-            request.preset = Some(create_room::v3::RoomPreset::PrivateChat);
-            request.initial_state =
-                vec![InitialStateEvent::with_empty_state_key(RoomEncryptionEventContent::with_recommended_defaults()).to_raw_any()];
-            match timeout(SERVER, session.client.create_room(request)).await {
-                Ok(done) => done.map(drop).map_err(server_error),
-                Err(_) => Err("The server didn't answer. The room may have been made: look in your chats first.".into()),
-            }
-        })
-    }
-
     /// Ends the session on the server and removes everything of the account from this device. With `force`, removes it
     /// even if the server can't be told.
     pub fn log_out(&self, force: bool) -> Result<()> {
@@ -607,7 +574,7 @@ impl Provider for Adapter {
     }
 
     fn accounts(&self) -> Result<Vec<Account>> {
-        let shut = |a: &Known, state| Account { id: a.user.clone(), address: a.user.clone(), name: None, state };
+        let shut = |a: &Known, state| Account { id: a.user.clone(), address: a.user.clone(), name: None, state, can_create_groups: true };
         Ok(match &self.inner.state.lock().unwrap().phase {
             Phase::Empty => vec![],
             Phase::Opening(a) => vec![shut(a, AccountState::Connecting)],
@@ -642,6 +609,14 @@ impl Provider for Adapter {
 
     fn open_chat(&self, account: &str, address: &str) -> Result<String> {
         self.session(account)?.open_chat(address)
+    }
+
+    fn create_group(&self, account: &str, name: &str) -> Result<String> {
+        self.session(account)?.create_group(name)
+    }
+
+    fn invite(&self, account: &str, conversation: &str, addresses: &[String]) -> Result<()> {
+        self.session(account)?.invite(conversation, addresses)
     }
 
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()> {
@@ -859,7 +834,7 @@ async fn find_server(server: &str) -> Told<(String, Method)> {
     timeout(SERVER, look).await.unwrap_or_else(|_| Err("The server didn't answer.".into()))
 }
 
-fn server_error(e: matrix_sdk::Error) -> String {
+pub(crate) fn server_error(e: matrix_sdk::Error) -> String {
     match e.client_api_error_kind() {
         Some(ErrorKind::LimitExceeded { .. }) => "The server wants you to wait before trying again.".into(),
         Some(ErrorKind::UserDeactivated) => "This account was deactivated.".into(),

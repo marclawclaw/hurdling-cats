@@ -82,6 +82,14 @@ impl HurdlingCatsMockModule for Module {
         contract::write(self.0.open_chat(&account, &address))
     }
 
+    fn create_group(&mut self, account: String, name: String) -> String {
+        contract::write(self.0.create_group(&account, &name))
+    }
+
+    fn invite(&mut self, account: String, conversation: String, addresses_json: String) -> String {
+        contract::write(contract::argument(&addresses_json).and_then(|all: Vec<String>| self.0.invite(&account, &conversation, &all)))
+    }
+
     fn accept_invite(&mut self, account: String, conversation: String) -> String {
         contract::write(self.0.accept_invite(&account, &conversation))
     }

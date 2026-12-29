@@ -184,6 +184,12 @@ impl Provider for Patient<'_> {
     fn open_chat(&self, account: &str, address: &str) -> Result<String> {
         self.0.open_chat(account, address)
     }
+    fn create_group(&self, account: &str, name: &str) -> Result<String> {
+        self.0.create_group(account, name)
+    }
+    fn invite(&self, account: &str, conversation: &str, addresses: &[String]) -> Result<()> {
+        self.0.invite(account, conversation, addresses)
+    }
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()> {
         self.0.accept_invite(account, conversation)
     }

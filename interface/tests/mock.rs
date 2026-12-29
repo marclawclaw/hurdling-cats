@@ -124,3 +124,20 @@ fn threads_count_apart_and_marks_can_be_set() {
     mock.act(ACCOUNT, "general", Action::MarkRead { key: last }).unwrap();
     assert!(!general().marked_unread && general().unread == 0);
 }
+
+#[test]
+fn people_can_be_invited_to_a_group_later() {
+    let mock = Mock::default();
+    let [one, two] = [(); 2].map(|_| mock.create_group(ACCOUNT, " Vet visits ").unwrap());
+    assert_ne!(one, two);
+    let members = || mock.members(ACCOUNT, &one).unwrap().into_iter().map(|m| m.address).collect::<Vec<_>>();
+    let invite = |address: &str| mock.invite(ACCOUNT, &one, &[address.into()]);
+    invite("@carol:mock").unwrap();
+    invite("@carol:mock").unwrap();
+    invite("@dave:mock").unwrap();
+    assert_eq!(members(), ["@me:mock", "@carol:mock", "@dave:mock"]);
+    assert_eq!(invite("@me:mock").unwrap_err().code, Code::Invalid);
+    assert_eq!(mock.members(ACCOUNT, &two).unwrap().len(), 1);
+    let group = mock.conversations(ACCOUNT).unwrap().into_iter().find(|c| c.id == one).unwrap();
+    assert_eq!((group.name.as_str(), group.kind), ("Vet visits", Kind::Group));
+}

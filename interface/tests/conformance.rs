@@ -27,6 +27,12 @@ enum Fault {
     ListsThreads,
     ThreadsLeak,
     NamesByAddress,
+    TakesABlankName,
+    MakesUnofferedGroups,
+    MakesChannels,
+    InvitesUnoffered,
+    InvitesTheGoodOnes,
+    HidesTheBadAddress,
 }
 
 struct Broken {
@@ -44,7 +50,9 @@ impl Provider for Broken {
     }
 
     fn accounts(&self) -> Result<Vec<Account>> {
-        self.mock.accounts()
+        let mut all = self.mock.accounts()?;
+        all.iter_mut().for_each(|a| a.can_create_groups = self.fault != Fault::MakesUnofferedGroups);
+        Ok(all)
     }
 
     fn conversations(&self, account: &str) -> Result<Vec<Conversation>> {
@@ -56,6 +64,8 @@ impl Provider for Broken {
             all.push(all[0].clone());
         }
         match self.fault {
+            Fault::MakesChannels => all.iter_mut().filter(|c| c.name == "conformance").for_each(|c| c.kind = Kind::Channel),
+            Fault::InvitesUnoffered => all.iter_mut().for_each(|c| c.can_invite = false),
             Fault::HidesAChannel => all.retain(|c| c.id != "general"),
             Fault::NamesByAddress => all.iter_mut().for_each(|c| c.name = c.peer.clone().unwrap_or_default()),
             Fault::ListsThreads => {
@@ -146,6 +156,24 @@ impl Provider for Broken {
         self.mock.open_chat(account, address)
     }
 
+    fn create_group(&self, account: &str, name: &str) -> Result<String> {
+        let blank = self.fault == Fault::TakesABlankName && name.trim().is_empty();
+        self.mock.create_group(account, if blank { "blank" } else { name })
+    }
+
+    fn invite(&self, account: &str, conversation: &str, addresses: &[String]) -> Result<()> {
+        match self.fault {
+            Fault::InvitesTheGoodOnes => {
+                addresses.iter().try_for_each(|a| self.mock.invite(account, conversation, std::slice::from_ref(a)))
+            }
+            Fault::HidesTheBadAddress => {
+                self.mock.invite(account, conversation, addresses).map_err(|e| Error::new(e.code, "not an address"))
+            }
+            Fault::InvitesUnoffered => Ok(()),
+            _ => self.mock.invite(account, conversation, addresses),
+        }
+    }
+
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()> {
         self.mock.accept_invite(account, conversation)
     }
@@ -197,6 +225,32 @@ catches! {
     lists_threads: ListsThreads, threads, "listed as a conversation";
     names_by_address: NamesByAddress, names, "is the peer's address";
     offers_where_closed: OffersWhereClosed, closed_offer_nothing, "not joined";
+    takes_a_blank_name: TakesABlankName, refused_groups, "blank name: wanted Invalid";
+    makes_unoffered_groups: MakesUnofferedGroups, refused_groups, "wanted NotPossible, but it succeeded";
+    invites_unoffered: InvitesUnoffered, refused_groups, "which it doesn't offer";
+    hides_the_bad_address: HidesTheBadAddress, refused_groups, "which address is bad";
+}
+
+#[test]
+fn nothing_is_left_of_the_group_that_was_made() {
+    let mock = Mock::default();
+    let before = mock.conversations(ACCOUNT).unwrap();
+    suite::group(&mock, ACCOUNT).unwrap();
+    assert_eq!(mock.conversations(ACCOUNT).unwrap(), before);
+}
+
+#[test]
+fn invites_the_good_ones() {
+    let check = |p: &dyn Provider| {
+        p.open_chat(ACCOUNT, "@carol:mock").unwrap();
+        suite::refused_groups(p)
+    };
+    caught(Fault::InvitesTheGoodOnes, check, "somebody was invited");
+}
+
+#[test]
+fn makes_channels() {
+    caught(Fault::MakesChannels, |p| suite::group(p, ACCOUNT), "made Channel");
 }
 
 macro_rules! catches_sending {

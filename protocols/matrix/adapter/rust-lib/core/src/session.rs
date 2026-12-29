@@ -3,6 +3,7 @@
 
 use crate::{
     Events,
+    adapter::server_error,
     interface::{contract::*, *},
     spaces::{self, Joinable, Spaces},
     translate::{self, Keys, Rights},
@@ -20,14 +21,16 @@ use matrix_sdk::{
             client::{
                 device::get_device,
                 receipt::create_receipt::v3::{self as create_receipt, ReceiptType},
+                room::create_room::v3::{self as create_room, RoomPreset},
             },
             error::ErrorKind,
         },
         events::{
-            MessageLikeEventType, SyncStateEvent,
+            InitialStateEvent, MessageLikeEventType, SyncStateEvent,
             receipt::ReceiptThread,
             relation::{RelationType, Thread as InThread},
             room::{
+                encryption::RoomEncryptionEventContent,
                 member::MembershipState,
                 message::{AddMentions, ForwardThread, Relation, ReplacementMetadata, ReplyMetadata, RoomMessageEventContent},
             },
@@ -63,7 +66,7 @@ use tokio::{
 const LOCAL: Duration = Duration::from_secs(2);
 /// How long `window` waits for a timeline to open before it answers from the cache.
 const OPENING: Duration = Duration::from_secs(1);
-/// For the three calls that wait for the server. The hub gives up after a minute.
+/// For the five calls that wait for the server. The hub gives up after a minute.
 pub(crate) const REMOTE: Duration = Duration::from_secs(55);
 const RETRY: Duration = Duration::from_secs(10);
 const PAGE: u16 = 50;
@@ -369,7 +372,7 @@ impl Session {
             ),
             Link::Online => AccountState::Online,
         };
-        Account { id: self.id.clone(), address: self.id.clone(), name: self.name.lock().unwrap().clone(), state }
+        Account { id: self.id.clone(), address: self.id.clone(), name: self.name.lock().unwrap().clone(), state, can_create_groups: true }
     }
 
     pub fn conversations(&self) -> Vec<Conversation> {
@@ -858,6 +861,60 @@ impl Session {
             Ok(room.room_id().to_string())
         })
         .inspect(|id| self.refresh_now(id))
+    }
+
+    /// Makes an encrypted room that people come into by invitation only.
+    pub fn create_group(&self, name: &str) -> Result<String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::new(Code::Invalid, "The group needs a name."));
+        }
+        let mut request = create_room::Request::new();
+        request.name = Some(name.into());
+        request.preset = Some(RoomPreset::PrivateChat);
+        request.initial_state =
+            vec![InitialStateEvent::with_empty_state_key(RoomEncryptionEventContent::with_recommended_defaults()).to_raw_any()];
+        self.remote(async {
+            self.client.create_room(request).await.map(|room| room.room_id().to_string()).map_err(|e| {
+                // Without an answer it may have been made.
+                let code = if e.client_api_error_kind().is_some() { Code::Failed } else { Code::Unavailable };
+                Error::new(code, server_error(e))
+            })
+        })
+        .inspect(|id| self.refresh_now(id))
+    }
+
+    pub fn invite(&self, conversation: &str, addresses: &[String]) -> Result<()> {
+        let nobody = || impossible("You can't invite people here.");
+        if self.joinable(conversation).is_some() {
+            return Err(nobody());
+        }
+        let (at, room, row) = self.find(conversation)?;
+        if at.root.is_some() || !row.conversation.can_invite {
+            return Err(nobody());
+        }
+        let invalid = |a: &str, why: &str| Error::new(Code::Invalid, format!("{a} can't be invited: {why}"));
+        let mut people = Vec::new();
+        for address in addresses {
+            let user = UserId::parse(address.trim()).map_err(|_| invalid(address, "a Matrix address looks like @user:server."))?;
+            if user == self.me {
+                return Err(invalid(address, "that is your own address."));
+            }
+            people.push(user);
+        }
+        self.remote(async {
+            let mut refused = Vec::new();
+            for user in people {
+                let member = room.get_member_no_sync(&user).await.map_err(failed)?;
+                if member.is_some_and(|m| matches!(m.membership(), MembershipState::Join | MembershipState::Invite)) {
+                    continue;
+                }
+                if let Err(e) = room.invite_user_by_id(&user).await {
+                    refused.push(format!("{user}: {}", server_error(e)));
+                }
+            }
+            if refused.is_empty() { Ok(()) } else { Err(failed(format!("Not invited: {}", refused.join("; ")))) }
+        })
     }
 
     pub fn accept_invite(&self, conversation: &str) -> Result<()> {
@@ -1512,6 +1569,7 @@ impl Session {
         let levels = room.power_levels().await.ok();
         let may_write = levels.as_ref().is_none_or(|l| l.user_can_send_message(&self.me, MessageLikeEventType::RoomMessage));
         let joined = room.state() == RoomState::Joined;
+        let may_invite = levels.as_ref().is_none_or(|l| l.user_can_invite(&self.me));
         let state = if invited {
             ConversationState::Invited
         } else if !joined {
@@ -1567,6 +1625,7 @@ impl Session {
                 activity_ms: activity.map_or(if invited && otherwise == 0 { now_ms() } else { otherwise }, |t| t.0.into()),
                 preview,
                 state,
+                can_invite: joined && !direct && !room.is_tombstoned() && may_invite,
             },
             rights: Rights {
                 write: joined && !room.is_tombstoned() && may_write,

@@ -69,17 +69,6 @@ pub struct Settings {
     pub busy: bool,
     /// Why the last thing asked for did not work.
     pub error: Option<String>,
-    /// Groups that can be invited to.
-    pub groups: Vec<Group>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Group {
-    pub id: String,
-    pub name: String,
-    pub members: u32,
-    /// Invited, and not yet applied: that takes about two minutes.
-    pub joining: u32,
 }
 
 #[derive(Clone, Default)]
@@ -141,8 +130,6 @@ enum Job {
     Read(String),
     Send(String),
     Start(String),
-    CreateGroup(String),
-    Invite(String, String),
     SetName(String),
     DeleteEnded,
     Named(String, String),
@@ -355,6 +342,7 @@ impl State {
             marked_unread: false,
             activity_ms,
             preview,
+            can_invite: c.info.group && !c.info.history_only,
         }
     }
 
@@ -365,22 +353,13 @@ impl State {
     }
 
     fn accounts(&self) -> Vec<Account> {
-        self.address.iter().map(|a| Account { id: a.clone(), address: a.clone(), name: self.name(a), state: self.connection() }).collect()
+        self.address
+            .iter()
+            .map(|a| Account { id: a.clone(), address: a.clone(), name: self.name(a), state: self.connection(), can_create_groups: true })
+            .collect()
     }
 
     fn settings(&self) -> Settings {
-        let mut groups: Vec<Group> = self
-            .convs
-            .values()
-            .filter(|c| c.info.group && self.state_of(&c.info) == ConversationState::Joined)
-            .map(|c| Group {
-                id: c.info.id.clone(),
-                name: self.title(&c.info),
-                members: c.members.iter().filter(|m| !m.pending).count() as u32,
-                joining: c.members.iter().filter(|m| m.pending).count() as u32,
-            })
-            .collect();
-        groups.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
         Settings {
             address: self.address.clone(),
             name: self.address.as_deref().and_then(|a| self.name(a)),
@@ -392,7 +371,6 @@ impl State {
             connection: self.connection(),
             busy: self.busy > 0,
             error: self.error.clone(),
-            groups,
         }
     }
 
@@ -614,20 +592,6 @@ impl Inner {
             Job::Read(id) => self.sync(Some(&id), false),
             Job::Send(key) => self.send(&key),
             Job::Start(preset) => self.asked(|| self.start(&preset)),
-            Job::CreateGroup(name) => self.asked(|| {
-                let id = self.chat.create_group(&name).map_err(why)?;
-                self.update(&[&id], |s| {
-                    let info = chat::Conversation {
-                        id: id.clone(),
-                        group: true,
-                        name: Some(name).filter(|n| !n.is_empty()),
-                        ..Default::default()
-                    };
-                    s.convs.entry(id.clone()).or_insert_with(|| Conv { info, created_ms: now_ms(), ..Conv::default() });
-                });
-                Ok(())
-            }),
-            Job::Invite(group, address) => self.asked(|| self.chat.add_members(&group, &[address]).map_err(why)),
             Job::SetName(name) => self.asked(|| {
                 self.chat.set_display_name(&name).map_err(why)?;
                 self.update(&[], |s| s.address.clone().map(|me| s.names.insert(me, name)));
@@ -774,12 +738,6 @@ impl Adapter {
         Ok(())
     }
 
-    pub fn create_group(&self, name: &str) -> Result<()> {
-        self.inner.lock().can_send()?;
-        self.ask(Job::CreateGroup(name.trim().into()));
-        Ok(())
-    }
-
     pub fn set_name(&self, name: &str) -> Result<()> {
         if !self.inner.lock().running() {
             return Err(not_possible("start the account first"));
@@ -796,16 +754,6 @@ impl Adapter {
     /// The hub read our chats, so it is connected.
     pub fn hub_reads(&self) {
         self.inner.update(&[], |s| s.hub_read = Some(Instant::now()));
-    }
-
-    pub fn invite(&self, group: &str, typed: &str) -> Result<()> {
-        let address = address(typed)?;
-        if !self.inner.lock().convs.get(group).is_some_and(|c| c.info.group && !c.info.history_only) {
-            return Err(not_found("group"));
-        }
-        self.inner.lock().can_send()?;
-        self.ask(Job::Invite(group.into(), address));
-        Ok(())
     }
 }
 
@@ -983,6 +931,50 @@ impl Provider for Adapter {
         });
         self.job(Job::Sync);
         Ok(id)
+    }
+
+    fn create_group(&self, account: &str, name: &str) -> Result<String> {
+        self.inner.lock().account(account)?;
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::new(Code::Invalid, "a group needs a name"));
+        }
+        self.inner.lock().can_send()?;
+        let id = self.inner.chat.create_group(name).map_err(failed)?;
+        self.inner.update(&[&id], |s| {
+            let info = chat::Conversation { id: id.clone(), group: true, name: Some(name.into()), ..Default::default() };
+            s.convs.entry(id.clone()).or_insert_with(|| Conv { info, created_ms: now_ms(), ..Conv::default() });
+        });
+        self.job(Job::Sync);
+        Ok(id)
+    }
+
+    fn invite(&self, account: &str, conversation: &str, addresses: &[String]) -> Result<()> {
+        let missing = {
+            let s = self.inner.lock();
+            let c = s.conv(account, conversation)?;
+            if !s.conversation(c).can_invite {
+                return Err(not_possible("nobody can be invited to this chat"));
+            }
+            let mut missing = Vec::new();
+            for typed in addresses {
+                let peer = address(typed).map_err(|e| Error::new(e.code, format!("{typed} can't be invited: {e}")))?;
+                if peer == account {
+                    return Err(Error::new(Code::Invalid, format!("{typed} can't be invited: that is your own address")));
+                }
+                // Those who are still joining are among the members too.
+                if !c.members.iter().any(|m| m.address == peer) {
+                    missing.push(peer);
+                }
+            }
+            s.can_send()?;
+            missing
+        };
+        if !missing.is_empty() {
+            self.inner.chat.add_members(conversation, &missing).map_err(failed)?;
+            self.job(Job::Sync);
+        }
+        Ok(())
     }
 
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()> {

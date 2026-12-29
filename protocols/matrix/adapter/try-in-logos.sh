@@ -56,7 +56,7 @@ set_up alice settings | jq -c .ok
 echo "-- nobody else may ask"
 code() { jq -r '.error.code'; }
 refused() { [[ $(call alice call $A "$@" | code) == not_allowed ]] || fail "logosctl may call $1"; }
-refused accounts; refused settings; refused verify; refused log_out true; refused create_room x 'json:""'
+refused accounts; refused settings; refused verify; refused log_out true; refused create_group 'json:"@alice:localhost"' x
 refused conversations 'json:"@alice:localhost"'; refused spaces 'json:"@alice:localhost"'
 for method in accounts provider_info; do
   [[ $(set_up alice $method | code) == not_allowed ]] || fail "the settings app may call $method"
@@ -72,6 +72,12 @@ ok bob accept_invite "$(place bob "$room")" >/dev/null
 until_true "encrypted" "any(.[]; .place.conversation == \"$room\" and .conversation.state.type == \"joined\" and .conversation.security == \"End-to-end encrypted\")" ask bob conversations
 say alice "hello from the marmalade cat"; reads bob "hello from the marmalade cat"
 say bob "hello from the tortoiseshell"; reads alice "hello from the tortoiseshell"
+
+echo "-- a group"
+group=$(ok alice create_group "$(str $A)" '"@alice:localhost"' '"Marmalades"' | jq -r 'if type == "object" then .conversation else . end')
+until_true "alice has the group" "any(.[]; .place.conversation == \"$group\" and .conversation.can_invite)" ask alice conversations
+ok alice invite "$(place alice "$group")" "$(jq -nc '["@bob:localhost"] | tojson')" >/dev/null
+until_true "bob is invited to it" "any(.[]; .place.conversation == \"$group\" and .conversation.state.type == \"invited\")" ask bob conversations
 
 echo "-- a thread, and a space"
 key=$(ok alice window "$(place alice "$room")" '""' 50 | jq -r 'first(.messages[] | select(.body.value.plain? | tostring | startswith("hello from the marm"))).key')

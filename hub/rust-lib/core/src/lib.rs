@@ -315,6 +315,18 @@ impl Hub {
         Ok(Place { module: module.into(), account: account.into(), conversation })
     }
 
+    pub fn create_group(&self, module: &str, account: &str, name: &str) -> Result<Place> {
+        let conversation = self.link(module)?.call(|p| p.create_group(account, name))?;
+        Ok(place(module, account, &conversation))
+    }
+
+    pub fn invite(&self, place: &Place, addresses: &[String]) -> Result<()> {
+        if addresses.is_empty() {
+            return Err(Error::new(Code::Invalid, "nobody to invite"));
+        }
+        self.link(&place.module)?.call(|p| p.invite(&place.account, &place.conversation, addresses))
+    }
+
     pub fn accept_invite(&self, place: &Place) -> Result<()> {
         self.link(&place.module)?.call(|p| p.accept_invite(&place.account, &place.conversation))
     }

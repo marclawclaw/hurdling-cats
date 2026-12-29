@@ -101,6 +101,14 @@ impl HurdlingCatsLogosModule for Logos {
         self.answer(HUB, |a| a.open_chat(&account, &address))
     }
 
+    fn create_group(&self, account: String, name: String) -> String {
+        self.answer(HUB, |a| a.create_group(&account, &name))
+    }
+
+    fn invite(&self, account: String, conversation: String, addresses_json: String) -> String {
+        self.answer(HUB, |a| a.invite(&account, &conversation, &argument::<Vec<String>>(&addresses_json)?))
+    }
+
     fn accept_invite(&self, account: String, conversation: String) -> String {
         self.answer(HUB, |a| a.accept_invite(&account, &conversation))
     }
@@ -117,20 +125,12 @@ impl HurdlingCatsLogosModule for Logos {
         self.answer(SETTINGS, |a| a.start(&preset))
     }
 
-    fn create_group(&self, name: String) -> String {
-        self.answer(SETTINGS, |a| a.create_group(&name))
-    }
-
     fn set_name(&self, name: String) -> String {
         self.answer(SETTINGS, |a| a.set_name(&name))
     }
 
     fn delete_ended(&self) -> String {
         self.answer(SETTINGS, |a| a.delete_ended())
-    }
-
-    fn invite(&self, group: String, address: String) -> String {
-        self.answer(SETTINGS, |a| a.invite(&group, &address))
     }
 }
 

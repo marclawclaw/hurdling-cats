@@ -1,5 +1,5 @@
 //! What every adapter must do, whatever data it holds. `reading` changes nothing; `sending` writes
-//! into the one conversation the caller names. The conversations should be quiet while it runs.
+//! into the one conversation the caller names, and makes a group that it leaves again. The conversations should be quiet while it runs.
 
 use crate::contract::*;
 use crate::{Body, Can, Message, Older, Sent, Window, check};
@@ -16,12 +16,28 @@ const UNKNOWN: &str = "conformance-no-such-id";
 
 /// Every check that only reads. Answers all that failed.
 pub fn reading(p: &dyn Provider) -> std::result::Result<(), Vec<String>> {
-    collect([info(p), ids(p), paging(p), limits(p), not_found(p), closed_offer_nothing(p), spaces(p), names(p), threads(p)])
+    collect([
+        info(p),
+        ids(p),
+        paging(p),
+        limits(p),
+        not_found(p),
+        closed_offer_nothing(p),
+        spaces(p),
+        names(p),
+        threads(p),
+        refused_groups(p),
+    ])
 }
 
 /// Every check that sends. The conversation must be joined.
 pub fn sending(p: &dyn Provider, account: &str, conversation: &str) -> std::result::Result<(), Vec<String>> {
-    collect([send_once(p, account, conversation), can_matches_act(p, account, conversation), thread(p, account, conversation)])
+    collect([
+        send_once(p, account, conversation),
+        can_matches_act(p, account, conversation),
+        thread(p, account, conversation),
+        group(p, account),
+    ])
 }
 
 fn collect<const N: usize>(checks: [Check; N]) -> std::result::Result<(), Vec<String>> {
@@ -200,12 +216,15 @@ pub fn not_found(p: &dyn Provider) -> Check {
     expect_code(p.conversations(UNKNOWN), nf, "conversations of an unknown account")?;
     expect_code(p.spaces(UNKNOWN), nf, "spaces of an unknown account")?;
     expect_code(p.open_chat(UNKNOWN, UNKNOWN), nf, "open_chat on an unknown account")?;
+    expect_code(p.create_group(UNKNOWN, "conformance"), nf, "create_group on an unknown account")?;
+    expect_code(p.invite(UNKNOWN, UNKNOWN, &[UNKNOWN.into()]), nf, "invite on an unknown account")?;
     for a in p.accounts().context("accounts")? {
         let a = a.id.as_str();
         expect_code(p.members(a, UNKNOWN), nf, "members of an unknown conversation")?;
         expect_code(p.threads(a, UNKNOWN), nf, "threads of an unknown conversation")?;
         expect_code(p.window(a, UNKNOWN, None, 1), nf, "window of an unknown conversation")?;
         expect_code(p.act(a, UNKNOWN, mark()), nf, "act in an unknown conversation")?;
+        expect_code(p.invite(a, UNKNOWN, &[UNKNOWN.into()]), nf, "invite to an unknown conversation")?;
         expect_code(p.accept_invite(a, UNKNOWN), nf, "accept_invite of an unknown conversation")?;
         expect_code(p.leave(a, UNKNOWN), nf, "leave of an unknown conversation")?;
     }
@@ -227,6 +246,36 @@ pub fn closed_offer_nothing(p: &dyn Provider) -> Check {
         if let Some(m) = w.messages.iter().find(|m| !m.can.is_empty()) {
             return Err(format!("{a}/{}: not joined, yet {} offers {:?}", c.id, m.key, m.can));
         }
+    }
+    Ok(())
+}
+
+/// Groups are made and people invited only where that is offered, and not with a blank name or a bad address.
+pub fn refused_groups(p: &dyn Provider) -> Check {
+    for a in p.accounts().context("accounts")? {
+        if a.can_create_groups {
+            expect_code(p.create_group(&a.id, " "), Code::Invalid, "create_group with a blank name")?;
+        } else {
+            expect_code(p.create_group(&a.id, "conformance"), Code::NotPossible, "create_group, which the account doesn't offer")?;
+        }
+    }
+    let all = everything(p)?;
+    for (a, c) in &all {
+        let what = format!("{a}/{}: invite", c.id);
+        if !c.can_invite {
+            expect_code(p.invite(a, &c.id, &[UNKNOWN.into()]), Code::NotPossible, &format!("{what}, which it doesn't offer"))?;
+            continue;
+        }
+        // Somebody who could be invited, before the one who can't.
+        let people = || p.members(a, &c.id).map(|all| all.into_iter().map(|m| m.address).collect::<HashSet<_>>());
+        let before = people().context(&what)?;
+        let good = all.iter().filter(|(b, _)| a == b).find_map(|(_, c)| c.peer.clone().filter(|p| !before.contains(p)));
+        let addresses: Vec<String> = good.into_iter().chain([UNKNOWN.into()]).collect();
+        match p.invite(a, &c.id, &addresses) {
+            Err(e) if e.code == Code::Invalid => ensure!(e.message.contains(UNKNOWN), "{what}: doesn't say which address is bad: {e}"),
+            other => expect_code(other, Code::Invalid, &format!("{what} of a bad address"))?,
+        }
+        ensure!(people().context(&what)? == before, "{what}: a bad address, yet somebody was invited");
     }
     Ok(())
 }
@@ -349,6 +398,22 @@ pub fn thread(p: &dyn Provider, account: &str, conversation: &str) -> Check {
     let t = find(p, a, c, &root.key)?.ok_or("thread: its message is gone")?.thread.ok_or("thread: not shown on its message")?;
     ensure!((&t.conversation, t.count) == (&id, 1), "thread: its message shows {t:?}, wanted {id:?} with 1 reply");
     Ok(())
+}
+
+/// Where it is offered, a new group is ours alone, and people can be invited to it.
+pub fn group(p: &dyn Provider, account: &str) -> Check {
+    if !p.accounts().context("accounts")?.iter().any(|a| a.id == account && a.can_create_groups) {
+        return Ok(());
+    }
+    let id = p.create_group(account, "conformance").context("create_group, which the account offers")?;
+    let listed = p.conversations(account).context("conversations")?.into_iter().find(|c| c.id == id);
+    let c = listed.ok_or("create_group: the group is not listed")?;
+    ensure!(c.kind == Kind::Group && c.state == ConversationState::Joined, "create_group: made {:?}, {:?}", c.kind, c.state);
+    ensure!(c.can_invite, "create_group: nobody can be invited to the group");
+    let members = p.members(account, &id).context("members of a new group")?;
+    ensure!(members.iter().all(|m| m.me), "create_group: others are in it already");
+    refused_groups(p)?;
+    p.leave(account, &id).context("leave the new group")
 }
 
 /// Adds our reaction and takes it away again.

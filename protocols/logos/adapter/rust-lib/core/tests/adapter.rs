@@ -1,7 +1,7 @@
 //! The adapter over a stand-in for chat_module.
 
 use hurdling_cats_interface::contract::*;
-use hurdling_cats_interface::{conformance, Body, Older, Sent};
+use hurdling_cats_interface::{conformance, Older, Sent};
 use hurdling_cats_logos::chat::{self, Chat, Conversation as Convo, Fail, Member, Message};
 use hurdling_cats_logos::{Adapter, Events, Waits};
 use std::path::PathBuf;
@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 const ME: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const BOB: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const CAT: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 const EVE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 
 #[derive(Default)]
@@ -34,6 +35,8 @@ struct Fake {
     /// The network node has not started. chat_module loses what it is asked to send, and says it went well.
     starting: AtomicBool,
     offline: AtomicBool,
+    /// Who was invited, by one call each.
+    added: Mutex<Vec<Vec<String>>>,
     /// When each message was handed over.
     sent_at: Mutex<Vec<Instant>>,
     clock: AtomicU64,
@@ -129,8 +132,12 @@ impl Chat for Fake {
         self.add("made", Convo { group: true, name: Some(name.into()), ..Default::default() });
         Ok("made".into())
     }
-    fn add_members(&self, _: &str, _: &[String]) -> chat::Result<()> {
-        Err(Fail::Refused("an earlier add is still to be applied".into()))
+    fn add_members(&self, _: &str, addresses: &[String]) -> chat::Result<()> {
+        if self.refuse.load(Ordering::Relaxed) {
+            return Err(Fail::Refused("an earlier add is still to be applied".into()));
+        }
+        self.added.lock().unwrap().push(addresses.to_vec());
+        Ok(())
     }
     fn send(&self, id: &str, text: &str) -> chat::Result<()> {
         self.stall();
@@ -438,15 +445,40 @@ fn groups() {
     let (a, _) = open(&fake, &dir("groups"));
     until("roster", || a.members(ME, "group").unwrap().len() == 2);
     assert!(a.members(ME, "group").unwrap()[1].name.as_deref().unwrap().contains("joining"));
-    assert_eq!((a.settings().groups[0].members, a.settings().groups[0].joining), (1, 1));
-    a.create_group("Dogs").unwrap();
-    until("made", || a.settings().groups.len() == 2 && !a.settings().busy);
-    a.invite("made", EVE).unwrap();
-    until("refused", || !a.settings().busy);
-    assert!(a.settings().error.unwrap().contains("still to be applied"));
-    assert_eq!(a.invite("direct", EVE).unwrap_err().code, Code::NotFound);
-    let m = a.window(ME, "group", None, 1).unwrap().messages;
-    assert!(m.iter().all(|m| !matches!(m.body, Body::Deleted)));
+
+    let made = a.create_group(ME, " Dogs ").unwrap();
+    let group = find(&a, &made);
+    assert_eq!((group.name.as_str(), group.kind, group.can_invite), ("Dogs", Kind::Group, true));
+    let invite = |to: &str, addresses: &[&str]| a.invite(ME, to, &addresses.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+    let bad = invite(&made, &[BOB, "bob"]).unwrap_err();
+    assert!(bad.code == Code::Invalid && bad.message.starts_with("bob "), "{bad:?}");
+    assert_eq!(invite(&made, &[BOB, ME]).unwrap_err().code, Code::Invalid);
+    fake.refuse.store(true, Ordering::Relaxed);
+    let refused = invite(&made, &[BOB]).unwrap_err();
+    assert!(refused.code == Code::Failed && refused.message.contains("still to be applied"), "{refused:?}");
+    assert!(fake.added.lock().unwrap().is_empty());
+    fake.refuse.store(false, Ordering::Relaxed);
+    invite(&made, &[&BOB.to_uppercase(), CAT]).unwrap();
+    assert_eq!(*fake.added.lock().unwrap(), [[BOB, CAT]]);
+
+    // Eve is joining this one already.
+    invite("group", &[EVE]).unwrap();
+    invite("group", &[EVE, BOB]).unwrap();
+    assert_eq!(fake.added.lock().unwrap()[1..], [[BOB]]);
+    for chat in ["direct", "old"] {
+        assert!(!find(&a, chat).can_invite);
+        assert_eq!(invite(chat, &[CAT]).unwrap_err().code, Code::NotPossible);
+    }
+}
+
+#[test]
+fn nobody_can_be_invited_to_a_group_that_a_restart_ended() {
+    let fake = fake();
+    fake.add("over", Convo { group: true, history_only: true, ..Default::default() });
+    let (a, _) = open(&fake, &dir("over"));
+    until("listed", || a.conversations(ME).unwrap().iter().any(|c| c.id == "over"));
+    assert!(!find(&a, "over").can_invite);
+    assert_eq!(a.invite(ME, "over", &[CAT.into()]).unwrap_err().code, Code::NotPossible);
 }
 
 #[test]
@@ -458,8 +490,9 @@ fn nothing_is_started_with_anyone_before_the_network_is_there() {
     let before = chats();
     let refused = a.open_chat(ME, EVE).unwrap_err();
     assert!(refused.message.contains("connecting"), "{}", refused.message);
-    assert!(a.create_group("Dogs").is_err());
-    assert!(a.invite("group", EVE).is_err());
+    assert!(a.create_group(ME, "Dogs").unwrap_err().message.contains("connecting"));
+    assert!(a.invite(ME, "group", &[BOB.into()]).unwrap_err().message.contains("connecting"));
+    assert!(fake.added.lock().unwrap().is_empty());
     assert_eq!(chats(), before);
 
     fake.starting.store(false, Ordering::Relaxed);

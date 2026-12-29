@@ -95,6 +95,14 @@ impl HurdlingCatsMatrixModule for Matrix {
         self.answer(HUB, |a| a.open_chat(&account, &address))
     }
 
+    fn create_group(&self, account: String, name: String) -> String {
+        self.answer(HUB, |a| a.create_group(&account, &name))
+    }
+
+    fn invite(&self, account: String, conversation: String, addresses_json: String) -> String {
+        self.answer(HUB, |a| a.invite(&account, &conversation, &argument::<Vec<String>>(&addresses_json)?))
+    }
+
     fn accept_invite(&self, account: String, conversation: String) -> String {
         self.answer(HUB, |a| a.accept_invite(&account, &conversation))
     }
@@ -144,10 +152,6 @@ impl HurdlingCatsMatrixModule for Matrix {
 
     fn set_receipts(&self, on: bool) -> String {
         self.answer(SETTINGS, |a| a.set_receipts(on))
-    }
-
-    fn create_room(&self, name: String, invite: String) -> String {
-        self.answer(SETTINGS, |a| a.create_room(name, invite))
     }
 
     fn log_out(&self, force: bool) -> String {

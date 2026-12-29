@@ -106,6 +106,12 @@ impl Provider for Module {
     fn open_chat(&self, account: &str, address: &str) -> Result<String> {
         self.mock()?.open_chat(account, address)
     }
+    fn create_group(&self, account: &str, name: &str) -> Result<String> {
+        self.mock()?.create_group(account, name)
+    }
+    fn invite(&self, account: &str, conversation: &str, addresses: &[String]) -> Result<()> {
+        self.mock()?.invite(account, conversation, addresses)
+    }
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()> {
         self.mock()?.accept_invite(account, conversation)
     }
@@ -293,6 +299,26 @@ fn chats_are_opened_accepted_and_left() {
     s.hub().accept_invite(&place(A, "invite")).unwrap();
     s.hub().act(&place(A, "invite"), send("thanks")).unwrap();
     assert_eq!(s.hub().open_chat(A, ACCOUNT, "nonsense").unwrap_err().code, Code::Invalid);
+}
+
+#[test]
+fn groups_are_made_and_people_invited() {
+    let s = Setup::connected();
+    assert!(s.hub().adapters()[0].accounts[0].can_create_groups);
+    let group = s.hub().create_group(B, ACCOUNT, "Vet visits").unwrap();
+    assert_eq!((group.module.as_str(), group.account.as_str()), (B, ACCOUNT));
+    eventually("listed", || {
+        s.hub().conversations().iter().any(|l| l.place == group && l.conversation.name == "Vet visits" && l.conversation.can_invite)
+    });
+    assert_eq!(s.listed(A), 8);
+
+    let invite = |addresses: &[&str]| s.hub().invite(&group, &addresses.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+    assert_eq!(invite(&["@carol:mock", "nonsense"]).unwrap_err().code, Code::Invalid);
+    assert_eq!(invite(&[]).unwrap_err().code, Code::Invalid);
+    assert_eq!(s.hub().members(&group).unwrap().len(), 1);
+    invite(&["@carol:mock", "@dave:mock"]).unwrap();
+    assert_eq!(s.hub().members(&group).unwrap().len(), 3);
+    assert_eq!(s.hub().create_group("other", ACCOUNT, "x").unwrap_err().code, Code::NotFound);
 }
 
 #[test]

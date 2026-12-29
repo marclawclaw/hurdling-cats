@@ -187,7 +187,13 @@ impl Session {
             Link::Unlinked => AccountState::Attention(UNLINKED.into()),
             Link::Outdated => AccountState::Attention("Signal no longer accepts this version. Update the Signal adapter.".into()),
         };
-        Account { id: self.me.id.clone(), address: self.me.phone.clone(), name: self.people.lock().unwrap().name(&self.me.id), state }
+        Account {
+            id: self.me.id.clone(),
+            address: self.me.phone.clone(),
+            name: self.people.lock().unwrap().name(&self.me.id),
+            state,
+            can_create_groups: false,
+        }
     }
 
     pub fn conversations(&self) -> Result<Vec<Conversation>> {
@@ -221,6 +227,7 @@ impl Session {
                     marked_unread: false,
                     activity_ms: newest.as_ref().map_or(0, |r| r.at),
                     preview: newest.map(|r| translate::preview(&r.body)),
+                    can_invite: false,
                     id,
                 })
             })

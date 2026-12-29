@@ -82,6 +82,15 @@ impl Provider for Ipc {
         self.ask(NETWORK, |c, f| c.open_chat_async_with_timeout(account, address, NETWORK, f))
     }
 
+    fn create_group(&self, account: &str, name: &str) -> Result<String> {
+        self.ask(NETWORK, |c, f| c.create_group_async_with_timeout(account, name, NETWORK, f))
+    }
+
+    fn invite(&self, account: &str, conversation: &str, addresses: &[String]) -> Result<()> {
+        let addresses = serde_json::json!(addresses).to_string();
+        self.ask(NETWORK, |c, f| c.invite_async_with_timeout(account, conversation, &addresses, NETWORK, f))
+    }
+
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()> {
         self.ask(NETWORK, |c, f| c.accept_invite_async_with_timeout(account, conversation, NETWORK, f))
     }

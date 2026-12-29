@@ -315,7 +315,7 @@ impl Provider for Adapter {
     }
 
     fn accounts(&self) -> Result<Vec<Account>> {
-        let shut = |a: &Known, state| Account { id: a.user.clone(), address: a.phone.clone(), name: None, state };
+        let shut = |a: &Known, state| Account { id: a.user.clone(), address: a.phone.clone(), name: None, state, can_create_groups: false };
         Ok(match &self.shared.state.lock().unwrap().phase {
             Phase::Empty => vec![],
             Phase::Opening(a) => vec![shut(a, AccountState::Connecting)],
@@ -364,6 +364,16 @@ impl Provider for Adapter {
             Ok(Err(trouble)) => Err(Error::new(Code::Failed, say(trouble))),
             Err(_) => Err(unavailable("Signal didn't answer.")),
         }
+    }
+
+    fn create_group(&self, account: &str, _: &str) -> Result<String> {
+        self.session(account)?;
+        Err(impossible("Make groups in Signal on your phone. They show up here."))
+    }
+
+    fn invite(&self, account: &str, conversation: &str, _: &[String]) -> Result<()> {
+        self.session(account)?.state(conversation)?;
+        Err(impossible("Invite people in Signal on your phone."))
     }
 
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()> {

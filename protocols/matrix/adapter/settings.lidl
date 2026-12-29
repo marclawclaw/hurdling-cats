@@ -10,7 +10,6 @@
   method verify_match(same: bool) -> tstr
   method verify_cancel() -> tstr
   method set_receipts(on: bool) -> tstr
-  method create_room(name: tstr, invite: tstr) -> tstr
   method log_out(force: bool) -> tstr
   method retry() -> tstr
   event settings_changed()

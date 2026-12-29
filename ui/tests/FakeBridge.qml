@@ -80,6 +80,7 @@ QtObject {
             uiState = args[0]
             return { ok: null }
         case "open_chat": return { ok: { module: args[0], account: args[1], conversation: "with " + args[2] } }
+        case "create_group": return { ok: { module: args[0], account: args[1], conversation: "group " + args[2] } }
         case "inspect_adapter":
             return infos[args[0]] ? { ok: infos[args[0]] } : { error: { code: "unavailable", message: "gone" } }
         case "window": {
@@ -121,8 +122,8 @@ QtObject {
 
     function adapter(module, state) {
         return { module: module, state: state || "running", accounts: [{ id: "a", address: "@me", name: null,
-                 state: { type: "online" } }],
-                 info: { contract: "0.2.0", protocol: "P-" + module, settings_app: module + "_ui", address_hint: "@x" } }
+                 state: { type: "online" }, can_create_groups: false }],
+                 info: { contract: "0.3.0", protocol: "P-" + module, settings_app: module + "_ui", address_hint: "@x" } }
     }
 
     function chat(module, id, unread) {
@@ -130,7 +131,7 @@ QtObject {
                  mark: { pinned: false, muted: false, name: null },
                  conversation: { id: id, name: "Chat " + id, kind: "direct", peer: null, state: { type: "joined" },
                                  security: "Sealed with wax", unread: unread || 0, mentions: unread || 0, unread_threads: 0,
-                                 marked_unread: false, activity_ms: 1, preview: null } }
+                                 marked_unread: false, activity_ms: 1, preview: null, can_invite: false } }
     }
 
     // `sections` is {name: [ids]}, "" being the channels of no section.

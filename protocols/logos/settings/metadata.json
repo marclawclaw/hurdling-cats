@@ -4,7 +4,7 @@
   "version": "0.0.1",
   "type": "ui_qml",
   "category": "chat",
-  "description": "Starts the Logos Chat account Hurdling Cats uses, and its groups",
+  "description": "Starts the Logos Chat account Hurdling Cats uses",
   "view": "Main.qml",
   "icon": "icon.png",
   "dependencies": ["hurdling_cats_logos_module"],

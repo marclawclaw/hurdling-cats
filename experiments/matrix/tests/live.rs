@@ -133,6 +133,12 @@ impl Provider for Settled<'_> {
     fn open_chat(&self, a: &str, address: &str) -> Result<String> {
         self.0.adapter.open_chat(a, address)
     }
+    fn create_group(&self, a: &str, name: &str) -> Result<String> {
+        self.0.adapter.create_group(a, name)
+    }
+    fn invite(&self, a: &str, c: &str, addresses: &[String]) -> Result<()> {
+        self.0.adapter.invite(a, c, addresses)
+    }
     fn accept_invite(&self, a: &str, c: &str) -> Result<()> {
         self.0.adapter.accept_invite(a, c)
     }
@@ -198,9 +204,9 @@ fn server_process(signal: &str) {
 fn no_call_waits_for_a_stuck_server() {
     let (alice, bob) = (Device::log_in("stuck-alice", "alice"), Device::log_in("stuck-bob", "bob"));
     // Not their usual chat, which has messages this device can't read: see the next test.
-    alice.adapter.create_room("stuck".into(), bob.me.clone()).unwrap();
-    let find = |d: &Device| d.adapter.conversations(&d.me).unwrap().into_iter().find(|c| c.name == "stuck");
-    let chat = until("the invite", || find(&bob)).id;
+    let chat = alice.adapter.create_group(&alice.me, "stuck").unwrap();
+    alice.adapter.invite(&alice.me, &chat, std::slice::from_ref(&bob.me)).unwrap();
+    until("the invite", || bob.conversation(&chat));
     bob.adapter.accept_invite(&bob.me, &chat).unwrap();
     until("bob to be in", || alice.adapter.members(&alice.me, &chat).ok()?.iter().any(|m| m.address == bob.me).then_some(()));
     bob.send(&chat, "before");
@@ -517,7 +523,7 @@ fn a_message_the_server_refuses_and_a_room_that_may_only_be_read() {
         let mut request = create_room::v3::Request::new();
         request.name = Some("Announcements".into());
         request.invite = vec![user_id!("@bob:localhost").to_owned()];
-        let levels = serde_json::json!({ "events_default": 50 });
+        let levels = serde_json::json!({ "events_default": 50, "invite": 50 });
         request.power_level_content_override = Some(Raw::from_json_string(levels.to_string()).unwrap());
         let client = log_in_plainly("dave").await;
         let room = client.send(request).await.unwrap().room_id;
@@ -533,9 +539,11 @@ fn a_message_the_server_refuses_and_a_room_that_may_only_be_read() {
     let invite = until("the invite", || bob.conversation(&news));
     assert_eq!((invite.state, invite.name.as_str()), (ConversationState::Invited, "Announcements"));
     bob.adapter.accept_invite(&bob.me, &news).unwrap();
-    until("the room to say it can only be read", || {
+    let news_row = until("the room to say it can only be read", || {
         bob.conversation(&news).filter(|c| matches!(c.state, ConversationState::ReadOnly(_)) && c.security.starts_with("Not encrypted"))
     });
+    assert!(!news_row.can_invite);
+    assert_eq!(bob.adapter.invite(&bob.me, &news, &["@carol:localhost".into()]).unwrap_err().code, Code::NotPossible);
     let heard = bob.see_text(&news, "hear ye");
     assert_eq!(heard.can, []);
     let send = Action::Send { text: "me too".into(), reply_to: None, request: "x".into() };
@@ -875,16 +883,31 @@ fn two_devices_verify_each_other_by_emoji() {
 
 #[test]
 #[ignore = "needs HOMESERVER"]
-fn a_new_room_and_being_put_out_of_it() {
+fn a_new_group_and_being_put_out_of_it() {
     let (alice, bob) = (Device::log_in("room-alice", "alice"), Device::log_in("room-bob", "bob"));
-    assert_eq!(alice.adapter.create_room("Vet visits".into(), "bob".into()).unwrap_err().code, Code::Invalid);
-    alice.adapter.create_room("Vet visits".into(), format!("{}, @carol:localhost", bob.me)).unwrap();
-    assert_eq!(alice.settled().error, None);
-    let find = |d: &Device| d.adapter.conversations(&d.me).unwrap().into_iter().find(|c| c.name == "Vet visits");
-    let room = until("the room", || find(&alice).filter(|c| c.security == "End-to-end encrypted" && c.kind == Kind::Group));
-    until("the invite", || find(&bob).filter(|c| c.state == ConversationState::Invited));
+    let id = alice.adapter.create_group(&alice.me, " Vet visits ").unwrap();
+    let invite = |by: &Device, people: &[&str]| by.adapter.invite(&by.me, &id, &people.iter().map(|p| p.to_string()).collect::<Vec<_>>());
+    // At once, before the server has told us anything of the group.
+    let bad = invite(&alice, &[&bob.me, "carol"]).unwrap_err();
+    assert!(bad.code == Code::Invalid && bad.message.starts_with("carol "), "{bad:?}");
+    assert_eq!(invite(&alice, &[&bob.me, &alice.me]).unwrap_err().code, Code::Invalid);
+    let room = until("the group", || alice.conversation(&id).filter(|c| c.name == "Vet visits"));
+    assert_eq!((room.security.as_str(), room.kind, room.can_invite), ("End-to-end encrypted", Kind::Group, true));
+    assert!(bob.conversation(&id).is_none());
+
+    // The server knows no @nobody, and those after them are invited all the same.
+    let refused = invite(&alice, &["@nobody:elsewhere.invalid", &bob.me]).unwrap_err();
+    assert!(refused.code == Code::Failed && refused.message.contains("@nobody:elsewhere.invalid"), "{refused:?}");
+    assert!(!refused.message.contains(&bob.me), "{refused:?}");
+    let invited = until("the invite", || bob.conversation(&id));
+    assert_eq!((invited.state, invited.can_invite), (ConversationState::Invited, false));
     bob.adapter.accept_invite(&bob.me, &room.id).unwrap();
     until("bob to be in", || alice.adapter.members(&alice.me, &room.id).unwrap().iter().any(|m| m.address == bob.me).then_some(()));
+    // Bob is in, so only Carol is new.
+    invite(&alice, &[&bob.me, "@carol:localhost"]).unwrap();
+    until("carol to be invited", || {
+        alice.adapter.members(&alice.me, &room.id).unwrap().iter().any(|m| m.address == "@carol:localhost").then_some(())
+    });
     alice.send(&room.id, "tuesday at nine");
     bob.see_text(&room.id, "tuesday at nine");
 

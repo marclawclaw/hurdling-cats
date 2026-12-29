@@ -177,6 +177,11 @@ fn not_possible() -> Error {
     Error::new(Code::NotPossible, "not possible here")
 }
 
+/// Whether this is `@name`.
+fn is_person(address: &str) -> bool {
+    address.starts_with('@') && address.len() > 1 && !address.contains(char::is_whitespace)
+}
+
 fn account_known(account: &str) -> Result<()> {
     if account == ACCOUNT { Ok(()) } else { Err(not_found("account")) }
 }
@@ -386,6 +391,10 @@ fn can(c: &Conv, r: &Row) -> Vec<Can> {
     can
 }
 
+fn can_invite(c: &Conv) -> bool {
+    c.kind == Kind::Group && c.state == ConversationState::Joined && c.parent.is_none()
+}
+
 fn react(reactions: &mut Vec<Reaction>, emoji: String, on: bool) {
     let i = reactions.iter().position(|r| r.emoji == emoji).unwrap_or_else(|| {
         reactions.push(Reaction { emoji, count: 0, mine: false });
@@ -425,7 +434,13 @@ impl Provider for Mock {
 
     fn accounts(&self) -> Result<Vec<Account>> {
         let s = self.answer();
-        Ok(vec![Account { id: ACCOUNT.into(), address: s.config.address.clone(), name: Some("Me".into()), state: AccountState::Online }])
+        Ok(vec![Account {
+            id: ACCOUNT.into(),
+            address: s.config.address.clone(),
+            name: Some("Me".into()),
+            state: AccountState::Online,
+            can_create_groups: true,
+        }])
     }
 
     fn conversations(&self, account: &str) -> Result<Vec<Conversation>> {
@@ -447,6 +462,7 @@ impl Provider for Mock {
                 marked_unread: c.marked_unread,
                 activity_ms: c.rows.last().map_or(c.created_ms, |r| r.timestamp_ms),
                 preview: c.rows.last().map(|r| preview(&r.body)),
+                can_invite: can_invite(c),
             })
             .collect())
     }
@@ -511,8 +527,8 @@ impl Provider for Mock {
     fn open_chat(&self, account: &str, address: &str) -> Result<String> {
         let mut s = self.answer();
         account_known(account)?;
-        let direct = address.starts_with('@');
-        if !(direct || address.starts_with('#')) || address.len() < 2 || address.contains(char::is_whitespace) {
+        let direct = is_person(address);
+        if !direct && (!address.starts_with('#') || address.len() < 2 || address.contains(char::is_whitespace)) {
             return Err(Error::new(Code::Invalid, "an address is @name or #room"));
         }
         let found = s.conversations.iter().find(|c| {
@@ -537,6 +553,43 @@ impl Provider for Mock {
         drop(s);
         self.emit(&[list_changed()]);
         Ok(id)
+    }
+
+    fn create_group(&self, account: &str, name: &str) -> Result<String> {
+        let mut s = self.answer();
+        account_known(account)?;
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::new(Code::Invalid, "a group needs a name"));
+        }
+        s.next_key += 1;
+        let id = format!("group{}", s.next_key);
+        s.conversations.push(conv(&id, name, Kind::Group, ConversationState::Joined, Vec::new()));
+        drop(s);
+        self.emit(&[list_changed()]);
+        Ok(id)
+    }
+
+    /// They join at once.
+    fn invite(&self, account: &str, conversation: &str, addresses: &[String]) -> Result<()> {
+        let mut s = self.answer();
+        let at = s.index(account, conversation)?;
+        if !can_invite(&s.conversations[at]) {
+            return Err(not_possible());
+        }
+        if let Some(bad) = addresses.iter().find(|a| !is_person(a) || **a == s.config.address) {
+            return Err(Error::new(Code::Invalid, format!("{bad} can't be invited: an address is @name, and not your own")));
+        }
+        let others = &mut s.conversations[at].others;
+        for address in addresses {
+            if !others.iter().any(|(a, _)| a == address) {
+                others.push((address.clone(), None));
+            }
+        }
+        let events = s.changed(conversation);
+        drop(s);
+        self.emit(&events);
+        Ok(())
     }
 
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()> {

@@ -91,13 +91,13 @@ took
 
 if [[ ${GROUP:-} ]]; then
   echo "-- group"
-  good "$(set_up alice create_group '"Cats"')" create_group >/dev/null
-  until_true 60 "group made" '(.groups | length == 1) and .busy == false' set_up alice settings
-  group=$(set_up alice settings | jq -r '.ok.groups[0].id')
-  good "$(set_up alice invite "$(str "$group")" "$(str "${address[bob]}")")" invite >/dev/null
-  until_true 60 "invite asked" '.busy == false and .error == null and .groups[0].joining == 1' set_up alice settings
+  group=$(ok alice create_group "$(str $A)" "$(str "${address[alice]}")" '"Cats"' | jq -r 'if type == "object" then .conversation else . end')
+  until_true 60 "group made" "any(.[]; .place.conversation == \"$group\" and .conversation.can_invite)" chats alice
+  ok alice invite "$(place alice "$group")" "$(jq -nc --arg b "${address[bob]}" '[$b] | tojson')" >/dev/null
+  members() { ask alice members "$(place alice "$group")"; }
+  until_true 60 "bob joining" 'any(.[]; .name // "" | contains("(joining"))' members
   until_true 300 "bob joined" "any(.[]; .place.conversation == \"$group\")" chats bob
-  until_true 60 "applied" '.groups[0].joining == 0 and .groups[0].members == 2' set_up alice settings
+  until_true 60 "applied" 'length == 2 and all(.[]; .name // "" | contains("(joining") | not)' members
   [[ $(say alice "$group" "a marmalade group") ]]; reads bob "$group" "a marmalade group"
   [[ $(say bob "$group" "a tortoiseshell group") ]]; reads alice "$group" "a tortoiseshell group"
   # chat_module learns of delivery from what members send afterwards, if at all.
