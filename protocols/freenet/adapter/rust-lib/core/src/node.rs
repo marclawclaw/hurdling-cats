@@ -58,6 +58,7 @@ pub fn check_address(typed: &str) -> std::result::Result<String, &'static str> {
     }
 }
 
+#[derive(Clone)]
 pub struct Live;
 
 pub struct Socket {

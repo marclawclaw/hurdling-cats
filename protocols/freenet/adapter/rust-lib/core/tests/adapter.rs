@@ -2,8 +2,10 @@
 
 #[path = "fake/mod.rs"]
 mod fake;
+#[path = "person/mod.rs"]
+mod person;
 
-use fake::{AUTHOR, Fake, Person, Public, noise, place, wait_for};
+use fake::{AUTHOR, Fake, Public, noise, place};
 use freenet_migrate::pointer::{PointerFloor, PointerRecord, PointerResolver, pointer_signing_message};
 use hurdling_cats_freenet::{
     adapter::ACCOUNT,
@@ -11,6 +13,7 @@ use hurdling_cats_freenet::{
     node::Node,
     room::{GENERATION, earlier},
 };
+use person::{Person, wait_for};
 use std::time::Duration;
 
 fn two(node: &Fake) -> (Person<Fake>, Person<Fake>, String) {
