@@ -1,6 +1,6 @@
 # Hurdling Cats: UI design
 
-What the chat app looks like, says and does. Written against contract 0.2 (`interface/src`). What it needs beyond 0.2 is listed under "Needed from the
+What the chat app looks like, says and does. Written against contract 0.2 (`interface/src`), now 0.3. What it needs beyond 0.2 is listed under "Needed from the
 contract and the hub" and marked **[C1]** to **[H3]** where used.
 
 ## Principles
@@ -13,7 +13,7 @@ contract and the hub" and marked **[C1]** to **[H3]** where used.
 
 ## Where things are
 The sidebar has two tabs, **Chats** and **Spaces**, and one search over both. The main pane shows one conversation and, beside it, one panel: Details or a
-thread. **Settings** is a page in place of both. Sign-in, keys, networks and group administration are in each protocol's own settings app.
+thread. **Settings** is a page in place of both. Sign-in, keys and networks are in each protocol's own settings app.
 
 **What goes in Chats:** every `direct` and `group`; every invitation; a `channel` that is pinned or is in no space. **What goes in Spaces:** everything a
 space lists. A group that is in a space shows in both.
@@ -205,11 +205,16 @@ there is no count.
 **Details** (replaces Members), a `LogosSidePanel` with one scrolling page: name with "Name this person" or "Rename for me", and "Calls themselves <name>" if
 that differs; "Address" in full, wrapped, in a `LogosCopyableText` (direct only); "Protocol", "Your account", "Who can read this" (`security`), "In spaces";
 `LogosListRow` with `LogosSwitch` for "Pinned" and "Muted"; "Members (24)", with a filter field from 20 up, and per member a menu: Message, Name this person…,
-Copy address; last "Leave…" or "Delete chat…".
+Copy address; "Invite people…" beside "Members" if the chat has `can_invite`; last "Leave…" or "Delete chat…".
 
 **New chat**, `LogosDialog`: "From" (account; hidden if there is one, else the last used), "Address" (`address_hint` as placeholder), "Name, only for you"
-(optional, sets the local name). Under a line: "Your address, to give to others" with a copy button. Last line: "To make a group, open Logos Chat settings.",
-a link to the chosen account's settings app. Main button "Start chat".
+(optional, sets the local name). Under a line: "Your address, to give to others" with a copy button. Last line, if some account has `can_create_groups`:
+the link "Make a group instead", to New group with the same account. Main button "Start chat".
+
+**New group**, `LogosDialog`: "From" (only accounts with `can_create_groups`; hidden if there is one), "Group name", "People, optional" (addresses with spaces
+or commas between them, `address_hint` as placeholder). Main button "Create group". Then the group opens. Once it is made, the same dialog is **Invite people**:
+only "People", with the main button "Invite". So if inviting fails, it stays open with the addresses, says "The group is made, but inviting didn't work." and why,
+and never makes a second group. Details opens it like that too.
 
 **Settings**, `LogosSections`:
 - *Accounts.* A card per adapter: protocol, state, and per account its name, address with a copy button, state. Buttons "Open settings" and, in `⋯`,
@@ -235,6 +240,7 @@ protocol. The settings app says so if its protocol allows only one account.
 | Chat | account `connecting` | nothing for 5 s, then a thin line "Connecting…" |
 | Chat | account `offline` / `attention` | thin line: "Offline: <reason>. You can read; sending may fail.", composer usable / the adapter's text and "Open settings" |
 | Chat | adapter not running | "Matrix isn't running." "Reconnect". Messages on screen stay; composer off |
+| New group | no answer | "No answer. The group may have been made: look in the list before trying again." Inviting: "No answer. They may have been invited: look at the members before trying again." |
 | Any action | failed | `LogosToast`, stays 8 s: "Couldn't leave: <reason>" |
 
 When there was no answer, keep today's wording: "No answer. It may or may not have happened."
@@ -281,7 +287,7 @@ All in the local clone and in what Basecamp 0.4.2 ships:
   `LogosSearchBar`, `LogosListRow` (Details, Settings), `LogosSwitch`, `LogosMenu`, `LogosMenuItem`, `LogosMenuSeparator`, `LogosIconButton`, `LogosButton`,
   `LogosLink`, `LogosDialog`, `LogosWarningDialog` (leave, delete), `LogosNotice`, `LogosToast`, `LogosStateView`, `LogosSpinner`, `LogosInfoButton`,
   `LogosToolTip`, `LogosCopyableText`, `LogosCopyButton`, `LogosTextArea`, `LogosTextField`, `LogosComboBox`, `LogosScrollBar`.
-- Ours, in `qml/HurdlingCats/`: `ChatRow`, `TreeRow`, `CountBadge`, `Timeline`, `MessageRow`, `Composer`, `DetailsPanel`, `ThreadPanel`. `Chip` goes.
+- Ours, in `qml/HurdlingCats/`: `ChatRow`, `TreeRow`, `CountBadge`, `Timeline`, `MessageRow`, `Composer`, `DetailsPanel`, `ThreadPanel`, `AccountPicker`. `Chip` goes.
   `LogosListRow` is too tall (52 to 64) for the sidebar.
 - `LogosIcons` has info, more, search, copy, close, back, arrows, check, warning, trash and refresh. Ship our own SVGs for plus, pin, mute, reply, thread,
   react and arrow-down in `qml/icons/`.
@@ -297,7 +303,6 @@ Same order in each, on one `LogosFormLayout` page with headings, so that the sec
 | Security | Is this device trusted; how messages are kept on this computer | Recovery key, verified or not, keyring warning; later emoji verification and device list | "Messages are kept here without real encryption." |
 | Privacy | What others learn from you | "Send read receipts" (on). Off sends private ones | Nothing yet: say that no read receipts exist |
 | Network | Where it connects | Homeserver | Network, with "Everyone you talk to must be on the same one." |
-| Groups | What the chat app can't do | Create a room; later invite and room settings | Create a group, invite, members and who is still joining ("about two minutes") |
 | Limits | What will surprise you, in two or three sentences | Images show as names only; one account | Restarts end chats; if the other person restarted, what you send in the old chat is lost; shared with the Logos Chat app |
 | Leave | Sign out, and what is lost | As now | "Delete all ended chats"; stopping the account |
 
@@ -339,7 +344,7 @@ Hub:
 **Later:**
 - Images and avatars (spike S3), files, link opening. Desktop notifications and a count on Basecamp's icon: neither turned up in Basecamp's source. Raise it upstream.
 - "Mark space as read", sending from an ended chat straight into a new one, `@` completion (needs mentions in `Send`), a full emoji picker, search in messages
-  (needs a contract method), making groups from the chat app.
+  (needs a contract method), renaming a group and removing people from it (need contract methods).
 
 ## Choices the owner may want to overturn
 1. The same person on two protocols stays two rows.
@@ -349,4 +354,3 @@ Hub:
 5. Drafts are lost when the app closes, rather than written to disk unencrypted. Decided: keep them, encrypted on disk.
    Not built yet.
 6. Thread replies never show in the chat itself.
-7. Creating groups stays in the settings apps.

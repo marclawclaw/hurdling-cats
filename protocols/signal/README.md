@@ -49,7 +49,7 @@ Best with an account that you can afford to have trouble with. Signal doesn't su
 - Message requests aren't marked as such. Starting a chat needs the number of a known contact or a username: other
   numbers can't be looked up. Not by name either, as presage doesn't tell names saved on the phone from those that
   strangers gave themselves.
-- Groups can't be made, joined, changed or left here. That only admins may write in a group isn't known until
+- Groups can't be made, joined, changed or left here, and nobody can be invited: presage has no call for it. That only admins may write in a group isn't known until
   sending fails.
 - An edit, deletion or reaction that fails for part of a group stays as you made it, with a line in the chat that says so:
   presage doesn't tell who got it. A failed message is sent again to all, and shows once to those who had it.

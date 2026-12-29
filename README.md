@@ -1,7 +1,7 @@
 # Hurdling Cats
 
 One chat app for many protocols, on Logos Basecamp. Direct chats and private groups of every protocol are in
-one list; Matrix spaces and Discord servers are in another.
+one list; Matrix spaces and Discord servers are in another. New groups can be made in Matrix and Logos Chat.
 
 | Protocol | State |
 |---|---|

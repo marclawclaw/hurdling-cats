@@ -1,7 +1,7 @@
 # Hurdling Cats: plan
 
 A multi-protocol chat app for Basecamp. Status, 2026-12-28: the hub, the chat app and four adapters exist, on
-contract 0.2. Logos Chat works on `logos.dev`, Matrix on local servers; Discord and Signal have only met
+contract 0.3. Logos Chat works on `logos.dev`, Matrix on local servers; Discord and Signal have only met
 stand-ins for their servers. How the chat app behaves is in [ui/DESIGN.md](ui/DESIGN.md).
 
 ## Goal
@@ -20,7 +20,7 @@ Not goals:
 
 ```
  hurdling_cats_ui  ---- "open settings" (Basecamp intent) ---->  one settings app per protocol
-      |  merged chats                                             login, devices, keys, room admin
+      |  merged chats                                             login, devices, keys
  hurdling_cats_module     the hub                                          |
       |  chat_provider: the shared contract                                | the adapter's own API
       +-- hurdling_cats_logos_module    ->  chat_module                 <--+
@@ -40,8 +40,8 @@ crypto dependencies never have to resolve together, and Freenet's LGPL crates st
 
 | | Owns | Does not own |
 |---|---|---|
-| Chat UI | Merged list, threads, composer, drafts | Any protocol name in an `if` |
-| Settings app | Login, device verification, key recovery, network options, room admin | Showing chats |
+| Chat UI | Merged list, threads, composer, drafts, making groups and inviting | Any protocol name in an `if` |
+| Settings app | Login, device verification, key recovery, network options | Showing chats |
 | Hub | Account registry, conversation index, pins, mutes, local names | Message history, protocol keys |
 | Adapter | Protocol session, keys, history, read position, unsent messages, translation to the common model | Cross-account state |
 
@@ -123,9 +123,9 @@ What it changed:
 - **Login left the contract.** River has no global account: an invitation carries a signing key for
   one room. A shared login flow would have been fiction; settings apps remove the need.
 
-**Verdict:** the abstraction holds for reading and writing chats, and not for identity, trust and room
-administration. Not yet tried: sending through the contract, the merged conversation list, media, and
-any of it across module boundaries.
+**Verdict:** the abstraction holds for reading and writing chats, and for making groups and inviting to
+them, but not for identity and trust. Not yet tried: sending through the contract, the merged conversation
+list, media, and any of it across module boundaries.
 
 ## The `chat_provider` contract
 
@@ -134,7 +134,7 @@ any of it across module boundaries.
 | Info | `provider_info`: interface version, protocol name, settings app name |
 | Read | `accounts`, `conversations`, `window(conversation, before, limit)`, `members`, `spaces`, `threads`. Fetching media waits for S3 |
 | Write | `act`: send, retry, edit, delete, react, start a thread, mark read or unread |
-| Start | `open_chat(address)`, `accept_invite`, `leave`. Creating and managing groups is the settings app's |
+| Start | `open_chat(address)`, `accept_invite`, `leave`, `create_group(name)`, `invite(conversation, addresses)`. An account says `can_create_groups` and a conversation `can_invite`: today Logos Chat and Matrix |
 | Events | `changed(conversation)`, `conversations_changed(account)`, `accounts_changed`. What needs attention is part of an account's state |
 
 - **Events carry no content.** The signer manager's source notes that the event plane is
