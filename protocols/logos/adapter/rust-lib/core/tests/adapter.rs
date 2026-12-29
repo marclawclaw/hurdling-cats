@@ -31,6 +31,8 @@ struct Fake {
     silent: AtomicU64,
     /// Calls left to refuse without an answer, as Logos does just after loading a module.
     deaf: AtomicU64,
+    /// The network node has not started. chat_module loses what it is asked to send, and says it went well.
+    starting: AtomicBool,
     clock: AtomicU64,
 }
 
@@ -81,7 +83,11 @@ impl Chat for Fake {
     }
     fn status(&self) -> chat::Result<chat::Status> {
         self.hear()?;
-        let state = if self.held.lock().unwrap().running { "online" } else { "stopped" };
+        let state = match self.held.lock().unwrap().running {
+            false => "stopped",
+            true if self.starting.load(Ordering::Relaxed) => "initialising",
+            true => "online",
+        };
         Ok(chat::Status { delivery_state: state.into(), detail: String::new() })
     }
     fn address(&self) -> chat::Result<String> {
@@ -434,4 +440,24 @@ fn groups() {
     assert_eq!(a.invite("direct", EVE).unwrap_err().code, Code::NotFound);
     let m = a.window(ME, "group", None, 1).unwrap().messages;
     assert!(m.iter().all(|m| !matches!(m.body, Body::Deleted)));
+}
+
+#[test]
+fn nothing_is_started_with_anyone_before_the_network_is_there() {
+    let fake = fake();
+    fake.starting.store(true, Ordering::Relaxed);
+    let (a, _) = open(&fake, &dir("starting"));
+    let chats = || fake.held.lock().unwrap().convs.len();
+    let before = chats();
+    let refused = a.open_chat(ME, EVE).unwrap_err();
+    assert!(refused.message.contains("connecting"), "{}", refused.message);
+    assert!(a.create_group("Dogs").is_err());
+    assert!(a.invite("group", EVE).is_err());
+    assert_eq!(chats(), before);
+
+    fake.starting.store(false, Ordering::Relaxed);
+    a.changed(None);
+    until("online", || a.accounts().unwrap()[0].state == AccountState::Online);
+    a.open_chat(ME, EVE).unwrap();
+    assert_eq!(chats(), before + 1);
 }
