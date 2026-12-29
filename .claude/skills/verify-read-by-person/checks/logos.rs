@@ -5,6 +5,7 @@
 
 #[path = "judge.rs"]
 mod judge;
+use hurdling_cats_interface::Body;
 
 const EVENTS: [&str; 8] = [
     "a message arrives",
@@ -48,7 +49,7 @@ impl Batch {
 
     fn start(&mut self) {
         self.adapter = None;
-        self.adapter = Some(Adapter::open(&self.dir, self.fake.clone(), Arc::new(Heard::default())));
+        self.adapter = Some(Adapter::open(&self.dir, self.fake.clone(), Arc::new(Heard::default()), SHORT));
         let (a, n) = (self.adapter.as_ref().unwrap(), self.cases.len());
         until("loaded", || a.conversations(ME).is_ok_and(|c| c.len() == n));
         self.settle();
