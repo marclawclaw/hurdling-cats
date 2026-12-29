@@ -20,6 +20,7 @@ build() { nix build --accept-flake-config "$1" -o "$out/$2"; }
 echo "Building. The first time takes a while."
 build "github:logos-co/logos-basecamp/$(pinned basecamp)#app" basecamp
 build "github:logos-co/logos-package-manager/$(pinned lgpm)#cli" lgpm
+build "$nixpkgs#noto-fonts-color-emoji" emoji
 while read -r name dir output; do build "$(ours "$dir" "$output")" "$name"; done <<<"$list"
 
 if pgrep -f "LogosBasecamp.*--user-dir $profile\$" >/dev/null; then
@@ -30,6 +31,17 @@ while read -r name _; do
   "$out/lgpm/bin/lgpm" --modules-dir "$profile/modules" --ui-plugins-dir "$profile/plugins" \
     --allow-unsigned --file "$out/$name"/*.lgx install >/dev/null
 done <<<"$list"
+
+# Not every system has an emoji font, and Matrix shows emoji to compare when it verifies a device.
+cat >"$profile/fonts.conf" <<EOF
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <include ignore_missing="yes">${FONTCONFIG_FILE:-/etc/fonts/fonts.conf}</include>
+  <dir>$out/emoji/share/fonts</dir>
+</fontconfig>
+EOF
+export FONTCONFIG_FILE=$profile/fonts.conf
 
 echo "Profile: $profile"
 LOGOS_NO_SCHEME_REGISTER=1 exec "$out/basecamp/bin/LogosBasecamp" --user-dir "$profile"
