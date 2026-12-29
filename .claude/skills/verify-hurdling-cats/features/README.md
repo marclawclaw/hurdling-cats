@@ -48,6 +48,7 @@ Leave out how it is built. Never weaken a journey to make it pass: a journey tha
 - [Spaces and threads](./spaces-and-threads.md): the Spaces tab, a channel, a thread and an answer in it.
 - [After a restart](./restart.md): chats, history and sending after quitting, and bringing back an account that isn't running.
 - [Logos Chat](./logos-chat.md): starting an account, writing first, being written to, closed chats after a restart, going on in a new one.
-- [Logos Chat groups](./logos-groups.md): making a group, inviting, talking.
+- [Matrix groups](./matrix-groups.md): making a group, an invite that fails, inviting later, talking.
+- [Logos Chat groups](./logos-groups.md): making a group with somebody, seeing them join, talking.
 
 Not mapped yet: search, message menus (edit, delete, react), details and naming people, settings, leaving a chat, disconnecting an account.

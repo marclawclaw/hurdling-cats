@@ -20,7 +20,8 @@
   app note <text>               a line in the log
   app receive <chat> <text>     somebody writes in a chat of the mock, as if from the network
   app room <user> <name>        bob, carol, dave, erin or frank makes a Matrix room and invites alice, our account
-  app say <user> <text>         they write in the last room made
+  app join <user> <name>        until alice has invited them to a group of that name, and then they join it
+  app say <user> <text>         they write in the last room made or joined with `app join`
   app heard <user> <text>       until they got this text from alice there: asks the homeserver, not the app
   app told <user> <text>        until their homeserver says that alice has read this message of theirs
   app untold <user> <text>      it doesn't say so now
@@ -511,6 +512,20 @@ def room(run, user, name):
     save(run)
 
 
+def join(run, user, name):
+    def named(room):
+        return any(e["type"] == "m.room.name" and e["content"].get("name") == name for e in room["invite_state"]["events"])
+    def invited():
+        rooms = matrix(run, user, "GET", "/_matrix/client/v3/sync?timeout=0").get("rooms", {}).get("invite", {})
+        return [i for i, room in rooms.items() if named(room)]
+    found = until(f"{user} isn't invited to {name!r}", invited, 20)
+    if len(found) > 1:
+        raise Failed(f"{user} is invited to {len(found)} groups named {name!r}")
+    matrix(run, user, "POST", f"/_matrix/client/v3/join/{urllib.parse.quote(found[0])}", {})
+    run["room"] = found[0]
+    save(run)
+
+
 def say(run, user, text):
     path = f"/_matrix/client/v3/rooms/{urllib.parse.quote(run['room'])}/send/m.room.message/{time.time_ns()}"
     matrix(run, user, "PUT", path, {"msgtype": "m.text", "body": text})
@@ -717,6 +732,7 @@ def main():
         elif command == "follow": return follow(run, *args)
         elif command == "peer": peer(run, *args)
         elif command == "room": room(run, *args)
+        elif command == "join": join(run, *args)
         elif command == "say": say(run, *args)
         elif command == "told": until("no read receipt for it", lambda: has_read(run, *args), 20)
         elif command == "untold":
