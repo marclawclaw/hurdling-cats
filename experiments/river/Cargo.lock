@@ -964,9 +964,9 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "river-core"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca1752ed03f3c1d0369a086f0d2894615fdfe98695e733fb6da5f735d3d7da85"
+checksum = "040eeb9802567b411eb4308c800550730a4a03f9684b0d9eb8258372cc262b64"
 dependencies = [
  "base64 0.22.1",
  "blake3",
