@@ -9,6 +9,7 @@ A person adds a chat account to Hurdling Cats. They sign in in that protocol's o
 - `refuse` leaves Hurdling Cats empty when the person says no to the question.
 - `sign-in` logs in to Matrix with a password.
 - `from-settings` starts in the settings app instead, with "Add to Hurdling Cats".
+- `stray-key` keeps the question open when Space or Enter is pressed.
 - `merge` shows the chats of two protocols in one list, and names the protocol of each.
 
 ## How to get to it (user POV)
@@ -30,13 +31,12 @@ Preconditions:
 - **Refuse.** The question names the protocol and the module: `app wait confirmText "read and send in all Mock chats"`, `app wait confirmModule hurdling_cats_mock_module`, `app shot question`. Press Cancel: `app click confirmNo`. Nothing was connected: `app wait firstAccount`, `app shot refused`.
 - **Add it after all.** `app click firstAccount`, `app click text=hurdling_cats_mock_ui`, `app click useAccount`, `app click confirmYes`. The chats are there: `app wait "row=Cat herders"`, `app shot mock-connected`.
 - **Sign in to Matrix.** Open Matrix Settings from the bar: `app click sidebar.app.hurdling_cats_matrix_ui`. Give the server: `app click address`, `app type address {server}`, `app click discover`. Give the account: `app click user`, `app type user alice`, `app click password`, `app type password pw`, `app click login`. The state becomes Connected: `app wait state Connected`, `app wait id @alice:localhost`, `app shot matrix-signed-in`.
-- **Connect from the settings app.** Press "Add to Hurdling Cats": `app click register`. Basecamp asks first: `app click text=Open@1`. Then Hurdling Cats does: `app wait confirmText "read and send in all Matrix chats"`, `app wait confirmModule "Asked by: hurdling_cats_matrix_ui"`, `app shot matrix-question`, `app click confirmYes`.
+- **Connect from the settings app.** Press "Add to Hurdling Cats": `app click register`. Basecamp asks first: `app click text=Open@1`. Then Hurdling Cats does: `app wait confirmText "read and send in all Matrix chats"`, `app wait confirmModule "Asked by: hurdling_cats_matrix_ui"`, `app shot matrix-question`. Nothing is preselected, so stray keys do nothing: `app key space`, `app key Return`, `app pause 1`, `app wait confirmModule hurdling_cats_matrix_module 1`. Press Connect: `app click confirmYes`.
 - **Proof.** Both protocols are in one list: `app wait "row=localhost Admin Room" "Matrix ·"`, `app wait "row=Cat herders" "Mock ·"`, `app shot merged`. End the video: `app cut`. The video shows both questions being answered; the last screenshot shows both protocols.
 
 ## Gotchas
 
 - Basecamp's own windows ("Choose an app", "Use this app?") come before our question. With one app that fits, Basecamp shows "Use this app?" with "Open".
-- Known finding, 2026-12-29: when the question comes from a settings app, "Connect" already has the keyboard, so one press of Space accepts. With "Add account" it doesn't. Don't send keys while a question is open, unless that is what you check.
 - A row names its protocol only once two protocols are connected.
 - "This account is barely protected" in Matrix Settings is right here: the run hides the person's keyring from the app. Whether the keyring is used is therefore not covered.
 - "localhost Admin Room" comes from the test homeserver, because alice is its first user.

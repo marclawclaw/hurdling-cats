@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Runs Hurdling Cats in a Basecamp of its own, on a display of its own, and uses it as a person would.
 
-  app build                     build what the working tree has (only files that git knows)
-  app start                     start from an empty profile; ready when Hurdling Cats' button is there
+  app build [logos]             build what the working tree has (only files that git knows)
+  app start [logos]             start from an empty profile; ready when Hurdling Cats' button is there
+                                "logos" adds Logos Chat, and a person on its public network: the peer
   app doctor                    is this run worth driving? Changes nothing
   app film <feature>            start the video; the next screenshots belong to this feature
   app cut                       end the video, check it, and make a sheet of stills from it
@@ -24,7 +25,13 @@
   app told <user> <text>        until their homeserver says that alice has read this message of theirs
   app untold <user> <text>      it doesn't say so now
   app matrix <user> <method> <path> [json]   any other request to the homeserver as one of them
-  app connect mock|matrix       add this account by the shortest way through the UI, as a precondition
+  app peer say <text>           the peer writes to us in Logos Chat, in the last chat they have with us
+  app peer write <text>         the peer starts a new chat with us; needs our address, so connect first
+  app peer heard <text>         until the peer has this text from us, once
+  app peer lacks <text>         the peer doesn't have it
+  app peer joined <group>       until the peer is in that group: about two minutes
+  app peer restart              the peer's Logos Chat stops and starts again
+  app connect mock|matrix|logos      add this account by the shortest way through the UI, as a precondition
   app restart                   quit Basecamp with Ctrl+Q and start it again on the same profile
   app follow <feature>          run every `app ...` in features/<feature>.md in order, until one fails
   app stop                      end everything this run started. The evidence stays
@@ -32,7 +39,7 @@
 A handle is an objectName, <objectName>=<its whole text>, text=<whole text>, has=<part of a text>, or
 row=<title>: a chat, space or channel in the list, with all it says and "(unread)" if it has the mark. Of
 several on screen, @2 at the end takes the second from the top. Only what is in view counts as on screen.
-{server} in any argument is the test homeserver's address. RUN=<name> names the run ("main" if not given): runs with different names don't touch each other.
+{server} in any argument is the test homeserver's address, {peer} the peer's in Logos Chat. RUN=<name> names the run ("main" if not given): runs with different names don't touch each other.
 """
 import base64, datetime, json, os, re, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 from pathlib import Path
@@ -48,6 +55,10 @@ PACKAGES = {  # name: directory, output
     "mock": ("protocols/mock/adapter", "lgx"), "mock_ui": ("protocols/mock/settings", "lgx"),
     "matrix": ("protocols/matrix/adapter", "lgx"), "matrix_ui": ("protocols/matrix/settings", "lgx"),
 }
+LOGOS = {name: ("protocols/logos/adapter", f"{name}-lgx") for name in
+         ("chat_module", "delivery_module", "rln_module", "rln_lez_module", "membership_allocation_client_module")}
+LOGOS_OURS = {"logos": ("protocols/logos/adapter", "lgx"), "logos_ui": ("protocols/logos/settings", "lgx")}
+NETWORK = "logos.dev"
 TOOLS = {"sway": "sway-unwrapped", "wtype": "wtype", "grim": "grim", "wf-recorder": "wf-recorder",
          "ffmpeg": "ffmpeg-headless^bin", "tuwunel": "matrix-tuwunel", "emoji": "noto-fonts-color-emoji"}
 
@@ -109,11 +120,13 @@ def spawn(run, name, args, **env):
 
 
 def ours(run, only=None):
-    """The processes this run started, their children included: they carry its id in their environment."""
+    """The processes this run started, their children included: they carry its id in their environment.
+    `only` picks by command, and leaves out the peer's, which look like Basecamp's."""
     mark, found = f"HC_VERIFY_RUN={run['id']}".encode(), []
     for d in Path("/proc").glob("[0-9]*"):
         try:
-            if mark in (d / "environ").read_bytes().split(b"\0") and (d / "stat").read_text().rsplit(")", 1)[1].split()[0] != "Z":
+            env = (d / "environ").read_bytes().split(b"\0")
+            if mark in env and not (only and b"HC_VERIFY_PEER=1" in env) and (d / "stat").read_text().rsplit(")", 1)[1].split()[0] != "Z":
                 command = (d / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
                 if only is None or re.search(only, command):
                     found.append((int(d.name), command))
@@ -265,11 +278,13 @@ def one(run, handle, seconds=5):
 
 # --- commands ------------------------------------------------------------------------------------
 
-def build():
+def build(what=""):
     BUILDS.mkdir(parents=True, exist_ok=True)
     refs = {"LogosBasecamp": lib('echo "github:logos-co/logos-basecamp/$(pinned basecamp)#app"'),
             "lgpm": lib('echo "github:logos-co/logos-package-manager/$(pinned lgpm)#cli"')}
-    refs |= {name: f"git+file://{REPO}?dir={d}#{out}" for name, (d, out) in PACKAGES.items()}
+    refs |= {name: f"git+file://{REPO}?dir={d}#{out}" for name, (d, out) in (PACKAGES | (LOGOS | LOGOS_OURS if what else {})).items()}
+    if what:
+        refs["logosctl"] = "github:logos-co/logos-logoscore-cli/0.4.0#ctl"
     nixpkgs = lib("echo $nixpkgs")
     refs |= {name: f"{nixpkgs}#{attribute}" for name, attribute in TOOLS.items()}
     print("Building. The first time takes a while: Basecamp and the Matrix SDK are compiled.", flush=True)
@@ -281,13 +296,16 @@ def build():
     if bad:
         raise Failed("not built: " + ", ".join(f"{b} (see {BUILDS / b}.log)" for b in bad))
     (BUILDS / "source.txt").write_text(source())
+    if what:
+        (BUILDS / "source-logos.txt").write_text(source())
     print("Built", source())
 
 
 def source():
-    """The commit, and a hash of what differs from it in files that git knows."""
-    commit = sh("git", "-C", str(REPO), "rev-parse", "--short", "HEAD")
-    diff = subprocess.run(["git", "-C", str(REPO), "diff", "HEAD", "--", ".", ":!.claude", ":!*.md"], capture_output=True).stdout
+    """The last commit that changed the app, and a hash of what differs from it in files that git knows."""
+    app = [".", ":!.claude", ":!*.md"]
+    commit = sh("git", "-C", str(REPO), "log", "-1", "--format=%h", "--", *app)
+    diff = subprocess.run(["git", "-C", str(REPO), "diff", "HEAD", "--", *app], capture_output=True).stdout
     import hashlib
     return commit + (" with changes " + hashlib.sha256(diff).hexdigest()[:10] if diff else "")
 
@@ -298,11 +316,13 @@ def basecamp(run):
     until("Basecamp doesn't show Hurdling Cats; see basecamp.log", lambda: find(run, "text=Hurdling Cats"), 90)
 
 
-def start():
+def start(what=""):
     if STATE.exists():
         raise Failed(f"a run named {RUN} exists. End it with app stop, or name another with RUN=")
     if not (BUILDS / "source.txt").exists():
         raise Failed("nothing is built. Run: app build")
+    if what and (not (BUILDS / "source-logos.txt").exists() or (BUILDS / "source-logos.txt").read_text() != source()):
+        raise Failed("Logos Chat is not built from this working tree. Run: app build logos")
     if (BUILDS / "source.txt").read_text() != source():
         raise Failed("the working tree has changed since the last build. Run: app build")
     with socket.socket() as a, socket.socket() as b:
@@ -331,12 +351,14 @@ def start():
         spawn(run, "keyboard", [exe("wtype"), "-s", "2000000000"])
         spawn(run, "homeserver", ["bash", str(REPO / "experiments/matrix/homeserver.sh"), "sleep", "infinity"], TUWUNEL=exe("tuwunel"), PORT=str(server_port),
               TUWUNEL_DB_POOL_WORKERS="8", TUWUNEL_DB_POOL_MAX_WORKERS="64")  # Else it takes a thousand threads.
-        for name in PACKAGES:
+        for name in PACKAGES | (LOGOS | LOGOS_OURS if what else {}):
             package, = (BUILDS / name).glob("*.lgx")
             sh(exe("lgpm"), "--modules-dir", f"{root}/profile/modules", "--ui-plugins-dir", f"{root}/profile/plugins",
                "--allow-unsigned", "--file", str(package), "install", env=environment(run))
         basecamp(run)
         until("the homeserver has no users; see homeserver.log", lambda: "access_token" in matrix(run, "frank", "GET", "/_matrix/client/v3/account/whoami", token=True), 60)
+        if what:
+            peer_start(run)
     except BaseException:
         log(run, "start failed")
         print(f"Starting failed. Logs: {evidence}. Run app stop to clean up.", file=sys.stderr)
@@ -516,6 +538,74 @@ def has_read(run, user, text):
     return any(n >= at[0] and event in receipts for n, (event, _) in enumerate(events))
 
 
+# --- the peer: another person in Logos Chat, with Logos' own chat_module and nothing of ours -----------
+
+def ctl(run, *args):
+    home = f"{run['root']}/peer"
+    out = sh(exe("logosctl"), "--json", "--config-dir", f"{home}/logos", *args, env=environment(run) | {"HOME": home, "HC_VERIFY_PEER": "1"}, timeout=90)
+    return out
+
+
+def ask_peer(run, method, *args):
+    reply = json.loads(ctl(run, "call", "chat_module", method, *args)).get("result")
+    try:
+        reply = json.loads(reply) if isinstance(reply, str) else reply
+    except ValueError:
+        pass
+    if isinstance(reply, dict) and reply.get("success") is False:
+        raise Failed(f"the peer's {method}: {reply.get('error')}")
+    return reply["value"] if isinstance(reply, dict) and "success" in reply else reply
+
+
+def peer_load(run):
+    ctl(run, "daemon", "start", "--detach")
+    for name in LOGOS if not run.get("peer") else ():
+        package, = (BUILDS / name).glob("*.lgx")
+        ctl(run, "install", str(package), "-y")
+    ctl(run, "module", "load", "chat_module")
+    ask_peer(run, "init", "json:" + json.dumps({"delivery_preset": NETWORK}))
+    until(f"the peer is not on {NETWORK}", lambda: ask_peer(run, "status")["delivery_state"] == "online", 90)
+
+
+def peer_start(run):
+    Path(run["root"], "peer").mkdir()
+    peer_load(run)
+    run["peer"] = ask_peer(run, "get_address")
+    save(run)
+    print("The peer is on", NETWORK, "as", run["peer"])
+
+
+def peer(run, what, text=""):
+    if "peer" not in run:
+        raise Failed("this run has no Logos Chat. Start it with: app start logos")
+    def chats():
+        return sorted((c for c in ask_peer(run, "list_conversations") if not c["history_only"]), key=lambda c: c["last_activity_ms"])
+    def got():
+        return sum(m["content"] == text and not m["from_self"] for c in ask_peer(run, "list_conversations") for m in ask_peer(run, "get_messages", c["convo_id"]))
+    if what == "restart":
+        ctl(run, "daemon", "stop")
+        peer_load(run)
+    elif what == "say":
+        ask_peer(run, "send_message", until("the peer has no chat with us", chats, 60)[-1]["convo_id"], text)
+    elif what == "write":
+        ours = one(run, "address")["text"]
+        chat = ask_peer(run, "create_conversation", ours)
+        # As long as a person takes to type. What is sent before we listen in the new chat is lost.
+        time.sleep(5)
+        ask_peer(run, "send_message", chat, text)
+    elif what == "heard":
+        until(f"the peer didn't get {text!r}", got, 120)
+        if (n := got()) > 1:
+            raise Failed(f"the peer got it {n} times")
+    elif what == "joined":
+        until(f"the peer is not in {text!r}", lambda: any(c.get("name") == text for c in chats()), 300)
+    elif what == "lacks":
+        if got():
+            raise Failed("the peer has it")
+    else:
+        raise Failed("say, write, heard, lacks, joined or restart")
+
+
 def connect(run, which):
     if find(run, "firstAccount"):
         click(run, "firstAccount")
@@ -537,8 +627,12 @@ def connect(run, which):
         fill(run, "user", "alice")
         fill(run, "password", "pw")
         click(run, "login")
-    one(run, "confirmYes", 60) if which == "matrix" else click(run, "useAccount")
-    one(run, "confirmYes", 20)
+    if which == "mock":
+        click(run, "useAccount")
+    if which == "logos":
+        one(run, "start", 20)
+        click(run, "start")
+    one(run, "confirmYes", 120)
     click(run, "confirmYes")
     one(run, "chatsTab", 20)
 
@@ -597,11 +691,13 @@ def main():
         return
     command, args = sys.argv[1], sys.argv[2:]
     if command in ("build", "start"):
-        return globals()[command]()
+        if args not in ([], ["logos"]):
+            raise Failed(f"app {command} [logos]")
+        return globals()[command](*args)
     if command == "mouse":
         return mouse(*args)
     run = load()
-    args = [a.replace("{server}", run["server"]) for a in args]
+    args = [a.replace("{server}", run["server"]).replace("{peer}", run.get("peer", "{peer}")) for a in args]
     result = ""
     try:
         if command == "doctor": doctor(run)
@@ -619,6 +715,7 @@ def main():
         elif command == "restart": restart(run)
         elif command == "connect": connect(run, *args)
         elif command == "follow": return follow(run, *args)
+        elif command == "peer": peer(run, *args)
         elif command == "room": room(run, *args)
         elif command == "say": say(run, *args)
         elif command == "told": until("no read receipt for it", lambda: has_read(run, *args), 20)
@@ -662,6 +759,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (Failed, subprocess.CalledProcessError, OSError) as e:
+    except (Failed, subprocess.SubprocessError, OSError) as e:
         print(f"app: {e}{(chr(10) + e.stderr[-800:]) if isinstance(e, subprocess.CalledProcessError) and e.stderr else ''}", file=sys.stderr)
         sys.exit(1)

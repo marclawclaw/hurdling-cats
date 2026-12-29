@@ -8,6 +8,7 @@ This directory is the maintained source for verifying what people do with Hurdli
 - `app build`, then `app start`: Basecamp with an empty profile, on a display and a homeserver of its own. Installed are Hurdling Cats, the mock and Matrix adapters and their settings apps. No account is connected.
 - The homeserver has the users alice, bob, carol, dave, erin and frank, with the password `pw`. The app is alice; `app` plays the others.
 - The mock is an adapter that keeps made-up chats in memory: "Alice" (failed messages, one unread), "Cat herders" (450 messages), "Book club" (an invitation), "Old room" (closed), and the space "Mock cat club".
+- Only the Logos Chat features need `build logos` and `start logos`. They need the internet, and take one to four minutes.
 - `app doctor` finds nothing wrong.
 - Never drive an instance that this run did not start, such as the person's own Basecamp.
 
@@ -46,5 +47,7 @@ Leave out how it is built. Never weaken a journey to make it pass: a journey tha
 - [Unread chats](./unread.md): when the mark comes and goes, being away, marking by hand, what the other side is told.
 - [Spaces and threads](./spaces-and-threads.md): the Spaces tab, a channel, a thread and an answer in it.
 - [After a restart](./restart.md): chats, history and sending after quitting, and bringing back an account that isn't running.
+- [Logos Chat](./logos-chat.md): starting an account, writing first, being written to, closed chats after a restart, going on in a new one.
+- [Logos Chat groups](./logos-groups.md): making a group, inviting, talking.
 
 Not mapped yet: search, message menus (edit, delete, react), details and naming people, settings, leaving a chat, disconnecting an account.
