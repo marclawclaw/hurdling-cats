@@ -1,0 +1,667 @@
+#!/usr/bin/env python3
+"""Runs Hurdling Cats in a Basecamp of its own, on a display of its own, and uses it as a person would.
+
+  app build                     build what the working tree has (only files that git knows)
+  app start                     start from an empty profile; ready when Hurdling Cats' button is there
+  app doctor                    is this run worth driving? Changes nothing
+  app film <feature>            start the video; the next screenshots belong to this feature
+  app cut                       end the video, check it, and make a sheet of stills from it
+  app click <handle> [right|hover]
+  app type <handle> <text>      only if that field has the keyboard, so click it first
+  app key <keys>                such as Return, ctrl+f, alt+Down
+  app wait <handle> [text] [s]  until it is on screen and contains the text, or lacks it if given as '!text';
+                                fails after s seconds, 20 if not given
+  app gone <handle> [s]         until it is not on screen
+  app see <handle>              its text, each one on screen on a line
+  app list [filter]             every handle on screen, with its text
+  app shot <name>               a screenshot of the whole display
+  app pause <s>                 let time pass, to show that something doesn't happen
+  app note <text>               a line in the log
+  app receive <chat> <text>     somebody writes in a chat of the mock, as if from the network
+  app room <user> <name>        bob, carol, dave, erin or frank makes a Matrix room and invites alice, our account
+  app say <user> <text>         they write in the last room made
+  app heard <user> <text>       until they got this text from alice there: asks the homeserver, not the app
+  app told <user> <text>        until their homeserver says that alice has read this message of theirs
+  app untold <user> <text>      it doesn't say so now
+  app matrix <user> <method> <path> [json]   any other request to the homeserver as one of them
+  app connect mock|matrix       add this account by the shortest way through the UI, as a precondition
+  app restart                   quit Basecamp with Ctrl+Q and start it again on the same profile
+  app follow <feature>          run every `app ...` in features/<feature>.md in order, until one fails
+  app stop                      end everything this run started. The evidence stays
+
+A handle is an objectName, <objectName>=<its whole text>, text=<whole text>, has=<part of a text>, or
+row=<title>: a chat, space or channel in the list, with all it says and "(unread)" if it has the mark. Of
+several on screen, @2 at the end takes the second from the top. Only what is in view counts as on screen.
+{server} in any argument is the test homeserver's address. RUN=<name> names the run ("main" if not given): runs with different names don't touch each other.
+"""
+import base64, datetime, json, os, re, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, time, urllib.parse, urllib.request
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+BASE = REPO / "target/verify-hurdling-cats"
+BUILDS = BASE / "builds"
+RUN = os.environ.get("RUN", "main")
+STATE = BASE / "runs" / f"{RUN}.json"
+SIZE = "1280x800"
+PACKAGES = {  # name: directory, output
+    "hub": ("hub", "lgx"), "ui": ("ui", "lgx"),
+    "mock": ("protocols/mock/adapter", "lgx"), "mock_ui": ("protocols/mock/settings", "lgx"),
+    "matrix": ("protocols/matrix/adapter", "lgx"), "matrix_ui": ("protocols/matrix/settings", "lgx"),
+}
+TOOLS = {"sway": "sway-unwrapped", "wtype": "wtype", "grim": "grim", "wf-recorder": "wf-recorder",
+         "ffmpeg": "ffmpeg-headless^bin", "tuwunel": "matrix-tuwunel", "emoji": "noto-fonts-color-emoji"}
+
+
+class Failed(Exception):
+    pass
+
+
+def sh(*args, **kw):
+    return subprocess.run(args, check=True, capture_output=True, text=True, **kw).stdout.strip()
+
+
+def lib(code):
+    return sh("bash", "-c", f'set -euo pipefail; repo={str(REPO)!r}; source "$repo/ci/lib.sh"; {code}')
+
+
+# --- the run -------------------------------------------------------------------------------------
+
+def load():
+    if not STATE.exists():
+        raise Failed(f"no run named {RUN}. Start one: app start")
+    return json.loads(STATE.read_text())
+
+
+def save(run):
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps(run, indent=1))
+
+
+def log(run, line):
+    with open(Path(run["evidence"]) / "steps.log", "a") as f:
+        f.write(f"{datetime.datetime.now():%H:%M:%S}  {line}\n")
+
+
+def exe(name):
+    path = BUILDS / name / "bin" / name
+    if not path.exists():
+        raise Failed(f"{name} is not built. Run: app build")
+    return str(path)
+
+
+def environment(run):
+    """Nothing of the person's session gets in: no home, no display, no session bus (so no keyring)."""
+    root = run["root"]
+    keep = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "LC_ALL", "TERM", "USER", "LOGNAME", "NIX_SSL_CERT_FILE")}
+    return keep | {
+        "HC_VERIFY_RUN": run["id"], "HOME": f"{root}/home", "TMPDIR": f"{root}/tmp", "XDG_RUNTIME_DIR": f"{root}/x",
+        "DBUS_SESSION_BUS_ADDRESS": f"unix:path={root}/no-bus",
+        "WAYLAND_DISPLAY": run.get("display", ""), "SWAYSOCK": f"{root}/x/sway",
+    }
+
+
+def spawn(run, name, args, **env):
+    out = open(Path(run["evidence"]) / f"{name}.log", "a")
+    p = subprocess.Popen(args, env=environment(run) | env, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+    run["pids"][name] = p.pid
+    save(run)
+    return p
+
+
+def ours(run, only=None):
+    """The processes this run started, their children included: they carry its id in their environment."""
+    mark, found = f"HC_VERIFY_RUN={run['id']}".encode(), []
+    for d in Path("/proc").glob("[0-9]*"):
+        try:
+            if mark in (d / "environ").read_bytes().split(b"\0") and (d / "stat").read_text().rsplit(")", 1)[1].split()[0] != "Z":
+                command = (d / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+                if only is None or re.search(only, command):
+                    found.append((int(d.name), command))
+        except OSError:
+            pass
+    return found
+
+
+def end(run, only=None, patience=8):
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid, _ in ours(run, only):
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        deadline = time.time() + patience
+        while time.time() < deadline:
+            if not ours(run, only):
+                return
+            time.sleep(0.2)
+    raise Failed(f"still running: {ours(run, only)}")
+
+
+def mouse(display):
+    """Plugs a mouse into the display and keeps it there: apps ignore clicks on a display without one. sway moves it."""
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(display)
+    def send(target, request, body):
+        s.sendall(struct.pack("=IHH", target, request, 8 + len(body)) + body)
+    send(1, 1, struct.pack("=I", 2))  # wl_display.get_registry as object 2
+    data, manager = b"", b"zwlr_virtual_pointer_manager_v1\0"
+    while part := s.recv(4096):
+        data += part
+        while len(data) >= 8 and len(data) >= (size := struct.unpack_from("=H", data, 6)[0]):
+            message, data = data[8:size], data[size:]
+            if manager in message:  # wl_registry.global: name, interface, version
+                text = struct.pack("=I", len(manager)) + manager.ljust(-(-len(manager) // 4) * 4, b"\0")
+                send(2, 0, message[:4] + text + struct.pack("=II", 1, 3))  # bind it as object 3
+                send(3, 0, struct.pack("=II", 0, 4))  # create_virtual_pointer
+
+
+# --- the inspector: finds and reads, never changes ------------------------------------------------
+
+def inspect(run, command, **params):
+    with socket.create_connection(("127.0.0.1", run["port"]), 20) as s:
+        s.sendall((json.dumps({"id": 1, "command": command, "params": params}) + "\n").encode())
+        data = b""
+        while not data.endswith(b"\n"):
+            part = s.recv(1 << 20)
+            if not part:
+                break
+            data += part
+    return json.loads(data)
+
+
+# What of an item is on screen, after everything that cuts it off, and what it says.
+LOOK = """(function (row) {
+  try {
+    var me = this
+    while (row && me.parent && typeof me.key !== 'string') me = me.parent
+    if (!me.visible) return JSON.stringify({ on: false })
+    var words = function (i) { return ['text', 'title', 'message'].map(function (k) { return typeof i[k] === 'string' ? i[k] : '' }).filter(Boolean).join(' | ') }
+    var inside = function (i) {
+      var all = i.objectName === 'rowBadge' ? ['(unread)'] : []
+      for (var n = 0; n < i.children.length; ++n) if (i.children[n].visible) all = all.concat(words(i.children[n]) || inside(i.children[n]))
+      return all
+    }
+    var typing = function (i) { return i.activeFocus || Array.prototype.some.call(i.children, typing) }
+    var a = me.mapToItem(null, 0, 0), l = a.x, t = a.y, r = l + me.width, b = t + me.height, seen = me.opacity
+    for (var p = me.parent; p; p = p.parent) {
+      seen *= p.opacity
+      if (p.clip || !p.parent) { var o = p.mapToItem(null, 0, 0); l = Math.max(l, o.x); t = Math.max(t, o.y); r = Math.min(r, o.x + p.width); b = Math.min(b, o.y + p.height) }
+    }
+    // Each app is a surface of its own. Basecamp hides a tab by moving its surface up and to the left.
+    var at = me.mapToGlobal(0, 0), dx = at.x - a.x, dy = at.y - a.y
+    return JSON.stringify({ on: seen > 0.05 && r - l > 1 && b - t > 1 && dx >= 0 && dy >= 0, x: dx + (l + r) / 2, y: dy + (t + b) / 2,
+                            text: row ? inside(me).join(' | ') : words(me), enabled: me.enabled, keys: typing(me) })
+  } catch (e) { return JSON.stringify({ on: false, why: '' + e }) }
+}).call(this, ROW)"""
+
+
+def look(run, ident, row=False):
+    r = inspect(run, "evaluate", objectId=ident, expression=LOOK.replace("ROW", json.dumps(row))).get("result")
+    try:
+        return json.loads(r)
+    except (TypeError, ValueError):
+        return {"on": False, "why": str(r)}
+
+
+def find(run, handle):
+    handle, _, nth = handle.partition("@") if re.search(r"@\d+$", handle) else (handle, "", "")
+    name, _, says = handle.partition("=")
+    says = says if re.fullmatch("[A-Za-z]+", name) else ""
+    if says and name == "text":
+        matches = inspect(run, "findByProperty", property="text", value=says).get("matches", [])
+    elif says and name == "row":
+        matches = [m for m in inspect(run, "findByProperty", property="objectName", value="rowTitle").get("matches", [])
+                   if look(run, m["id"]).get("text") == says]
+    elif says and name == "has":
+        matches = [m for m in tree(run) if handle[4:] in m.get("text", "")]
+    else:
+        matches = inspect(run, "findByProperty", property="objectName", value=name if says else handle).get("matches", [])
+    seen = []
+    for m in matches:
+        at = look(run, m["id"], name == "row")
+        if at.get("on") and (name in ("text", "has", "row") or not says or at["text"] == says):
+            seen.append(at | {"id": m["id"]})
+    seen.sort(key=lambda i: (round(i["y"]), i["x"]))
+    # A button and the label in it are one thing.
+    seen = [s for n, s in enumerate(seen) if not any(o["text"] == s["text"] and abs(o["x"] - s["x"]) < 4 and abs(o["y"] - s["y"]) < 4 for o in seen[:n])]
+    return seen[int(nth) - 1:int(nth)] if nth else seen
+
+
+def tree(run):
+    found, todo = [], [inspect(run, "getTree", depth=200)]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, list):
+            todo += node
+        elif isinstance(node, dict):
+            if "id" in node and ("type" in node or "objectName" in node):
+                found.append(node)
+            todo += [v for v in node.values() if isinstance(v, (list, dict))]
+    return found
+
+
+def until(what, test, seconds):
+    deadline = time.time() + seconds
+    while True:
+        try:
+            got = test()
+        except OSError:
+            got = None
+        if got:
+            return got
+        if time.time() > deadline:
+            raise Failed(f"after {seconds:g} s: {what}")
+        time.sleep(0.2)
+
+
+def one(run, handle, seconds=5):
+    def test():
+        seen = find(run, handle)
+        if len(seen) > 1:
+            raise Failed(f"{len(seen)} of {handle} are on screen; add @1 to @{len(seen)}: {[s['text'] for s in seen]}")
+        return seen
+    return until(f"{handle} is not on screen", test, seconds)[0]
+
+
+# --- commands ------------------------------------------------------------------------------------
+
+def build():
+    BUILDS.mkdir(parents=True, exist_ok=True)
+    refs = {"LogosBasecamp": lib('echo "github:logos-co/logos-basecamp/$(pinned basecamp)#app"'),
+            "lgpm": lib('echo "github:logos-co/logos-package-manager/$(pinned lgpm)#cli"')}
+    refs |= {name: f"git+file://{REPO}?dir={d}#{out}" for name, (d, out) in PACKAGES.items()}
+    nixpkgs = lib("echo $nixpkgs")
+    refs |= {name: f"{nixpkgs}#{attribute}" for name, attribute in TOOLS.items()}
+    print("Building. The first time takes a while: Basecamp and the Matrix SDK are compiled.", flush=True)
+    jobs = {}
+    for name, ref in refs.items():
+        out = open(BUILDS / f"{name}.log", "w")
+        jobs[name] = subprocess.Popen(["nix", "build", "--accept-flake-config", ref, "-o", str(BUILDS / name)], stdout=out, stderr=out)
+    bad = [name for name, job in jobs.items() if job.wait()]
+    if bad:
+        raise Failed("not built: " + ", ".join(f"{b} (see {BUILDS / b}.log)" for b in bad))
+    (BUILDS / "source.txt").write_text(source())
+    print("Built", source())
+
+
+def source():
+    """The commit, and a hash of what differs from it in files that git knows."""
+    commit = sh("git", "-C", str(REPO), "rev-parse", "--short", "HEAD")
+    diff = subprocess.run(["git", "-C", str(REPO), "diff", "HEAD", "--", ".", ":!.claude", ":!*.md"], capture_output=True).stdout
+    import hashlib
+    return commit + (" with changes " + hashlib.sha256(diff).hexdigest()[:10] if diff else "")
+
+
+def basecamp(run):
+    spawn(run, "basecamp", [exe("LogosBasecamp"), "--user-dir", f"{run['root']}/profile"],
+          QML_INSPECTOR_PORT=str(run["port"]), QT_QPA_PLATFORM="wayland", LOGOS_NO_SCHEME_REGISTER="1")
+    until("Basecamp doesn't show Hurdling Cats; see basecamp.log", lambda: find(run, "text=Hurdling Cats"), 90)
+
+
+def start():
+    if STATE.exists():
+        raise Failed(f"a run named {RUN} exists. End it with app stop, or name another with RUN=")
+    if not (BUILDS / "source.txt").exists():
+        raise Failed("nothing is built. Run: app build")
+    if (BUILDS / "source.txt").read_text() != source():
+        raise Failed("the working tree has changed since the last build. Run: app build")
+    with socket.socket() as a, socket.socket() as b:
+        a.bind(("127.0.0.1", 0)); b.bind(("127.0.0.1", 0))
+        port, server_port = a.getsockname()[1], b.getsockname()[1]
+    evidence = BASE / "evidence" / f"{datetime.datetime.now():%Y-%m-%d-%H%M%S}-{RUN}"
+    evidence.mkdir(parents=True)
+    root = tempfile.mkdtemp(prefix="hc-verify-", dir="/tmp")  # Short: sockets go in it.
+    run = {"id": Path(root).name, "root": root, "port": port, "evidence": str(evidence), "server": f"http://127.0.0.1:{server_port}",
+           "pids": {}, "feature": "", "shots": 0, "source": source()}
+    for d in ("home", "tmp", "x", "profile/modules", "profile/plugins"):
+        Path(root, d).mkdir(parents=True, mode=0o700)
+    fonts = Path(root, "home/.local/share/fonts")
+    fonts.mkdir(parents=True)
+    (fonts / "emoji").symlink_to(BUILDS / "emoji/share/fonts")
+    save(run)
+    log(run, f"start: {run['source']}")
+    try:
+        conf = Path(root, "sway.conf")
+        conf.write_text(f"output HEADLESS-1 resolution {SIZE}\ndefault_border none\nfocus_follows_mouse no\nxwayland disable\n")
+        spawn(run, "sway", [exe("sway"), "-c", str(conf)], WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1", WLR_RENDERER="pixman", WAYLAND_DISPLAY="")
+        run["display"] = until("no display; see sway.log", lambda: [p.name for p in Path(root, "x").glob("wayland-*") if p.suffix != ".lock"], 10)[0]
+        save(run)
+        spawn(run, "mouse", [sys.executable, "-I", __file__, "mouse", f"{root}/x/{run['display']}"])
+        # Without a keyboard that stays, Qt would miss the first keys of each command.
+        spawn(run, "keyboard", [exe("wtype"), "-s", "2000000000"])
+        spawn(run, "homeserver", ["bash", str(REPO / "experiments/matrix/homeserver.sh"), "sleep", "infinity"], TUWUNEL=exe("tuwunel"), PORT=str(server_port),
+              TUWUNEL_DB_POOL_WORKERS="8", TUWUNEL_DB_POOL_MAX_WORKERS="64")  # Else it takes a thousand threads.
+        for name in PACKAGES:
+            package, = (BUILDS / name).glob("*.lgx")
+            sh(exe("lgpm"), "--modules-dir", f"{root}/profile/modules", "--ui-plugins-dir", f"{root}/profile/plugins",
+               "--allow-unsigned", "--file", str(package), "install", env=environment(run))
+        basecamp(run)
+        until("the homeserver has no users; see homeserver.log", lambda: "access_token" in matrix(run, "frank", "GET", "/_matrix/client/v3/account/whoami", token=True), 60)
+    except BaseException:
+        log(run, "start failed")
+        print(f"Starting failed. Logs: {evidence}. Run app stop to clean up.", file=sys.stderr)
+        raise
+    print(f"Ready: {run['source']}\nEvidence: {evidence}")
+
+
+def matrix(run, user, method, path, body=None, token=False):
+    def ask(method, path, body=None, auth=None):
+        headers = {"content-type": "application/json"} | ({"authorization": f"Bearer {auth}"} if auth else {})
+        request = urllib.request.Request(run["server"] + path, method=method, headers=headers, data=None if body is None else json.dumps(body).encode())
+        try:
+            with urllib.request.urlopen(request, timeout=30) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            raise Failed(f"{method} {path}: {e.code} {e.read().decode()[:300]}")
+    tokens = run.setdefault("tokens", {})
+    if user not in tokens:
+        login = ask("POST", "/_matrix/client/v3/login", {"type": "m.login.password", "identifier": {"type": "m.id.user", "user": user}, "password": "pw"})
+        tokens[user] = login["access_token"]
+        save(run)
+    return {"access_token": True} if token else ask(method, path, body, tokens[user])
+
+
+def doctor(run):
+    bad = 0
+    def check(what, good, detail=""):
+        nonlocal bad
+        bad += not good
+        print(("ok   " if good else "BAD  ") + what + (f": {detail}" if detail else ""))
+    procs = ours(run)
+    for name, pattern in {"sway": "/sway ", "basecamp": "LogosBasecamp", "homeserver": "tuwunel "}.items():
+        n = [p for p, c in procs if re.search(pattern, c)]
+        check(f"{name} runs", bool(n), f"pid {n[0]}" if n else f"see {run['evidence']}")
+    check("built from this working tree", run["source"] == source(), run["source"])
+    # The port must be listened on by a process of this run, not by someone else's Basecamp.
+    inodes = {l.split()[9] for t in ("tcp", "tcp6") for l in Path("/proc/net", t).read_text().splitlines()[1:] if l.split()[1].endswith(f":{run['port']:04X}") and l.split()[3] == "0A"}
+    holders = [p for p, _ in procs for f in Path(f"/proc/{p}/fd").glob("*") if any(f"socket:[{i}]" == link(f) for i in inodes)]
+    check("the inspector's port is ours", bool(holders), str(run["port"]))
+    try:
+        check("Basecamp shows Hurdling Cats", bool(find(run, "text=Hurdling Cats")))
+    except OSError as e:
+        check("the inspector answers", False, str(e))
+    try:
+        check("the homeserver knows bob", matrix(run, "bob", "GET", "/_matrix/client/v3/account/whoami")["user_id"] == "@bob:localhost")
+    except (OSError, Failed) as e:
+        check("the homeserver answers", False, str(e))
+    hub = any("hurdling_cats_module" in c for _, c in procs)
+    print("hub:", "loaded" if hub else "not loaded yet; opening Hurdling Cats does that")
+    print("filming:", run["feature"] if "recorder" in run["pids"] else "no")
+    print("evidence:", run["evidence"])
+    if bad:
+        raise Failed(f"{bad} not in order")
+
+
+def link(path):
+    try:
+        return os.readlink(path)
+    except OSError:
+        return ""
+
+
+def tool(run, name, *args):
+    return sh(exe(name), *args, env=environment(run))
+
+
+def swaymsg(run, command):
+    sh(str(BUILDS / "sway/bin/swaymsg"), command, env=environment(run))
+
+
+def click(run, handle, how="left"):
+    at = until(f"{handle} is disabled", lambda: (now := one(run, handle))["enabled"] and now, 5)
+    # Things may still be moving, such as a menu that opens.
+    while (now := one(run, handle)) and (abs(now["x"] - at["x"]) > 1 or abs(now["y"] - at["y"]) > 1):
+        at = now
+    swaymsg(run, f"seat - cursor set {round(at['x'])} {round(at['y'])}")
+    time.sleep(0.25)  # Also lets a person see in the video where it goes.
+    if how != "hover":
+        button = {"left": "button1", "right": "button3"}[how]
+        # In one message: on a busy machine two would drift apart, and be a long press.
+        swaymsg(run, f"seat - cursor press {button}; seat - cursor release {button}")
+        time.sleep(0.2)
+
+
+def key(run, keys):
+    *mods, last = keys.split("+") if keys != "+" else ["+"]
+    names = {"control": "ctrl"}
+    args = [a for m in mods for a in ("-M", names.get(m.lower(), m.lower()))] + ["-k", last]
+    args += [a for m in reversed(mods) for a in ("-m", names.get(m.lower(), m.lower()))]
+    tool(run, "wtype", *args)
+    time.sleep(0.2)
+
+
+def shot(run, name):
+    run |= {"shots": run["shots"] + 1}
+    save(run)
+    path = Path(run["evidence"], "-".join(filter(None, [run["feature"], f"{run['shots']:02}", name])) + ".png")
+    tool(run, "grim", "-c", str(path))
+    print(path)
+
+
+def film(run, feature):
+    if "recorder" in run["pids"]:
+        raise Failed(f"already filming {run['feature']}. End it with app cut")
+    if not re.fullmatch(r"[a-z0-9-]+", feature):
+        raise Failed("name the feature as its file in features/ is named")
+    video = Path(run["evidence"], f"{feature}.mp4")
+    if video.exists():
+        raise Failed(f"{video} exists. Name this take, such as {feature}-2")
+    run["feature"] = feature
+    spawn(run, "recorder", [exe("wf-recorder"), "-y", "-D", "-r", "15", "-c", "libx264", "-x", "yuv420p", "-p", "crf=26", "-p", "preset=veryfast", "-f", str(video)])
+    until("the recorder doesn't start; see recorder.log", lambda: video.exists() and video.stat().st_size > 0, 10)
+    time.sleep(0.5)
+
+
+def cut(run):
+    pid = run["pids"].get("recorder")
+    if not pid:
+        raise Failed("not filming")
+    time.sleep(1)  # The last state stays in view for a moment.
+    if any(p == pid for p, _ in ours(run)):
+        os.kill(pid, signal.SIGINT)
+        until("the recorder doesn't end", lambda: all(p != pid for p, _ in ours(run)), 20)
+    del run["pids"]["recorder"]
+    save(run)
+    video = Path(run["evidence"], run["feature"] + ".mp4")
+    seconds = float(sh(str(BUILDS / "ffmpeg-bin/bin/ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(video)))
+    sheet = video.with_name(video.stem + "-sheet.png")
+    sh(ffmpeg(), "-y", "-v", "error", "-i", str(video), "-vf", f"fps=12/{seconds},scale=640:-1,tile=3x4", "-frames:v", "1", str(sheet))
+    if seconds < 1:
+        raise Failed(f"{video} is only {seconds} s long")
+    print(f"{video} ({seconds:.0f} s)\n{sheet}")
+
+
+def ffmpeg():
+    return str(BUILDS / "ffmpeg-bin/bin/ffmpeg")
+
+
+def receive(run, chat, text):
+    # The mock keeps its test controls to its settings app, so the call goes out from there.
+    app = inspect(run, "findByProperty", property="adapter", value="hurdling_cats_mock_module").get("matches", [])
+    if not app:
+        raise Failed("Mock Settings has not been opened in this run")
+    call = f'logos.callModuleAsync("hurdling_cats_mock_module", "receive", ["main", {json.dumps(chat)}, "@alice:mock", {json.dumps(text)}], function (r) {{}}); 1'
+    inspect(run, "evaluate", objectId=app[0]["id"], expression=call)
+
+
+def room(run, user, name):
+    run["room"] = matrix(run, user, "POST", "/_matrix/client/v3/createRoom", {"name": name, "invite": ["@alice:localhost"], "preset": "private_chat"})["room_id"]
+    save(run)
+
+
+def say(run, user, text):
+    path = f"/_matrix/client/v3/rooms/{urllib.parse.quote(run['room'])}/send/m.room.message/{time.time_ns()}"
+    matrix(run, user, "PUT", path, {"msgtype": "m.text", "body": text})
+
+
+def heard(run, user, text):
+    path = f"/_matrix/client/v3/rooms/{urllib.parse.quote(run['room'])}/messages?dir=b&limit=50"
+    def test():
+        return [e["event_id"] for e in matrix(run, user, "GET", path)["chunk"] if e["sender"] == "@alice:localhost" and e["content"].get("body") == text]
+    got = until(f"{user} didn't get {text!r} from alice", test, 20)
+    if len(got) > 1:
+        raise Failed(f"{user} got it {len(got)} times")
+    return got[0]
+
+
+def has_read(run, user, text):
+    """Whether alice's read receipt in the last room made is at this message or a later one."""
+    path = f"/_matrix/client/v3/rooms/{urllib.parse.quote(run['room'])}/messages?dir=f&limit=100"
+    events = [(e["event_id"], e["content"].get("body")) for e in matrix(run, user, "GET", path)["chunk"]]
+    at = [n for n, (_, body) in enumerate(events) if body == text]
+    if len(at) != 1:
+        raise Failed(f"{text!r} was written {len(at)} times")
+    room = matrix(run, user, "GET", "/_matrix/client/v3/sync?timeout=0")["rooms"]["join"][run["room"]]
+    receipts = [event for e in room["ephemeral"]["events"] if e["type"] == "m.receipt" for event, by in e["content"].items() if "@alice:localhost" in by.get("m.read", {})]
+    return any(n >= at[0] and event in receipts for n, (event, _) in enumerate(events))
+
+
+def connect(run, which):
+    if find(run, "firstAccount"):
+        click(run, "firstAccount")
+    else:
+        if not find(run, "shell"):
+            click(run, "sidebar.app.hurdling_cats_ui")
+            until("Hurdling Cats doesn't open", lambda: find(run, "firstAccount") or find(run, "shell"), 20)
+        if find(run, "firstAccount"):
+            click(run, "firstAccount")
+        else:
+            key(run, "ctrl+comma")
+            click(run, "addAccount")
+    click(run, f"text=hurdling_cats_{which}_ui")
+    if which == "matrix":
+        one(run, "address", 20)
+        fill(run, "address", run["server"])
+        click(run, "discover")
+        one(run, "password", 20)
+        fill(run, "user", "alice")
+        fill(run, "password", "pw")
+        click(run, "login")
+    one(run, "confirmYes", 60) if which == "matrix" else click(run, "useAccount")
+    one(run, "confirmYes", 20)
+    click(run, "confirmYes")
+    one(run, "chatsTab", 20)
+
+
+def fill(run, handle, text):
+    click(run, handle)
+    typing(run, handle, text)
+
+
+def typing(run, handle, text):
+    if not one(run, handle)["keys"]:
+        raise Failed(f"{handle} doesn't have the keyboard. Click it first")
+    tool(run, "wtype", "-d", "25", "--", text)
+    time.sleep(0.2)
+
+
+def restart(run):
+    key(run, "ctrl+q")
+    until("Basecamp doesn't quit", lambda: not ours(run, r"LogosBasecamp|logos_host"), 20)
+    basecamp(run)
+
+
+def follow(run, feature):
+    guide = Path(__file__).with_name("features") / f"{feature}.md"
+    for words in re.findall(r"`app ([^`]+)`", guide.read_text().split("\n## Gotchas")[0]):
+        print("app", words, flush=True)
+        if subprocess.run([sys.executable, __file__, *shlex.split(words)]).returncode:
+            raise Failed(f"{feature} stopped at: app {words}")
+
+
+def stop(run):
+    log(run, "stop")
+    if "recorder" in run["pids"]:
+        try:
+            cut(run)
+        except (Failed, subprocess.CalledProcessError) as e:
+            print(f"the video did not end well: {e}", file=sys.stderr)
+    # The homeserver's script first: it cleans up behind its server.
+    end(run)
+    shutil.rmtree(run["root"])
+    STATE.unlink()
+    evidence = Path(run["evidence"])
+    print(f"Stopped. Evidence: {evidence}")
+    for f in sorted(evidence.iterdir()):
+        print(f"  {f.name}  {f.stat().st_size // 1024} KB")
+    if not list(evidence.glob("*.mp4")) or not [p for p in evidence.glob("*.png") if not p.stem.endswith("-sheet")]:
+        print("NOT A PROOF: it needs a video (app film, app cut) and screenshots (app shot).")
+
+
+sys.dont_write_bytecode = True
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("help", "-h", "--help"):
+        print(__doc__)
+        return
+    command, args = sys.argv[1], sys.argv[2:]
+    if command in ("build", "start"):
+        return globals()[command]()
+    if command == "mouse":
+        return mouse(*args)
+    run = load()
+    args = [a.replace("{server}", run["server"]) for a in args]
+    result = ""
+    try:
+        if command == "doctor": doctor(run)
+        elif command == "stop": return stop(run)
+        elif command == "film": film(run, *args)
+        elif command == "cut": cut(run)
+        elif command == "click": click(run, *args)
+        elif command == "type":
+            typing(run, *args)
+        elif command == "key": key(run, *args)
+        elif command == "shot": shot(run, *args)
+        elif command == "note": pass
+        elif command == "pause": time.sleep(float(args[0]))
+        elif command == "receive": receive(run, *args)
+        elif command == "restart": restart(run)
+        elif command == "connect": connect(run, *args)
+        elif command == "follow": return follow(run, *args)
+        elif command == "room": room(run, *args)
+        elif command == "say": say(run, *args)
+        elif command == "told": until("no read receipt for it", lambda: has_read(run, *args), 20)
+        elif command == "untold":
+            if has_read(run, *args):
+                raise Failed("alice's read receipt is there")
+        elif command == "heard": result = heard(run, *args)
+        elif command == "wait":
+            handle, text = args[0], args[1] if len(args) > 1 else ""
+            seen = until(f"{handle} {'with ' + repr(text) + ' ' if text else ''}is not on screen",
+                         lambda: [s for s in find(run, handle) if (text[1:] not in s["text"] if text[:1] == "!" else text in s["text"])], float(args[2]) if len(args) > 2 else 20)
+            result = " / ".join(s["text"] for s in seen)
+            print(result)
+        elif command == "gone":
+            until(f"{args[0]} is still on screen", lambda: not find(run, args[0]), float(args[1]) if len(args) > 1 else 20)
+        elif command == "see":
+            result = "\n".join(s["text"] for s in find(run, args[0]))
+            if not result:
+                raise Failed(f"{args[0]} is not on screen, or says nothing")
+            print(result)
+        elif command == "list":
+            for node in tree(run):
+                name = node.get("objectName", "")
+                if name and (at := look(run, node["id"])).get("on"):
+                    line = f"{name}\t{at['text']}"
+                    if not args or args[0] in line:
+                        print(line)
+        elif command == "matrix":
+            user, method, path, *body = args
+            result = json.dumps(matrix(run, user, method, path, json.loads(body[0]) if body else None), ensure_ascii=False)
+            print(result)
+        else:
+            raise Failed(f"no command {command}. See app help")
+    except Exception as e:
+        log(run, f"{command} {' '.join(args)}  -> FAILED: {e}")
+        raise
+    if command not in ("doctor", "list"):
+        log(run, f"{command} {' '.join(args)}" + (f"  -> {result}" if result else ""))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Failed, subprocess.CalledProcessError, OSError) as e:
+        print(f"app: {e}{(chr(10) + e.stderr[-800:]) if isinstance(e, subprocess.CalledProcessError) and e.stderr else ''}", file=sys.stderr)
+        sys.exit(1)

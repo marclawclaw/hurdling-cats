@@ -1,0 +1,50 @@
+# Hurdling Cats verification map
+
+This directory is the maintained source for verifying what people do with Hurdling Cats. Read this page before driving the app, then use the file of the feature as the recipe.
+
+## Baseline preconditions
+
+- `app` stands for `.claude/skills/verify-hurdling-cats/app`, run from the root of the repository.
+- `app build`, then `app start`: Basecamp with an empty profile, on a display and a homeserver of its own. Installed are Hurdling Cats, the mock and Matrix adapters and their settings apps. No account is connected.
+- The homeserver has the users alice, bob, carol, dave, erin and frank, with the password `pw`. The app is alice; `app` plays the others.
+- The mock is an adapter that keeps made-up chats in memory: "Alice" (failed messages, one unread), "Cat herders" (450 messages), "Book club" (an invitation), "Old room" (closed), and the space "Mock cat club".
+- `app doctor` finds nothing wrong.
+- Never drive an instance that this run did not start, such as the person's own Basecamp.
+
+## Driving conventions
+
+- Start each feature in a fresh run, unless its preconditions say otherwise.
+- `app follow <feature>` runs every command in backticks that starts with `app`, up to the feature's Gotchas, in order, until one fails. So each such command there must be complete, and commands meant as an example belong elsewhere.
+- Clicks and keys are real: a pointer and a keyboard on the run's display. The inspector only finds things and reads them. Don't change anything through it.
+- Prefer object names and visible texts as handles. `app list` shows those on screen.
+- A command is a check: `wait`, `gone`, `heard`, `told`, `untold` fail when it isn't so. Stop at the first failure. Going on would type into the wrong place.
+
+## Proof and skip reporting
+
+- Every proof has a video and screenshots, and somebody has looked at both. `app cut` makes a sheet of stills from the video for that.
+- Take a screenshot of the state before, and of the state that the claim is about.
+- What leaves the app is checked on the other side: `app heard` and `app told` ask the homeserver.
+- `steps.log` has every command with its time and result. Give the feature and the sub-features with the evidence.
+- Report what could not be reached with the command that failed. Don't count it as verified by another way.
+- Say which sub-features and entry points were not driven. Each file's Gotchas lists the ones that its recipe leaves out.
+
+## Feature entry contract
+
+Each file starts with a title and one paragraph on what the person sees. Then it has exactly four H2 sections in this order.
+
+1. `Sub-features` lists short IDs with one line each.
+2. `How to get to it (user POV)` lists every way in.
+3. `Driving it with app` starts with `Preconditions:` and pairs each action of the person with the exact command and what must be seen. It starts with `app film`, and ends with a Proof that has `app cut`.
+4. `Gotchas` lists what can waste or spoil a run, and what isn't covered.
+
+Leave out how it is built. Never weaken a journey to make it pass: a journey that can't be made is reported as failed, with the reason in Gotchas.
+
+## Features
+
+- [Connect an account](./connect-account.md): first page, "Add account", the question, refusing it, signing in to Matrix, two protocols in one list.
+- [Read and send messages](./read-and-send.md): invitation, reading, sending, replying, a new encrypted chat, sending again.
+- [Unread chats](./unread.md): when the mark comes and goes, being away, marking by hand, what the other side is told.
+- [Spaces and threads](./spaces-and-threads.md): the Spaces tab, a channel, a thread and an answer in it.
+- [After a restart](./restart.md): chats, history and sending after quitting, and bringing back an account that isn't running.
+
+Not mapped yet: search, message menus (edit, delete, react), details and naming people, settings, leaving a chat, disconnecting an account.
