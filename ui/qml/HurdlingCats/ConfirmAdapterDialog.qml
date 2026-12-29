@@ -21,7 +21,13 @@ LogosDialog {
     title: !asked ? "" : refused ? "Can't connect " + protocol : "Connect " + protocol + "?"
     preferredWidth: 480
     closePolicy: Popup.CloseOnEscape
-    onAskedChanged: asked ? open() : close()
+    onAskedChanged: {
+        if (!asked)
+            return close()
+        open()
+        // Else the button pressed last time has the keyboard, and a stray key would connect this one.
+        contentItem.forceActiveFocus()
+    }
     onRejected: store.answerConfirm(false)
 
     body: ColumnLayout {
