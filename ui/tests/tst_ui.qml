@@ -687,6 +687,21 @@ TestCase {
         verify(child("confirmText").text.indexOf("all three chats") >= 0)
     }
 
+    function test_a_stray_key_does_not_connect_an_adapter() {
+        connecting("Mock")
+        mouseClick(child("confirmYes"))
+        tryVerify(() => !app.dialogOpen)
+        const connected = bridge.called("connect_adapter").length
+        connecting("Matrix")
+        keyClick(Qt.Key_Space)
+        keyClick(Qt.Key_Return)
+        verify(app.dialogOpen)
+        compare(bridge.called("connect_adapter").length, connected)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !app.dialogOpen)
+        compare(bridge.called("connect_adapter").length, connected)
+    }
+
     function test_yes_twice_is_one_yes() {
         const m = bridge.message("m1", "hi", true)
         open(0)
