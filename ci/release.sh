@@ -115,7 +115,7 @@ nightly() { # directory
 }
 
 # What the licences of the code in the packages ask for: the notices of every crate, and for an adapter
-# under the AGPL (it has a LICENSE of its own) its licence and complete source. The source goes along
+# under the AGPL or with libraries under the LGPL (it has a LICENSE of its own) its licence and complete source. The source goes along
 # with the package, because a link to a private repository would not do.
 legal() { # directory
   local out=$1 version name dir whole vendor sdk stage texts
@@ -132,7 +132,7 @@ legal() { # directory
     done < <(released)
     # For the crates that come without a text of their own.
     texts=$(tool spdx-license-list-data.text)/text
-    for name in MIT Apache-2.0 BSD-3-Clause ISC Zlib MPL-2.0; do printf '\n######## The text of %s\n' "$name"; cat "$texts/$name.txt"; done
+    for name in MIT Apache-2.0 BSD-3-Clause ISC Zlib MPL-2.0 LGPL-3.0-only GPL-3.0-only LGPL-2.1-only; do printf '\n######## The text of %s\n' "$name"; cat "$texts/$name.txt"; done
   } >"$out/THIRD-PARTY-LICENCES.txt"
   while read -r name dir; do
     whole=$(cut -d/ -f1,2 <<<"$dir")
@@ -191,6 +191,9 @@ END
   fi
   if grep -q '^hurdling_cats_signal_module ' <<<"$names"; then
     echo "- The Signal packages are under the AGPL-3.0, unlike the others: see \`hurdling_cats_signal_module-LICENSE.txt\`. Their source is \`hurdling_cats_signal_module-$1-source.tar.xz\`. Whoever passes them on has to pass that on too. Not made, supported or endorsed by Signal."
+  fi
+  if grep -q '^hurdling_cats_freenet_module ' <<<"$names"; then
+    echo "- The Freenet adapter contains libraries under the LGPL: see \`hurdling_cats_freenet_module-LICENSE.txt\`. Its source, to build it with other versions of them, is \`hurdling_cats_freenet_module-$1-source.tar.xz\`. Whoever passes the adapter on has to pass both on too. Not made, supported or endorsed by the Freenet project."
   fi
   echo "- What the packages contain by others, and its licences: \`THIRD-PARTY-LICENCES.txt\`."
   held=$(modules project | while read -r name dir _; do held_back "$dir" && echo "$name"; done | paste -sd' ' || true)

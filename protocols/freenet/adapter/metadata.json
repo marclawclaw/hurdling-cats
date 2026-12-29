@@ -1,0 +1,20 @@
+{
+  "name": "hurdling_cats_freenet_module",
+  "display_name": "Hurdling Cats: Freenet",
+  "version": "0.0.1",
+  "type": "core",
+  "interface": "cdylib",
+  "concurrency": "multi",
+  "max_workers": 24,
+  "category": "chat",
+  "description": "River, the chat of Freenet, for Hurdling Cats",
+  "main": "hurdling_cats_freenet_module_plugin",
+  "dependencies": [],
+  "codegen": { "rust": { "crate": "rust-lib" }, "lidl": "module.lidl" },
+  "nix": {
+    "packages": { "build": [], "runtime": [] },
+    "external_libraries": [],
+    "cmake": { "find_packages": [], "extra_sources": [], "extra_include_dirs": [], "extra_link_libraries": [] },
+    "rust": { "toolchain": "1.96.0", "packages": { "build": [], "runtime": [] } }
+  }
+}

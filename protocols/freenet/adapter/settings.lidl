@@ -1,0 +1,6 @@
+  ; For the settings app. These answer {"ok": null} at once and `settings` shows how it goes.
+  method settings() -> tstr
+  method set_node(address: tstr) -> tstr
+  method set_nickname(name: tstr) -> tstr
+  method retry() -> tstr
+  event settings_changed()
