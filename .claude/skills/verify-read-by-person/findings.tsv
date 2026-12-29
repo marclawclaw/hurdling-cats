@@ -1,0 +1,18 @@
+# Known findings, as SKILL.md numbers them. Tab-separated: check, finding, pattern for "<who>: <event>|<event>|...".
+# A pattern describes the whole order. One that only looks at the last event also hides new breaks that end the same.
+ui	1	^ui(, with reading left to the button)?: you open the chat\|you send a message(, and another arrives before the hub answers)?$
+discord	1	^discord person, (direct chat|channel|thread): (.*\|)?you send a message, and it is still on its way\|(.*\|)?Discord confirms the message you sent$
+matrix	1	^matrix: (.*\|)?you send a message$
+discord	2	^discord person, (direct chat|channel|thread): (.*\|)?you send a message from another device$
+matrix	2	^matrix: (.*\|)?you send a message from another device$
+discord	3	^discord person, (direct chat|channel|thread|forum): (.*\|)?you read the chat on another device(\|the adapter restarts)?$
+matrix	3	^matrix: (.*\|)?you read the chat on another device$
+signal	3	^signal: (.*\|)?you read the chat on your phone$
+ui	4	^ui(, with reading left to the button)?: you press "Mark as read", and a message arrives before the hub answers$
+ui	5	^ui(, with reading left to the button)?, unread mark: you press "Mark as unread"\|you open the chat$
+logos	6	^logos: (.*\|)?(a message arrives in the same millisecond as the last one|a message arrives after the computer's clock was set back)(\|you read up to the first new message only)?$
+discord	7	^discord person, (direct chat|channel|thread): (.*\|)?(the connection is lost, a message is missed, and the connection is back|Discord says only that there is something new|the adapter restarts)\|(.*\|)?a message arrives[^|]*\|you read up to the (newest message shown|first new message only)$
+discord	7	^discord person, (direct chat|channel|thread): (.*\|)?(the connection is lost, a message is missed, and the connection is back|Discord says only that there is something new|the adapter restarts)\|(.*\|)?a message arrives just before the adapter hears that you read what was shown\|(.*\|)?(history that was asked for comes in|the adapter restarts)$
+discord	8	^discord (person|bot), (direct chat|channel|thread): you send a message, and it is still on its way\|a message arrives just before the adapter hears that you read what was shown$
+logos	8	^logos: a message arrives while yours is on its way, just before the adapter hears that you read what was shown$
+signal	8	^signal: (.*\|)?a late one, sent before the last, arrives just before the adapter hears that you read what was shown$
