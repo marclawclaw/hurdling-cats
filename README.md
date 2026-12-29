@@ -3,6 +3,11 @@
 One chat app for many protocols, on Logos Basecamp. Direct chats and private groups of every protocol are in
 one list; Matrix spaces and Discord servers are in another. New groups can be made in Matrix and Logos Chat.
 
+> [!WARNING]
+> **Use at your own risk.** This is an early experiment that nobody has audited. It can lose messages, and it holds
+> the keys to your accounts. **Signing in to Discord as yourself is against Discord's rules and can cost you your
+> account for good.** This is an independent project, not made or endorsed by Logos: see the [disclaimer](#disclaimer).
+
 | Protocol | State |
 |---|---|
 | Matrix | Works, on local test servers. Not tried yet with a real account |
@@ -87,4 +92,25 @@ Releases have x86-64 Linux packages for a released Basecamp. An adapter with a f
 directory is left out, and test modules are refused. Packages aren't signed: no key exists. Once one does, keep it
 as the secret `LOGOS_SIGNING_KEY` of a protected environment, and run `lgx sign` in `ci/release.sh` where it says so.
 
-Licensed under MIT or Apache-2.0, at your option, except `protocols/signal/`, which is AGPL-3.0 only.
+## Disclaimer
+
+This is an independent community project intended to demonstrate some of the capabilities and potential uses of the
+Logos technology stack. It has been developed independently by its contributor(s) and is not built for, on behalf of,
+or as part of the work of Logos or the Institute of Free Technology. It has not been reviewed, audited, approved, or
+endorsed by Logos or the Institute of Free Technology. The project, including its code, documentation, views, and
+functionality, is the sole responsibility of its contributor(s) and should not be attributed to Logos or the Institute
+of Free Technology.
+
+Nor is it made, reviewed or endorsed by Discord, Signal, the Matrix.org Foundation, or anyone else whose network it
+connects to. Their names only say what it works with.
+
+You use it at your own risk. It comes without any warranty, as the licences say. What happens to your accounts,
+messages and keys is your responsibility, and so is keeping to the rules of the services you connect to. That goes
+above all for Discord, which forbids signing in as yourself in any app but its own and may close your account.
+
+## Licence
+
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE-v2), at your option.
+
+The exception is `protocols/signal/`, which is [AGPL-3.0](protocols/signal/LICENSE) only, because it is built on
+Signal's own library. Code by others keeps its own licence, such as the copy of `matrix-sdk` (Apache-2.0).
