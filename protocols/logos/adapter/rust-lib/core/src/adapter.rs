@@ -194,6 +194,17 @@ impl State {
         !matches!(self.delivery.delivery_state.as_str(), "" | "stopped")
     }
 
+    /// Whether something can be sent. chat_module takes it before its network node has started too, but
+    /// then loses it and says it went well.
+    fn can_send(&self) -> Result<()> {
+        match self.delivery.delivery_state.as_str() {
+            "" | "stopped" => Err(not_possible(STOPPED)),
+            "initialising" => Err(not_possible("Logos Chat is still connecting to the network. Try again in a moment.")),
+            "error" => Err(not_possible("Logos Chat could not connect to the network. Start it again in Logos Chat Settings.")),
+            _ => Ok(()),
+        }
+    }
+
     fn connection(&self) -> AccountState {
         let detail = &self.delivery.detail;
         let offline = |or: &str| AccountState::Offline(if detail.is_empty() { or.into() } else { detail.clone() });
@@ -724,9 +735,7 @@ impl Adapter {
     }
 
     pub fn create_group(&self, name: &str) -> Result<()> {
-        if !self.inner.lock().running() {
-            return Err(not_possible("start the account first"));
-        }
+        self.inner.lock().can_send()?;
         self.ask(Job::CreateGroup(name.trim().into()));
         Ok(())
     }
@@ -754,6 +763,7 @@ impl Adapter {
         if !self.inner.lock().convs.get(group).is_some_and(|c| c.info.group && !c.info.history_only) {
             return Err(not_found("group"));
         }
+        self.inner.lock().can_send()?;
         self.ask(Job::Invite(group.into(), address));
         Ok(())
     }
@@ -816,7 +826,7 @@ impl Provider for Adapter {
     }
 
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>> {
-        let (found, state, again, running) = {
+        let (found, state, again, can_send) = {
             let s = self.inner.lock();
             let c = s.conv(account, conversation)?;
             let key = match &action {
@@ -832,7 +842,7 @@ impl Provider for Adapter {
                 }
                 _ => None,
             };
-            (found.transpose(), s.state_of(&c.info), again, s.running())
+            (found.transpose(), s.state_of(&c.info), again, s.can_send())
         };
         if again.is_some() {
             return Ok(again);
@@ -840,8 +850,7 @@ impl Provider for Adapter {
         let found = found?;
         let writable = || match &state {
             ConversationState::ReadOnly(why) | ConversationState::Ended(why) => Err(not_possible(why.clone())),
-            _ if !running => Err(not_possible(STOPPED)),
-            _ => Ok(()),
+            _ => can_send.clone(),
         };
         match action {
             Action::MarkRead { .. } => {
@@ -924,9 +933,7 @@ impl Provider for Adapter {
             if let Some(c) = newest {
                 return Ok(c.info.id.clone());
             }
-            if !s.running() {
-                return Err(not_possible(STOPPED));
-            }
+            s.can_send()?;
         }
         let id = self.inner.chat.create_direct(&peer).map_err(failed)?;
         self.inner.update(&[&id], |s| {
