@@ -10,29 +10,24 @@ LogosDialog {
     id: root
 
     required property var store
-    readonly property var accounts: store.adapters.reduce(function (all, a) {
-        return all.concat(a.accounts.map(function (x) {
-            return { key: JSON.stringify([a.module, x.id]), label: Logic.accountName(x) + " · " + Logic.clean(a.info.protocol),
-                     module: a.module, account: x.id, address: x.address, hint: Logic.clean(a.info.address_hint),
-                     protocol: Logic.clean(a.info.protocol), app: a.info.settings_app }
-        }))
-    }, [])
-    // The key of the account to write from. The picker's index means another one when accounts come and go.
-    property string chosen: ""
-    readonly property var from: accounts.find(function (a) { return a.key === chosen }) || null
+    readonly property var from: picker.from
+    readonly property bool canMakeGroups: store.adapters.some(function (a) {
+        return a.accounts.some(function (x) { return x.can_create_groups })
+    })
     property bool busy: false
     property string error: ""
     // Marks the request whose answer still matters.
     property int asked: 0
+
+    // With the key of the account that was chosen here.
+    signal groupRequested(string from)
 
     // Starts with an address typed elsewhere, or none.
     function begin(to) {
         address.text = to || ""
         name.text = ""
         error = ""
-        var last = accounts.findIndex(function (a) { return a.key === store.ui.from })
-        chosen = accounts.length ? accounts[Math.max(0, last)].key : ""
-        picker.follow()
+        picker.begin("")
         open()
         address.textInput.forceActiveFocus()
     }
@@ -75,19 +70,10 @@ LogosDialog {
 
     body: ColumnLayout {
         spacing: Theme.spacing.small
-        Label { visible: picker.visible; text: "From" }
-        LogosComboBox {
+        AccountPicker {
             id: picker
-            objectName: "accountPicker"
-            Layout.fillWidth: true
-            visible: root.accounts.length > 1 || root.accounts.length > 0 && !root.from
-            model: root.accounts
-            function follow() {
-                currentIndex = root.accounts.findIndex(function (a) { return a.key === root.chosen })
-            }
-            onModelChanged: follow()
-            onActivated: function (index) { root.chosen = root.accounts[index].key }
-            textRole: "label"
+            name: "accountPicker"
+            store: root.store
             enabled: !root.busy
         }
         Label { text: "Address" }
@@ -139,17 +125,14 @@ LogosDialog {
             copyText: root.from ? root.from.address : ""
             textItem.wrapMode: TextEdit.WrapAnywhere
         }
-        Flow {
-            Layout.fillWidth: true
-            spacing: Theme.spacing.tiny
-            Label { text: "To make a group, open" }
-            LogosLink {
-                text: root.from ? root.from.protocol + " settings" : ""
-                labelItem.font.pixelSize: Theme.typography.secondaryText
-                onActivated: {
-                    root.close()
-                    root.store.launch(root.from.app)
-                }
+        LogosLink {
+            objectName: "makeGroup"
+            visible: root.canMakeGroups
+            text: "Make a group instead"
+            labelItem.font.pixelSize: Theme.typography.secondaryText
+            onActivated: {
+                root.close()
+                root.groupRequested(picker.chosen)
             }
         }
     }

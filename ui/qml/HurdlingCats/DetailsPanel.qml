@@ -24,6 +24,7 @@ ListView {
     signal nameRequested(var listed)
     signal memberMenuRequested(var member, var item, var at)
     signal leaveRequested(var listed)
+    signal inviteRequested(var listed)
 
     objectName: "detailsPanel"
     clip: true
@@ -140,11 +141,23 @@ ListView {
             }
         }
 
-        LogosText {
-            visible: root.store.members.length > 0
+        RowLayout {
+            Layout.fillWidth: true
             Layout.leftMargin: Theme.spacing.large
-            text: "Members (" + root.store.members.length + ")"
-            font.weight: Theme.typography.weightBold
+            Layout.rightMargin: Theme.spacing.large
+            LogosText {
+                visible: root.store.members.length > 0
+                Layout.fillWidth: true
+                text: "Members (" + root.store.members.length + ")"
+                font.weight: Theme.typography.weightBold
+            }
+            LogosButton {
+                objectName: "detailsInvite"
+                visible: !!root.store.current && !!root.chat.can_invite
+                text: "Invite people…"
+                compact: true
+                onClicked: root.inviteRequested(root.listed)
+            }
         }
         LogosTextField {
             objectName: "memberFilter"

@@ -92,7 +92,9 @@ TestCase {
         store.accept(place(0))
         store.leave(place(1))
         store.openChat("one", "a", "@z", "", () => {})
-        for (const method of ["accept_invite", "leave", "open_chat"])
+        store.createGroup("one", "a", "Cats", () => {})
+        store.invite(place(0), ["@z"], () => {})
+        for (const method of ["accept_invite", "leave", "open_chat", "create_group", "invite"])
             verify(bridge.called(method)[0].timeout > 60000, method)
     }
 

@@ -626,6 +626,167 @@ TestCase {
         compare(bridge.called("open_chat")[0].args, ["two", "a", "@bob"])
     }
 
+    // With two accounts that can make groups and one that can't.
+    function groups() {
+        bridge.adapterList = ["one", "two", "three"].map(m => bridge.adapter(m))
+        bridge.adapterList[1].accounts[0].can_create_groups = true
+        bridge.adapterList[2].accounts[0].can_create_groups = true
+        bridge.adapterList[2].info.address_hint = "@three"
+        bridge.event("adapters_changed")
+    }
+
+    function newGroup() {
+        keyClick(Qt.Key_N, Qt.ControlModifier)
+        tryVerify(() => app.dialogOpen)
+        mouseClick(child("makeGroup"))
+        tryVerify(() => child("groupName").textInput.activeFocus)
+        waitForRendering(app)
+    }
+
+    function type(text) {
+        for (const c of text)
+            keyClick(c)
+    }
+
+    function test_a_group_is_made_with_the_people_typed() {
+        keyClick(Qt.Key_N, Qt.ControlModifier)
+        tryVerify(() => app.dialogOpen)
+        verify(!child("makeGroup").visible, "no account can")
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !app.dialogOpen)
+
+        groups()
+        newGroup()
+        const picker = child("groupAccount")
+        compare(picker.model.map(a => a.module), ["two", "three"])
+        picker.currentIndex = 1
+        picker.activated(1)
+        compare(child("groupPeople").placeholderText, "@three")
+        verify(!child("groupButton").enabled)
+        type(" Cats")
+        child("groupPeople").text = "@bob, @carol  @bob,"
+        bridge.hold = true
+        mouseClick(child("groupButton"))
+        verify(!child("groupButton").enabled)
+        compare(bridge.called("create_group").map(c => c.args), [["three", "a", "Cats"]])
+        bridge.hold = false
+        bridge.release()
+        const made = { module: "three", account: "a", conversation: "group Cats" }
+        compare(bridge.called("invite").map(c => c.args), [[JSON.stringify(made), '["@bob","@carol"]']])
+        tryVerify(() => !app.dialogOpen)
+        compare(app.store.selected, made)
+    }
+
+    function test_a_group_of_one_invites_nobody() {
+        groups()
+        bridge.adapterList.pop()
+        bridge.event("adapters_changed")
+        newGroup()
+        verify(!child("groupAccount").visible)
+        type("Cats")
+        keyClick(Qt.Key_Return)
+        tryVerify(() => !app.dialogOpen)
+        compare(app.store.selected.conversation, "group Cats")
+        compare(bridge.called("invite").length, 0)
+    }
+
+    function test_the_group_comes_from_the_account_chosen_for_the_chat() {
+        groups()
+        keyClick(Qt.Key_N, Qt.ControlModifier)
+        tryVerify(() => app.dialogOpen)
+        child("accountPicker").currentIndex = 2
+        child("accountPicker").activated(2)
+        mouseClick(child("makeGroup"))
+        tryVerify(() => child("groupName").textInput.activeFocus)
+        compare(child("groupAccount").currentIndex, 1)
+    }
+
+    function test_a_failed_invite_does_not_make_a_second_group() {
+        groups()
+        newGroup()
+        type("Cats")
+        child("groupPeople").text = "@bob"
+        bridge.failures = { invite: "invalid" }
+        mouseClick(child("groupButton"))
+        compare(child("groupError").text, "The group is made, but inviting didn't work. no")
+        verify(app.dialogOpen)
+        compare(child("groupPeople").text, "@bob")
+        compare(child("groupButton").text, "Invite")
+        verify(!child("groupName").visible)
+        keyClick(Qt.Key_Space)
+        keyClick(Qt.Key_Return)
+        compare(bridge.called("invite").length, 1)
+        bridge.failures = { invite: "unavailable" }
+        mouseClick(child("groupButton"))
+        verify(child("groupError").text.indexOf("look at the members") >= 0)
+        bridge.failures = {}
+        child("groupPeople").text = "@bobby"
+        mouseClick(child("groupButton"))
+        tryVerify(() => !app.dialogOpen)
+        compare(bridge.called("create_group").length, 1)
+        compare(bridge.called("invite").pop().args[1], '["@bobby"]')
+        compare(app.store.selected.conversation, "group Cats")
+        newGroup()
+        compare(child("groupButton").text, "Create group")
+        compare(child("groupName").text + child("groupPeople").text + child("groupError").text, "")
+    }
+
+    function test_a_group_that_may_have_been_made_is_not_made_by_a_stray_key() {
+        groups()
+        newGroup()
+        bridge.failures = { create_group: "unavailable" }
+        type("Cats")
+        keyClick(Qt.Key_Return)
+        verify(child("groupError").text.indexOf("look in the list") >= 0)
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Space)
+        compare(bridge.called("create_group").length, 1)
+        compare(child("groupName").text, "Cats")
+        compare(child("groupButton").text, "Create group")
+    }
+
+    function test_an_answer_after_cancel_opens_nothing() {
+        groups()
+        newGroup()
+        type("Cats")
+        child("groupPeople").text = "@bob"
+        bridge.hold = true
+        mouseClick(child("groupButton"))
+        mouseClick(child("groupCancel"))
+        tryVerify(() => !app.dialogOpen)
+        bridge.hold = false
+        bridge.release()
+        compare(app.store.selected, null)
+        compare(bridge.called("invite").length, 0)
+    }
+
+    function test_people_are_invited_from_the_details() {
+        bridge.chatList[1].conversation.can_invite = true
+        bridge.event("conversations_changed")
+        open(0)
+        app.store.showPanel("details")
+        tryVerify(() => all("detailsInvite").length === 1)
+        verify(!one("detailsInvite").visible)
+        open(1)
+        app.store.showPanel("details")
+        tryVerify(() => all("detailsInvite").length === 1 && one("detailsInvite").visible)
+        waitForRendering(app)
+        mouseClick(one("detailsInvite"))
+        tryVerify(() => child("groupPeople").textInput.activeFocus)
+        verify(!child("groupName").visible && !child("groupAccount").visible)
+        verify(!child("groupButton").enabled)
+        child("groupPeople").text = "@bob"
+        bridge.failures = { invite: "failed" }
+        mouseClick(child("groupButton"))
+        compare(child("groupError").text, "no")
+        bridge.failures = {}
+        mouseClick(child("groupButton"))
+        tryVerify(() => !app.dialogOpen)
+        compare(bridge.called("invite").pop().args, [JSON.stringify(bridge.chatList[1].place), '["@bob"]'])
+        compare(bridge.called("create_group").length, 0)
+        compare(app.store.panel, "details")
+    }
+
     function test_a_message_s_menu_does_not_outlive_its_chat() {
         const m = bridge.message("m1", "hi", false)
         m.can = ["delete", "react"]
