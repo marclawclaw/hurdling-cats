@@ -5,6 +5,7 @@ import "../qml"
 
 // 500 conversations and 300 channels must not make the app stall. The limits are far above what it
 // takes here (see the printed numbers), to only catch what grows with the square of the list.
+// A busy machine can hold up any one step, so a step is too slow if it is so in each of three tries.
 TestCase {
     id: test
     name: "Many"
@@ -15,6 +16,7 @@ TestCase {
 
     property var bridge
     property var app
+    property var slow: []
 
     Component { id: bridges; FakeBridge {} }
     Component { id: apps; Main {} }
@@ -46,10 +48,26 @@ TestCase {
         job()
         const ms = Date.now() - start
         console.info(what + ": " + ms + " ms")
-        verify(ms < limit, what)
+        if (ms >= limit)
+            slow.push(what + ": " + ms + " ms")
     }
 
     function test_many() {
+        const tries = []
+        do {
+            if (tries.length)
+                init()
+            slow = []
+            use()
+            if (app)
+                app.destroy()
+            tries.push(slow)
+        } while (slow.length && tries.length < 3)
+        const always = slow.map(s => s.split(":")[0]).filter(what => tries.every(t => t.some(s => s.split(":")[0] === what)))
+        compare(always.join(", "), "", "too slow in all of " + tries.length + " tries")
+    }
+
+    function use() {
         took("open the app", 3000, () => {
             app = createTemporaryObject(apps, test, { bridge: bridge, width: test.width, height: test.height })
             waitForRendering(app)
