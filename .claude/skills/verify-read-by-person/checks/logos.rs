@@ -5,9 +5,8 @@
 
 #[path = "judge.rs"]
 mod judge;
-use hurdling_cats_interface::Body;
 
-const EVENTS: [&str; 8] = [
+const EVENTS: [&str; 9] = [
     "a message arrives",
     "a message arrives in the same millisecond as the last one",
     "a message arrives after the computer's clock was set back",
@@ -16,9 +15,12 @@ const EVENTS: [&str; 8] = [
     "a message arrives just before the adapter hears that you read what was shown",
     "you send a message",
     "a message arrives while yours is on its way, just before the adapter hears that you read what was shown",
+    "Logos Chat restarts",
 ];
 
 struct Case {
+    /// Each chat is with somebody else, as those with one person are one.
+    peer: String,
     id: String,
     order: Vec<usize>,
     person: judge::Person,
@@ -33,13 +35,34 @@ struct Batch {
     cases: Vec<Case>,
 }
 
+/// What chat_module has with somebody, over all restarts, and whether a chat is open now.
+fn has(fake: &Fake, peer: &str) -> (Vec<(String, u64)>, bool) {
+    let held = fake.held.lock().unwrap();
+    let theirs: Vec<_> = held.convs.iter().filter(|(c, _)| c.peer.as_deref() == Some(peer)).collect();
+    let all = theirs.iter().flat_map(|(_, messages)| messages).map(|m| (m.content.clone(), m.timestamp_ms)).collect();
+    (all, theirs.iter().any(|(c, _)| !c.history_only))
+}
+
+/// Somebody writes, in a new chat if Logos Chat ended the last one.
+fn arrives(fake: &Fake, peer: &str, text: &str, when: u64) {
+    let open = |(c, _): &&(Convo, Vec<Message>)| c.peer.as_deref() == Some(peer) && !c.history_only;
+    let id = fake.held.lock().unwrap().convs.iter().rev().find(open).map(|(c, _)| c.id.clone());
+    let id = id.unwrap_or_else(|| {
+        let id = format!("{text} from {peer}");
+        fake.add(&id, Convo { peer: Some(peer.into()), ..Default::default() });
+        id
+    });
+    fake.receive(&id, text, when);
+}
+
 impl Batch {
     fn new(orders: &[Vec<usize>], name: &str) -> Batch {
         let fake = Arc::new(Fake::default());
         fake.held.lock().unwrap().running = true;
         let case = |(i, order): (usize, &Vec<usize>)| {
-            fake.add(&format!("c{i}"), Convo { peer: Some(BOB.into()), ..Default::default() });
-            Case { id: format!("c{i}"), order: order.clone(), person: Default::default(), texts: 0, skipped: false }
+            let peer = format!("{i:064x}");
+            fake.add(&format!("c{i}"), Convo { peer: Some(peer.clone()), ..Default::default() });
+            Case { id: format!("p-{peer}"), peer, order: order.clone(), person: Default::default(), texts: 0, skipped: false }
         };
         let cases = orders.iter().enumerate().map(case).collect();
         let mut batch = Batch { fake, dir: dir(name), adapter: None, cases };
@@ -49,7 +72,7 @@ impl Batch {
 
     fn start(&mut self) {
         self.adapter = None;
-        self.adapter = Some(Adapter::open(&self.dir, self.fake.clone(), Arc::new(Heard::default()), SHORT));
+        self.adapter = Some(Adapter::open(&self.dir, self.fake.clone(), Arc::new(Heard::default()), Waits { first_message: Duration::ZERO, ..SHORT }));
         let (a, n) = (self.adapter.as_ref().unwrap(), self.cases.len());
         until("loaded", || a.conversations(ME).is_ok_and(|c| c.len() == n));
         self.settle();
@@ -62,15 +85,16 @@ impl Batch {
         a.changed(None);
         for c in &self.cases {
             until("settled", || {
-                let held = self.fake.held.lock().unwrap();
-                let there = held.convs.iter().find(|(v, _)| v.id == c.id).unwrap().1.iter().map(|m| (m.content.clone(), m.timestamp_ms));
-                let there: Vec<(String, u64)> = there.collect();
-                drop(held);
-                let shown = a.window(ME, &c.id, None, 200).unwrap().messages.into_iter().map(|m| match m.body {
+                let (mut there, open) = has(&self.fake, &c.peer);
+                let messages = a.window(ME, &c.id, None, 200).unwrap().messages;
+                let said = messages.iter().any(|m| matches!(m.body, Body::Notice(_)));
+                let mut shown: Vec<_> = messages.into_iter().filter(|m| !matches!(m.body, Body::Notice(_))).map(|m| match m.body {
                     Body::Text { plain, .. } if m.sent != Some(Sent::Queued) => (plain, m.timestamp_ms),
                     other => (format!("{other:?}"), 0),
-                });
-                shown.eq(there)
+                }).collect();
+                shown.sort();
+                there.sort();
+                shown == there && said == (!open && !there.is_empty())
             });
         }
     }
@@ -88,33 +112,32 @@ impl Batch {
         let a = self.adapter.take().unwrap();
         // Ours that are on their way while something arrives.
         self.fake.hang.store(true, Ordering::Relaxed);
-        let mut late = Vec::new();
+        let (fake, mut late) = (self.fake.clone(), Vec::new());
         for c in self.cases.iter_mut().filter(|c| !c.skipped) {
             let event = c.order[at];
-            let arrives = |c: &mut Case, when: u64| {
+            let news = |c: &mut Case, when: u64| {
                 c.texts += 1;
                 let text = format!("m{}", c.texts);
                 c.person.news(&text);
-                self.fake.receive(&c.id, &text, when);
+                arrives(&fake, &c.peer, &text, when);
             };
-            let last = || self.fake.held.lock().unwrap().convs.iter().find(|(v, _)| v.id == c.id).unwrap().1.last().map(|m| m.timestamp_ms);
-            let last = last();
+            let last = has(&fake, &c.peer).0.last().map(|m| m.1);
             let key = match event {
                 4 => c.person.first_new(),
                 _ => c.person.newest(false),
             };
             c.person.step(EVENTS[event]);
             match (event, last, key) {
-                (0, ..) => arrives(c, self.fake.now()),
-                (1, Some(last), _) => arrives(c, last),
-                (2, Some(last), _) => arrives(c, last - 2),
+                (0, ..) => news(c, self.fake.now()),
+                (1, Some(last), _) => news(c, last),
+                (2, Some(last), _) => news(c, last - 2),
                 (3 | 4, _, Some(key)) => {
                     c.person.read(&key, false, found);
                     a.act(ME, &c.id, Action::MarkRead { key }).unwrap();
                 }
                 (5, _, Some(key)) => {
                     c.person.read(&key, false, found);
-                    arrives(c, self.fake.now());
+                    news(c, self.fake.now());
                     late.push((c.id.clone(), key));
                 }
                 (6 | 7, ..) => {
@@ -126,9 +149,13 @@ impl Batch {
                         c.person.look(&a.window(ME, &c.id, None, 200).unwrap());
                         c.person.read(&key, false, found);
                         std::thread::sleep(Duration::from_millis(2));
-                        arrives(c, self.fake.now());
+                        news(c, self.fake.now());
                         late.push((c.id.clone(), key));
                     }
+                }
+                (8, Some(_), _) => {
+                    let mut held = self.fake.held.lock().unwrap();
+                    held.convs.iter_mut().filter(|(v, _)| v.peer.as_ref() == Some(&c.peer)).for_each(|(v, _)| v.history_only = true);
                 }
                 _ => c.skipped = true,
             }
@@ -138,7 +165,11 @@ impl Batch {
         self.adapter = Some(a);
         self.settle();
         for (id, key) in late {
-            self.adapter.as_ref().unwrap().act(ME, &id, Action::MarkRead { key }).unwrap();
+            // The notice of a restart may be gone by then. The UI goes on with what is there a second later.
+            match self.adapter.as_ref().unwrap().act(ME, &id, Action::MarkRead { key: key.clone() }) {
+                Err(e) if key.starts_with("restarted-") => assert_eq!(e.code, Code::NotFound),
+                done => drop(done.unwrap()),
+            }
         }
         self.look(found);
     }

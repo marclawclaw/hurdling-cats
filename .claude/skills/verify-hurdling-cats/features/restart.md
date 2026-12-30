@@ -35,5 +35,5 @@ Preconditions:
 - Not driven yet: `missed`.
 - The mock isn't started with Hurdling Cats, as any adapter that isn't ours, so "isn't running" is right after a restart. It forgets its messages, because it keeps them in memory.
 - For Matrix, the same line would be a bug.
-- Logos Chat ends all chats at a restart. [logos-chat](logos-chat.md) covers that.
+- Logos Chat ends all groups at a restart, and chats with one person go on in a way of their own. [logos-chat](logos-chat.md) covers that.
 - Quitting is a real Ctrl+Q. If it takes over 20 seconds, `app restart` fails, and that is a finding.
