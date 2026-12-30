@@ -5,18 +5,13 @@
 
 use crate::saved::{Saved, now_ms};
 use crate::translate::{self, Names, first_line, preview};
-use crate::wire::{Channel, Emoji, Guild, Id, Member, Message, Reaction, ReadState, Relationship, User};
+use crate::wire::{Channel, Emoji, Guild, Id, Member, Message, Reaction, User};
 use hurdling_cats_interface::contract::*;
 use hurdling_cats_interface::{self as model, Body, Can, Older, Quote, Sender, Sent, Window};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use twilight_model::{channel::ChannelType, guild::Permissions, id::Id as TwilightId};
 use twilight_util::permission_calculator::PermissionCalculator;
-
-/// For how many posts of a forum a person's account fetches the first message, and how many unknown threads of a
-/// page it asks about. Every one is a request.
-const FIRST_MESSAGES: usize = 30;
-const LOOKED_UP: usize = 5;
 
 /// What one page of history holds.
 pub const PAGE: usize = 100;
@@ -26,7 +21,7 @@ const COUNTED: usize = 300;
 const HELD: (usize, usize) = (3000, 1000);
 pub const MAX_TEXT: usize = 2000;
 const SECURITY: &str = "Not end-to-end encrypted: Discord can read it";
-const NO_WRITING: &str = "This account isn't allowed to write here. Someone who manages the server can change that.";
+const NO_WRITING: &str = "The bot isn't allowed to write here. Someone who manages the server can change that.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Change {
@@ -41,13 +36,6 @@ pub struct World {
     pub me: User,
     pub state: AccountState,
     pub saved: Saved,
-    /// The account is a person's. Discord keeps what they have read, and this fetches only what they look at.
-    pub person: bool,
-    /// What a person has read, by channel or thread: the last message, and how many since were for them.
-    cloud: HashMap<Id, (Id, u32)>,
-    friends: HashSet<Id>,
-    /// Threads that a person's account has asked about.
-    looked_up: HashSet<Id>,
     guilds: BTreeMap<Id, Server>,
     /// Every channel, category, thread and direct chat known.
     channels: HashMap<Id, Channel>,
@@ -76,7 +64,7 @@ struct Server {
     roles: HashMap<Id, (String, Permissions)>,
     my_roles: Vec<Id>,
     joined: Id,
-    /// When the account's timeout here ends.
+    /// When the bot's timeout here ends.
     timeout_ms: u64,
     available: bool,
 }
@@ -89,7 +77,7 @@ struct Timeline {
     fetched: Option<u64>,
     /// Nothing older is left to fetch.
     complete: bool,
-    /// Discord won't show the account what is older.
+    /// Discord won't show the bot what is older.
     hidden: bool,
     /// Why Discord refused what was last asked for. What is older may exist all the same.
     refused: Option<String>,
@@ -104,14 +92,6 @@ struct Timeline {
     archive: Option<String>,
     /// Posts whose first message has been asked for.
     asked: HashSet<Id>,
-}
-
-impl Timeline {
-    /// Has it fetched again when it is next looked at.
-    fn expire(&mut self) {
-        self.fetched = None;
-        self.outdated = true;
-    }
 }
 
 #[derive(Clone)]
@@ -156,8 +136,6 @@ pub struct Order {
 pub enum Job {
     Send(Id),
     Order(Order),
-    /// A person read a channel up to this message.
-    Read(Id, Id),
 }
 
 /// What the next fetch for a conversation should ask for.
@@ -203,16 +181,12 @@ impl Names for In<'_> {
 }
 
 impl World {
-    pub fn new(me: User, saved: Saved, person: bool) -> World {
+    pub fn new(me: User, saved: Saved) -> World {
         let people = HashMap::from([(me.id, me.clone())]);
         World {
             me,
             state: AccountState::Connecting,
             saved,
-            person,
-            cloud: HashMap::new(),
-            friends: HashSet::new(),
-            looked_up: HashSet::new(),
             guilds: BTreeMap::new(),
             channels: HashMap::new(),
             threads: HashMap::new(),
@@ -250,108 +224,8 @@ impl World {
     pub fn new_session(&mut self, guilds: &[Id]) {
         self.era += 1;
         self.echoes.clear();
-        if self.person {
-            // What is on show is fetched again when it is next asked for, which this brings about.
-            self.changes.extend(self.timelines.keys().map(|id| Change::Conversation(*id)));
-        }
         let gone: Vec<Id> = self.guilds.keys().filter(|g| !guilds.contains(g)).copied().collect();
         gone.into_iter().for_each(|g| self.guild_gone(g, false));
-    }
-
-    /// All of a person's direct chats and groups.
-    pub fn chats(&mut self, all: Vec<Channel>) {
-        let gone: Vec<Id> = self.channels.values().filter(|c| c.is_dm() && !all.iter().any(|a| a.id == c.id)).map(|c| c.id).collect();
-        gone.into_iter().for_each(|c| self.forget(c));
-        all.into_iter().for_each(|c| self.put(c));
-        self.changes.insert(Change::List);
-    }
-
-    pub fn has_read(&mut self, all: Vec<ReadState>) {
-        let channels = all.into_iter().filter(|r| r.read_state_type == 0);
-        self.cloud = channels.map(|r| (r.id, (r.last_message_id, r.mention_count))).collect();
-        self.changes.insert(Change::List);
-    }
-
-    /// A person read a channel, or marked it unread, in another of their apps. Also comes for what is read here.
-    /// What was read here may be told late, when more has been read since. Only by hand does it go back.
-    pub fn read_elsewhere(&mut self, channel: Id, message: Id, mentions: Option<u32>, by_hand: bool) {
-        if self.person && (by_hand || message > self.read_to(channel)) {
-            let mentions = mentions.unwrap_or_else(|| self.for_me_since(channel, message));
-            self.cloud.insert(channel, (message, mentions));
-            self.news(channel);
-        }
-    }
-
-    /// How many of the messages held after this one are for the account.
-    fn for_me_since(&self, channel: Id, read: Id) -> u32 {
-        let (Some(c), Some(t)) = (self.channels.get(&channel), self.timelines.get(&channel)) else { return 0 };
-        let later = t.held.range(Id(read.0.saturating_add(1))..);
-        later.filter(|(_, m)| m.author.id != self.me.id && !m.deleted && self.is_for_me(c, m)).count() as u32
-    }
-
-    /// Keeps count for a person of a message that was just told. `new` if it wasn't held yet.
-    fn counted(&mut self, m: &Message, new: bool) {
-        let read = self.read_to(m.channel_id);
-        if !self.person || m.id <= read {
-            return;
-        }
-        let mentions = self.cloud.get(&m.channel_id).map_or(0, |r| r.1);
-        let for_me = self.channels.get(&m.channel_id).is_some_and(|c| self.is_for_me(c, m));
-        let now = if m.author.id == self.me.id {
-            // Who writes has read what is above.
-            (m.id, 0)
-        } else if new {
-            (read, mentions + u32::from(for_me))
-        } else {
-            // It came with a page before it was told, and may have been counted since.
-            (read, mentions.max(self.for_me_since(m.channel_id, read)))
-        };
-        self.cloud.insert(m.channel_id, now);
-    }
-
-    /// There is something new in a channel whose messages don't come by themselves.
-    pub fn something_new(&mut self, id: Id, last: Id) {
-        let Some(c) = self.channels.get_mut(&id).filter(|c| c.last_message_id < Some(last)) else { return };
-        c.last_message_id = Some(last);
-        if let Some(t) = self.timelines.get_mut(&id) {
-            t.expire();
-        }
-        self.news(id);
-    }
-
-    /// All the people a person has to do with.
-    pub fn relationships(&mut self, all: Vec<Relationship>) {
-        self.friends.clear();
-        all.into_iter().for_each(|r| self.relationship(r));
-    }
-
-    pub fn relationship(&mut self, r: Relationship) {
-        if let Some(u) = r.user {
-            self.people.insert(u.id, u);
-        }
-        if r.kind == 1 {
-            self.friends.insert(r.id);
-        } else {
-            self.no_friend(r.id);
-        }
-    }
-
-    pub fn no_friend(&mut self, id: Id) {
-        self.friends.remove(&id);
-    }
-
-    /// Whether what is told of a server says which roles the account has there.
-    pub fn is_in(&self, g: &Guild) -> bool {
-        g.members.iter().any(|m| m.user.as_ref().is_some_and(|u| u.id == self.me.id))
-    }
-
-    /// A direct chat or group, which can be left.
-    pub fn is_chat(&self, id: Id) -> bool {
-        self.saved.dms.contains(&id) || self.person && self.channels.get(&id).is_some_and(Channel::is_dm)
-    }
-
-    pub fn guild_of(&self, conversation: &str) -> Option<Id> {
-        self.channels.get(&Id::parse(conversation)?)?.guild_id
     }
 
     pub fn guild(&mut self, g: Guild) {
@@ -417,7 +291,7 @@ impl World {
         self.met(Some(guild), &user, Some(&m));
     }
 
-    /// How long the account may still not write in a server.
+    /// How long the bot may still not write in a server.
     pub fn timeout(&self, guild: Id) -> Option<std::time::Duration> {
         let left = self.guilds.get(&guild)?.timeout_ms.checked_sub(now_ms())?;
         Some(std::time::Duration::from_millis(left + 1))
@@ -516,9 +390,7 @@ impl World {
         }
         if m.guild_id.is_none() && !self.channels.contains_key(&m.channel_id) && m.author.id != self.me.id {
             // How a bot learns that someone started a direct chat.
-            if !self.person {
-                self.add_dm(m.channel_id);
-            }
+            self.add_dm(m.channel_id);
             self.channel(Channel { id: m.channel_id, kind: 1, recipients: vec![m.author.clone()], ..Channel::default() });
         }
         let home = self.home(m.channel_id, m.id);
@@ -533,7 +405,6 @@ impl World {
         if t.held.contains_key(&m.id) {
             let c = self.channels.get_mut(&m.channel_id).expect("found above");
             c.last_message_id = c.last_message_id.max(Some(m.id));
-            self.counted(&m, false);
             return self.news(home);
         }
         if t.held.len() >= HELD.0 && !t.loading {
@@ -549,8 +420,7 @@ impl World {
         if t.loading {
             t.arrived.insert(m.id);
         }
-        self.counted(&m, true);
-        self.timelines.entry(home).or_default().held.insert(m.id, m);
+        t.held.insert(m.id, m);
         self.news(home);
     }
 
@@ -655,7 +525,8 @@ impl World {
     /// What was shown may not be so, and can't be asked for now: it is fetched when next looked at.
     pub fn stale(&mut self, place: Id) {
         if let Some(t) = self.timelines.get_mut(&place) {
-            t.expire();
+            t.fetched = None;
+            t.outdated = true;
         }
         self.news(place);
     }
@@ -665,10 +536,6 @@ impl World {
     /// Conversations with something new in them that has yet to be fetched, or that were fetched before the
     /// connection was lost. `of` names a server, or the direct chats.
     pub fn behind(&self, of: Option<Id>) -> Vec<Id> {
-        // Someone may be in hundreds of channels, and Discord tells what is unread.
-        if self.person {
-            return vec![];
-        }
         let all = self.channels.values().filter(|c| c.guild_id == of && (c.is_dm() || c.is_text() || c.is_thread()));
         all.filter(|c| self.place(&c.id.to_string()).is_ok() && self.uncounted(c.id)).map(|c| c.id).collect()
     }
@@ -709,7 +576,7 @@ impl World {
         })
     }
 
-    /// Notes where the account may not read history. Answers whether that is so.
+    /// Notes where the bot may not read history. Answers whether that is so.
     fn hide(&mut self, place: Place) -> bool {
         let hidden = place.exists && !self.rights(place).history;
         let t = self.timelines.entry(place.id).or_default();
@@ -780,17 +647,7 @@ impl World {
         let shown = rows[end.saturating_sub(limit)..end].iter();
         let missing: Vec<Id> = shown.filter(|(_, r)| matches!(r, Row::Thread(_))).map(|(id, _)| *id).collect();
         let t = self.timelines.entry(id).or_default();
-        // Each is a request of its own. A person's own app doesn't make hundreds; the others show their titles.
-        let most = if self.person { FIRST_MESSAGES.saturating_sub(t.asked.len()) } else { usize::MAX };
-        missing
-            .into_iter()
-            .rev()
-            .filter(|p| !t.asked.contains(p))
-            .take(most)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .filter(|p| t.asked.insert(*p))
-            .collect()
+        missing.into_iter().filter(|p| t.asked.insert(*p)).collect()
     }
 
     /// A post's first message couldn't be fetched, and may be asked for again.
@@ -807,16 +664,9 @@ impl World {
     }
 
     /// Threads that a page says were started, about which nothing is known yet.
-    /// For a person only a few, the newest, and each once. Most come with the message that they hang from.
-    pub fn unknown_threads(&mut self, page: &[Message]) -> Vec<Id> {
+    pub fn unknown_threads(&self, page: &[Message]) -> Vec<Id> {
         let started = page.iter().filter(|m| m.kind == 18).filter_map(|m| m.message_reference.as_ref()?.channel_id);
-        let mut all: Vec<Id> = started.filter(|t| !self.channels.contains_key(t) && !self.looked_up.contains(t)).collect();
-        if self.person {
-            all.sort_unstable_by(|a, b| b.cmp(a));
-            all.truncate(LOOKED_UP);
-            self.looked_up.extend(&all);
-        }
-        all
+        started.filter(|t| !self.channels.contains_key(t)).collect()
     }
 
     // --- places ---
@@ -1080,11 +930,8 @@ impl World {
 
     // --- reading ---
 
-    /// The newest message read. What came before the account was here counts as read.
+    /// The newest message read. What came before the bot was here counts as read.
     fn read_to(&self, id: Id) -> Id {
-        if let Some((read, _)) = self.cloud.get(&id) {
-            return *read;
-        }
         let joined = self.channels.get(&id).and_then(|c| self.guilds.get(&c.guild_id?)).map_or(Id(0), |s| s.joined);
         let floor = Id::at(self.saved.since).max(joined);
         self.saved.read.get(&id).copied().unwrap_or_default().max(floor)
@@ -1099,26 +946,9 @@ impl World {
             let new = self.threads_in(id).filter(|t| t.id > read && !first(t).is_some_and(|m| m.author.id == self.me.id || m.deleted));
             return new.fold((0, 0), |(n, mentions), t| (n + 1, mentions + u32::from(first(t).is_some_and(|m| self.is_for_me(c, m)))));
         }
-        if self.person {
-            return self.unread_of_person(c, read);
-        }
         let Some(t) = self.timelines.get(&id) else { return (0, 0) };
         let new = t.held.range(Id(read.0.saturating_add(1))..).map(|(_, m)| m).filter(|m| m.author.id != self.me.id && !m.deleted);
         new.fold((0, 0), |(n, mentions), m| (n + 1, mentions + u32::from(self.is_for_me(c, m))))
-    }
-
-    /// Counts what is held if that is all there is, and else goes by what Discord says.
-    fn unread_of_person(&self, c: &Channel, read: Id) -> (u32, u32) {
-        if c.last_message_id.is_none_or(|last| last <= read) {
-            return (0, 0);
-        }
-        let mentions = self.cloud.get(&c.id).map_or(0, |r| r.1);
-        let t = self.timelines.get(&c.id);
-        let new = |m: &&Message| m.author.id != self.me.id && !m.deleted;
-        let held = t.map_or(0, |t| t.held.range(Id(read.0.saturating_add(1))..).map(|(_, m)| m).filter(new).count() as u32);
-        let all =
-            t.is_some_and(|t| t.fetched == Some(self.era) && (t.complete || t.held.keys().next().is_some_and(|first| *first <= read)));
-        if all { (held, mentions.min(held)) } else { (held.max(mentions).max(1), mentions) }
     }
 
     fn is_for_me(&self, c: &Channel, m: &Message) -> bool {
@@ -1152,8 +982,7 @@ impl World {
 
     fn conversation(&self, c: &Channel) -> Conversation {
         let place = Place { id: c.id, parent: None, exists: true };
-        let peer =
-            c.recipients.first().filter(|_| c.is_dm() && !c.is_group()).map(|u| self.person(self.people.get(&u.id).unwrap_or(u), None));
+        let peer = c.recipients.first().filter(|_| c.is_dm()).map(|u| self.person(self.people.get(&u.id).unwrap_or(u), None));
         let (unread, mentions) = self.unread(c.id);
         let threads: Vec<(u32, u32)> = self.threads_in(c.id).map(|t| self.unread(t.id)).collect();
         let newest = self.rows(c.id).last().map(|(_, r)| self.shown(place, r));
@@ -1161,20 +990,8 @@ impl World {
         let activity = c.last_message_id.max(posts).unwrap_or(c.id).max(c.id).ms();
         Conversation {
             id: c.id.to_string(),
-            name: if c.is_group() {
-                let person = |u: &User| self.person(self.people.get(&u.id).unwrap_or(u), None);
-                let names = || c.recipients.iter().map(person).map(|p| p.name.unwrap_or(p.address)).collect::<Vec<_>>().join(", ");
-                Some(c.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(names)
-            } else if c.is_dm() {
-                peer.as_ref().and_then(|p| p.name.clone()).unwrap_or_default()
-            } else {
-                c.name.clone()
-            },
-            kind: match c.kind {
-                3 => Kind::Group,
-                1 => Kind::Direct,
-                _ => Kind::Channel,
-            },
+            name: if c.is_dm() { peer.as_ref().and_then(|p| p.name.clone()).unwrap_or_default() } else { c.name.clone() },
+            kind: if c.is_dm() { Kind::Direct } else { Kind::Channel },
             peer: peer.map(|p| p.address),
             state: self.state_of(c),
             security: SECURITY.into(),
@@ -1188,7 +1005,7 @@ impl World {
         }
     }
 
-    /// Servers by name, since Discord tells a bot no order. Channels are in the server's own.
+    /// Servers by name, since Discord has no order for a bot. Channels are in the server's own.
     pub fn spaces(&self) -> Vec<Space> {
         let mut guilds: Vec<(&Id, &Server)> = self.guilds.iter().collect();
         guilds.sort_by_key(|(id, s)| (s.name.to_lowercase(), **id));
@@ -1226,7 +1043,7 @@ impl World {
         Ok(all.iter().take(MAX_THREADS).map(|t| self.shown(place, &row(t).map_or(Row::Thread(t), Row::Held))).collect())
     }
 
-    /// The account itself, and who has been seen writing: the whole list takes a permission it doesn't ask for.
+    /// The bot itself, and who has been seen writing: the whole list takes a permission it doesn't ask for.
     pub fn members(&self, conversation: &str) -> Result<Vec<Sender>> {
         let place = self.place(conversation)?;
         let c = self.channels.get(&place.parent.unwrap_or(place.id)).ok_or_else(|| not_found("conversation"))?;
@@ -1403,19 +1220,13 @@ impl World {
                     _ => rows.iter().rev().find(|(_, r)| !matches!(r, Row::Out(_))).map(|(id, _)| *id),
                 };
                 if let Some(id) = id.filter(|id| *id > self.read_to(place.id)) {
-                    if self.person {
-                        let mentions = self.for_me_since(place.id, id);
-                        self.cloud.insert(place.id, (id, mentions));
-                        self.news(place.id);
-                        return Ok((None, Some(Job::Read(place.id, id))));
-                    }
                     self.saved.read.insert(place.id, id);
                     self.changes.insert(Change::Saved);
                     self.news(place.id);
                 }
                 Ok((None, None))
             }
-            Action::MarkUnread { .. } => Err(not_possible("Discord has no such mark here.")),
+            Action::MarkUnread { .. } => Err(not_possible("Discord has no such mark for bots.")),
             Action::Thread { .. } => {
                 let id = offers(Can::Thread)?;
                 let thread = found.and_then(|(_, r)| self.thread_of(place.id, r)).map_or(id, |t| t.id);
@@ -1476,21 +1287,13 @@ impl World {
         let id = Id::parse(typed).filter(|_| typed.len() >= 17).or_else(known).ok_or_else(|| {
             Error::new(
                 Code::Invalid,
-                if self.person {
-                    "Only your friends on Discord can be found here, by username."
-                } else {
-                    "The bot knows only people it has seen writing. For others, enter the number Discord gives for \"Copy User ID\"."
-                },
+                "The bot knows only people it has seen writing. For others, enter the number Discord gives for \"Copy User ID\".",
             )
         })?;
         if id == self.me.id {
-            return Err(Error::new(Code::Invalid, "That is this account itself."));
+            return Err(Error::new(Code::Invalid, "That is the bot itself."));
         }
-        let chat = self.channels.values().find(|c| c.kind == 1 && c.recipients.iter().any(|u| u.id == id));
-        // Discord takes new chats with strangers for spam, and locks accounts for it.
-        if self.person && chat.is_none() && !self.friends.contains(&id) {
-            return Err(not_possible("New chats start here only with your friends on Discord. For others, use Discord's own app."));
-        }
+        let chat = self.channels.values().find(|c| c.is_dm() && c.recipients.iter().any(|u| u.id == id));
         Ok((id, chat.map(|c| c.id)))
     }
 

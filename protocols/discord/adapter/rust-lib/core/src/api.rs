@@ -1,6 +1,5 @@
 //! Discord's REST API: one call at a time to each thing it limits, waiting whenever it says to.
 
-use crate::wire::{Id, Message};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -11,8 +10,6 @@ use std::time::{Duration, Instant};
 pub const DISCORD: &str = "https://discord.com/api/v10";
 /// Discord wants bots to name themselves in this form.
 const AGENT: &str = "DiscordBot (https://github.com/marclawclaw/hurdling-cats, 0.0.1)";
-/// For a person's account. It says what we are, and doesn't pass for Discord's own app.
-const PERSONS_AGENT: &str = "HurdlingCats/0.0.1";
 const TIMEOUT: Duration = Duration::from_secs(20);
 const TRIES: u32 = 4;
 /// A person waiting for the answer rather hears about a wait longer than this.
@@ -26,20 +23,16 @@ pub enum Fail {
     Limited(Duration),
     /// The HTTP status, and Discord's own code.
     Refused(u16, u64),
-    /// Discord wants a person to prove that they are one, which is done in its own app only.
-    Captcha,
     Unreachable,
 }
 
 impl Fail {
     pub fn text(&self) -> String {
         match self {
-            Fail::Token => "Discord doesn't accept this token.".into(),
-            Fail::Limited(wait) => format!("Discord is limiting this account. Try again in {}.", span(*wait)),
-            Fail::Refused(_, 50007) => "This person doesn't take messages from this account.".into(),
-            Fail::Refused(_, 50001 | 50013) => "This account isn't allowed to do that here.".into(),
-            Fail::Refused(_, 40002) => "Discord wants this account verified first. That is done in its own app.".into(),
-            Fail::Captcha => "Discord asks for a captcha before this. Do it in Discord's own app.".into(),
+            Fail::Token => "Discord doesn't accept this bot token.".into(),
+            Fail::Limited(wait) => format!("Discord is limiting this bot. Try again in {}.", span(*wait)),
+            Fail::Refused(_, 50007) => "This person doesn't take messages from this bot.".into(),
+            Fail::Refused(_, 50001 | 50013) => "The bot isn't allowed to do that here.".into(),
             Fail::Refused(status, code) => format!("Discord refused ({status}, code {code})."),
             Fail::Unreachable => "Discord can't be reached.".into(),
         }
@@ -56,14 +49,12 @@ pub fn span(d: Duration) -> String {
 pub struct Api {
     base: String,
     token: String,
-    /// The token is of a person's account, not a bot's.
-    pub person: bool,
     agent: ureq::Agent,
     /// When each limited thing may be asked for again. `""` is everything.
     waits: Mutex<HashMap<String, Instant>>,
     /// Told when Discord makes us wait, and for how long.
     limited: Box<dyn Fn(Duration) + Send + Sync>,
-    /// The account was disconnected or its token refused: nothing more is asked. Discord shuts out who goes on.
+    /// The bot was disconnected or its token refused: nothing more is asked. Discord shuts out who goes on.
     ended: AtomicBool,
 }
 
@@ -76,14 +67,12 @@ struct Reply {
 }
 
 impl Api {
-    pub fn new(base: &str, token: &str, person: bool, limited: impl Fn(Duration) + Send + Sync + 'static) -> Arc<Api> {
-        let name = if person { PERSONS_AGENT } else { AGENT };
+    pub fn new(base: &str, token: &str, limited: impl Fn(Duration) + Send + Sync + 'static) -> Arc<Api> {
         let config =
-            ureq::Agent::config_builder().timeout_global(Some(TIMEOUT)).http_status_as_error(false).max_redirects(0).user_agent(name);
+            ureq::Agent::config_builder().timeout_global(Some(TIMEOUT)).http_status_as_error(false).max_redirects(0).user_agent(AGENT);
         Arc::new(Api {
             base: base.into(),
             token: token.into(),
-            person,
             agent: config.build().into(),
             waits: Mutex::default(),
             limited: Box::new(limited),
@@ -101,15 +90,6 @@ impl Api {
 
     pub async fn get<T: DeserializeOwned>(self: &Arc<Self>, path: &str) -> Result<T, Fail> {
         read(self.call("GET", path, None, false).await?)
-    }
-
-    /// One message. Only bots may ask for it by its id; a person's account gets it as part of the history.
-    pub async fn message(self: &Arc<Self>, channel: Id, id: Id) -> Result<Message, Fail> {
-        if !self.person {
-            return self.get(&format!("/channels/{channel}/messages/{id}")).await;
-        }
-        let near: Vec<Message> = self.get(&format!("/channels/{channel}/messages?around={id}&limit=1")).await?;
-        near.into_iter().find(|m| m.id == id).ok_or(Fail::Refused(404, 10008))
     }
 
     /// For something a person is waiting for: doesn't sit out a long limit.
@@ -167,7 +147,6 @@ impl Api {
                             self.end(true);
                             Fail::Token
                         }
-                        _ if answer["captcha_key"].is_array() => Fail::Captcha,
                         status => Fail::Refused(status, answer["code"].as_u64().unwrap_or_default()),
                     };
                     eprintln!("hurdling_cats_discord: refused: {} {fail:?}", without_ids(&limit));
@@ -188,7 +167,7 @@ impl Api {
         let request = ureq::http::Request::builder()
             .method(method)
             .uri(format!("{}{path}", self.base))
-            .header("authorization", if self.person { self.token.clone() } else { format!("Bot {}", self.token) });
+            .header("authorization", format!("Bot {}", self.token));
         let mut reply = match (json, method) {
             (Some(json), _) => self.agent.run(request.header("content-type", "application/json").body(json).ok()?),
             (None, "GET" | "DELETE") => self.agent.run(request.body(()).ok()?),
@@ -241,7 +220,7 @@ mod tests {
     #[test]
     fn tls_can_be_set_up() {
         crate::session::tls();
-        let _ = Api::new(DISCORD, "x", false, |_| {});
+        let _ = Api::new(DISCORD, "x", |_| {});
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in = rt.enter();
         let _ = twilight_gateway::Config::new("x".into(), twilight_gateway::Intents::GUILDS);

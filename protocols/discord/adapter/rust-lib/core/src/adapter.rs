@@ -27,6 +27,8 @@ const PERMISSIONS: Permissions = Permissions::VIEW_CHANNEL
     .union(Permissions::SEND_MESSAGES_IN_THREADS)
     .union(Permissions::CREATE_PUBLIC_THREADS)
     .union(Permissions::ADD_REACTIONS);
+const NO_PERSONS: &str = "Signing in as yourself was removed, because Discord cancels such logins. The account that was signed in here was \
+                          deleted from this computer. Sign in with a bot instead.";
 /// The hub gives `open_chat` and `leave` a minute.
 const PATIENCE: Duration = Duration::from_secs(50);
 /// The hub reads the list of a connected adapter at least twice in this time.
@@ -65,7 +67,7 @@ enum Phase {
 /// Everything the settings app shows. Never the token.
 #[derive(Debug, Serialize)]
 pub struct Settings {
-    pub account: Option<SignedIn>,
+    pub account: Option<Bot>,
     pub busy: bool,
     /// Why the last thing asked for did not work.
     pub error: Option<String>,
@@ -76,23 +78,21 @@ pub struct Settings {
 }
 
 #[derive(Debug, Serialize)]
-pub struct SignedIn {
-    /// The person's own account, not a bot.
-    pub person: bool,
+pub struct Bot {
     pub address: String,
     pub name: Option<String>,
     pub state: AccountState,
-    /// Adds the bot to a server, when opened by someone who manages it. `None` for a person.
-    pub invite: Option<String>,
+    /// Adds the bot to a server, when opened by someone who manages it.
+    pub invite: String,
     pub servers: Vec<String>,
-    /// How long Discord makes the account wait, when it does.
+    /// How long Discord makes the bot wait, when it does.
     pub limited: Option<String>,
 }
 
 type Told<T> = std::result::Result<T, String>;
 
 impl Adapter {
-    /// Answers at once; an account signed in earlier connects in the background.
+    /// Answers at once; a bot signed in earlier connects in the background.
     pub fn open(dir: &Path, events: Arc<dyn Events>) -> Told<Self> {
         Self::open_at(DISCORD, dir, events)
     }
@@ -104,12 +104,20 @@ impl Adapter {
         let text = |e: std::io::Error| e.to_string();
         fs::create_dir_all(dir).map_err(text)?;
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(text)?;
-        let known: Option<Known> = saved::read(&dir.join("account.json"));
+        let file = dir.join("account.json");
+        let known: Option<Known> = saved::read(&file);
+        // Its token would only be refused, and to go on asking Discord is what gets an account closed.
+        let (persons, known) = if saved::is_persons(&file) { (known, None) } else { (None, known) };
         let phase = known.clone().map_or(Phase::Empty, Phase::Opening);
-        let state = Mutex::new(State { phase, busy: false, error: None, keyring: None, hub_read: None });
+        let state = Mutex::new(State { phase, busy: persons.is_some(), error: None, keyring: None, hub_read: None });
         let inner = Arc::new(Inner { base: base.into(), dir: dir.into(), events, state });
         let task = inner.clone();
         rt.spawn(async move {
+            if let Some(persons) = persons {
+                let error = task.delete(&persons).await.err();
+                let mut state = task.lock();
+                (state.busy, state.error) = (false, Some(error.unwrap_or_else(|| NO_PERSONS.into())));
+            }
             match known {
                 Some(known) => task.reopen(known).await,
                 None => {
@@ -152,13 +160,13 @@ impl Adapter {
         let mine = |k: &Known| k.user.id.to_string() == account;
         match &self.inner.lock().phase {
             Phase::In(k, s) if mine(k) => Ok(s.clone()),
-            Phase::Opening(k) if mine(k) => Err(Error::new(Code::Unavailable, "The account is still being signed in.")),
+            Phase::Opening(k) if mine(k) => Err(Error::new(Code::Unavailable, "The bot is still being signed in.")),
             Phase::Shut(k, why) if mine(k) => Err(Error::new(Code::Unavailable, why)),
             _ => Err(Error::new(Code::NotFound, "no such account")),
         }
     }
 
-    /// Empty while the account is being signed in or can't be: `accounts` says why, and the hub would take an error
+    /// Empty while the bot is being signed in or can't be: `accounts` says why, and the hub would take an error
     /// for the adapter having stopped.
     fn listed<T>(&self, account: &str, f: impl FnOnce(&World) -> Vec<T>) -> Result<Vec<T>> {
         match self.session(account) {
@@ -177,12 +185,11 @@ impl Adapter {
 
     pub fn settings(&self) -> Settings {
         let state = self.inner.lock();
-        let bot = |k: &Known, account_state| SignedIn {
-            person: k.person,
+        let bot = |k: &Known, account_state| Bot {
             address: k.user.handle(),
             name: k.user.global_name.clone(),
             state: account_state,
-            invite: (!k.person).then(|| invite(k.application)),
+            invite: invite(k.application),
             servers: vec![],
             limited: None,
         };
@@ -192,7 +199,7 @@ impl Adapter {
             Phase::Shut(k, why) => (Some(bot(k, AccountState::Attention(why.clone()))), Some(k.token_in)),
             Phase::In(k, s) => {
                 let (now, servers) = s.world(|w| (w.state.clone(), w.servers()));
-                (Some(SignedIn { servers, limited: s.limited(), ..bot(k, now) }), Some(k.token_in))
+                (Some(Bot { servers, limited: s.limited(), ..bot(k, now) }), Some(k.token_in))
             }
         };
         let in_hub = state.hub_read.is_some_and(|at| at.elapsed() < HUB_READS);
@@ -201,27 +208,10 @@ impl Adapter {
 
     /// Signs in the bot whose token this is. Also how a token that stopped working is replaced.
     pub fn sign_in(&self, token: &str) -> Result<()> {
-        self.sign_in_as(token, false)
-    }
-
-    /// Signs in to a person's own account. Discord's rules forbid this in apps other than its own, and it may
-    /// close the account: the settings app says so and asks first.
-    pub fn sign_in_as_person(&self, token: &str) -> Result<()> {
-        self.sign_in_as(token, true)
-    }
-
-    fn sign_in_as(&self, token: &str, person: bool) -> Result<()> {
-        // Browsers show it in quotes.
-        let token = token.trim().trim_matches('"');
+        let token = token.trim();
         let token = token.strip_prefix("Bot ").unwrap_or(token).to_owned();
         // Caught here, a secret pasted by mistake is sent to nobody.
         let part = |p: &str| p.len() >= 6 && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
-        if person && (token.split('.').count() != 3 || !token.split('.').all(part)) {
-            return Err(Error::new(
-                Code::Invalid,
-                "That isn't an account's token. It is a long line with two dots in it, and not your password.",
-            ));
-        }
         if token.split('.').count() != 3 || !token.split('.').all(part) {
             return Err(Error::new(
                 Code::Invalid,
@@ -234,11 +224,11 @@ impl Adapter {
             Phase::In(_, s) => !s.world(|w| matches!(w.state, AccountState::Attention(_))),
         };
         if working {
-            return Err(Error::new(Code::NotPossible, "Disconnect the present account first."));
+            return Err(Error::new(Code::NotPossible, "Disconnect the present bot first."));
         }
         let inner = self.inner.clone();
         let rt = self.rt().handle().clone();
-        self.start(async move { inner.sign_in(token, person, &rt).await })
+        self.start(async move { inner.sign_in(token, &rt).await })
     }
 
     /// Connects again, after the person changed what was wrong.
@@ -266,10 +256,10 @@ impl Adapter {
         Ok(())
     }
 
-    /// Forgets the account: its token, what was read, and everything held.
+    /// Forgets the bot: its token, what was read, and everything held.
     pub fn disconnect(&self) -> Result<()> {
         if matches!(self.inner.lock().phase, Phase::Empty | Phase::Opening(_)) {
-            return Err(Error::new(Code::NotPossible, "No account is signed in."));
+            return Err(Error::new(Code::NotPossible, "No bot is signed in."));
         }
         let inner = self.inner.clone();
         self.start(async move { inner.forget().await })
@@ -316,26 +306,25 @@ impl Inner {
         self.announce(account);
     }
 
-    async fn sign_in(&self, token: String, person: bool, rt: &tokio::runtime::Handle) -> Told<()> {
+    async fn sign_in(&self, token: String, rt: &tokio::runtime::Handle) -> Told<()> {
         #[derive(Deserialize)]
         struct Application {
             id: Id,
         }
-        let api = Api::new(&self.base, &token, person, |_| {});
+        let api = Api::new(&self.base, &token, |_| {});
         let refused = |e: Fail| match e {
-            Fail::Token if person => "Discord doesn't accept this token. Log in again in the browser and copy the new one.".into(),
             Fail::Token => {
                 "Discord doesn't accept this token. Reset it on the \"Bot\" page of the developer portal and enter the new one.".into()
             }
             e => e.text(),
         };
         let user: User = api.ask("GET", "/users/@me", None).await.map_err(refused)?;
-        let application = match (person, user.bot) {
-            (true, false) => Id(0),
-            (true, true) => return Err("That is a bot's token. Sign in as a bot instead.".into()),
-            (false, false) => return Err("That is a person's token, not a bot's. It wasn't kept.".into()),
-            (false, true) => api.ask::<Application>("GET", "/applications/@me", None).await.map_err(refused)?.id,
-        };
+        if !user.bot {
+            return Err(
+                "That is a person's token, not a bot's. It wasn't kept. Discord forbids signing in to a person's account this way.".into(),
+            );
+        }
+        let application: Application = api.ask("GET", "/applications/@me", None).await.map_err(refused)?;
         let before = match &self.lock().phase {
             Phase::In(k, _) | Phase::Shut(k, _) => Some(k.user.id),
             _ => None,
@@ -344,7 +333,7 @@ impl Inner {
             self.forget().await?;
         }
         let token_in = secrets::keep(&self.dir, &user.id.to_string(), &token).await?;
-        let known = Known { user, person, application, token_in };
+        let known = Known { user, application: application.id, token_in };
         saved::write(&self.dir.join("account.json"), &known).map_err(|e| format!("The account can't be saved: {e}"))?;
         // Only now, so that the old one goes on if the new token can't be kept.
         if let Phase::In(_, s) = &self.lock().phase {
@@ -368,6 +357,11 @@ impl Inner {
         };
         self.lock().keyring = Some(known.token_in == TokenIn::Keyring);
         self.announce(known.user.id);
+        self.delete(&known).await
+    }
+
+    /// Deletes all that is kept of an account.
+    async fn delete(&self, known: &Known) -> Told<()> {
         for file in ["account.json", "state.json", "token.new"] {
             let _ = fs::remove_file(self.dir.join(file));
         }
@@ -448,7 +442,7 @@ impl Provider for Adapter {
 
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()> {
         self.session(account)?.world(|w| w.place(conversation))?;
-        Err(Error::new(Code::NotPossible, "Discord has no invites to answer here."))
+        Err(Error::new(Code::NotPossible, "Discord bots get no invites: servers add them with the invite link."))
     }
 
     fn leave(&self, account: &str, conversation: &str) -> Result<()> {

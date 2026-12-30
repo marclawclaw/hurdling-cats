@@ -1,4 +1,4 @@
-//! A Discord account as a Logos module: `chat_provider` for the hub, and `settings.lidl` for the settings app.
+//! A Discord bot as a Logos module: `chat_provider` for the hub, and `settings.lidl` for the settings app.
 
 use hurdling_cats_interface::contract::{self, argument, Code, Error, Provider, Result};
 use hurdling_cats_discord::{Adapter, Events};
@@ -120,10 +120,6 @@ impl HurdlingCatsDiscordModule for Discord {
 
     fn sign_in(&self, token: String) -> String {
         self.answer(SETTINGS, |a| a.sign_in(&token))
-    }
-
-    fn sign_in_as_person(&self, token: String) -> String {
-        self.answer(SETTINGS, |a| a.sign_in_as_person(&token))
     }
 
     fn retry(&self) -> String {

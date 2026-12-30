@@ -51,18 +51,13 @@ TestCase {
     }
 
     function bot(state, more) {
-        const account = { person: false, address: "hurdler#0042", name: null, state: state, servers: ["Cat club"], limited: null,
+        const account = { address: "hurdler#0042", name: null, state: state, servers: ["Cat club"], limited: null,
                           invite: "https://discord.com/oauth2/authorize?client_id=6&scope=bot&permissions=309237713984" }
         return none({ account: Object.assign(account, more) })
     }
 
     function some(more) {
         return Object.assign(bot({ type: "online" }), more)
-    }
-
-    function person(more) {
-        const account = { person: true, address: "zoe", name: "Zoe", invite: null, state: { type: "online" }, servers: ["Cat club"], limited: null }
-        return none({ account: Object.assign(account, more) })
     }
 
     function start(settings) {
@@ -95,9 +90,6 @@ TestCase {
 
     function test_signing_in() {
         start(none())
-        verify(!shown("token"))
-        press("chooseBot")
-        verify(!shown("understood"))
         verify(shown("asBot").message.indexOf("doesn't see your own servers") > 0)
         verify(shown("steps").text.indexOf("Message Content Intent") > 0)
         verify(!shown("address"))
@@ -119,40 +111,6 @@ TestCase {
         verify(!shown("token"))
         verify(!shown("steps"))
         verify(!shown("retry"))
-    }
-
-    function test_signing_in_as_yourself_takes_a_yes_to_the_risk() {
-        start(none())
-        verify(!shown("asPerson"))
-        press("choosePerson")
-        verify(shown("asPerson").message.indexOf("rules forbid") > 0)
-        verify(shown("personSteps").text.indexOf("without logging out") > 0)
-        verify(!shown("steps"))
-        const token = shown("token")
-        compare(token.echoMode, TextInput.Password)
-        token.text = " a.b.c "
-        verify(!shown("signIn").enabled)
-        shown("understood").checked = true
-        press("signIn")
-        compare(bridge.calls, [["sign_in_as_person", "a.b.c"]])
-        compare(token.text, "")
-        bridge.now(person())
-        compare(shown("address").text, "zoe")
-        verify(shown("asPerson"))
-        verify(!shown("invite"))
-        verify(!shown("asBot"))
-        verify(shown("limits").text.indexOf("only with friends") > 0)
-        press("disconnect")
-        verify(shown("disconnectSection").message.indexOf("change your password") > 0)
-    }
-
-    function test_a_persons_token_is_replaced_by_a_persons() {
-        start(person({ state: { type: "attention", value: "Discord no longer accepts this token." } }))
-        press("replace")
-        verify(shown("personSteps"))
-        shown("token").text = "d.e.f"
-        press("signIn")
-        compare(bridge.calls.pop(), ["sign_in_as_person", "d.e.f"])
     }
 
     function test_what_is_wrong_and_its_fix_show() {
@@ -193,7 +151,7 @@ TestCase {
         compare(bridge.calls.pop(), ["disconnect"])
         bridge.now(none())
         verify(!shown("disconnect"))
-        verify(shown("chooseBot"))
+        verify(shown("steps"))
     }
 
     function test_where_the_token_is_shows() {
