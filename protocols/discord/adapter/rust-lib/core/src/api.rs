@@ -161,15 +161,17 @@ impl Api {
                         wait_for(&limit, seconds);
                     }
                     let answer: Value = serde_json::from_str(&r.body).unwrap_or_default();
-                    return match r.status {
-                        200..300 => Ok(answer),
+                    let fail = match r.status {
+                        200..300 => return Ok(answer),
                         401 => {
                             self.end(true);
-                            Err(Fail::Token)
+                            Fail::Token
                         }
-                        _ if answer["captcha_key"].is_array() => Err(Fail::Captcha),
-                        status => Err(Fail::Refused(status, answer["code"].as_u64().unwrap_or_default())),
+                        _ if answer["captcha_key"].is_array() => Fail::Captcha,
+                        status => Fail::Refused(status, answer["code"].as_u64().unwrap_or_default()),
                     };
+                    eprintln!("hurdling_cats_discord: refused: {} {fail:?}", without_ids(&limit));
+                    return Err(fail);
                 }
                 _ => {
                     tries += 1;
@@ -205,6 +207,12 @@ fn read<T: DeserializeOwned>(value: Value) -> Result<T, Fail> {
     serde_json::from_value(value).map_err(|_| Fail::Unreachable)
 }
 
+/// For the log, which says nothing of who or where.
+fn without_ids(limit: &str) -> String {
+    let part = |p: &str| if p.bytes().any(|b| b.is_ascii_digit()) { "*".to_owned() } else { p.to_owned() };
+    limit.split('/').map(part).collect::<Vec<_>>().join("/")
+}
+
 /// What Discord counts a call against: the method and path, by channel or server but not by message.
 fn limit_of(method: &str, path: &str) -> String {
     let mut out = method.to_owned();
@@ -226,6 +234,7 @@ mod tests {
     #[test]
     fn limits_go_by_channel_and_not_by_message() {
         assert_eq!(limit_of("GET", "/channels/12/messages?limit=100"), "GET/channels/12/messages");
+        assert_eq!(without_ids("GET/channels/12/messages"), "GET/channels/*/messages");
         assert_eq!(limit_of("PUT", "/channels/12/messages/34/reactions/%F0/@me"), "PUT/channels/12/messages/*/reactions/*/@me");
     }
 
