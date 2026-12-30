@@ -80,6 +80,8 @@ struct Server {
     phone_off: Mutex<bool>,
     /// Receipts arrive before the answer to sending.
     fast_receipts: Mutex<bool>,
+    /// Connecting has presage write to its store while messages arrive, as it does with new keys.
+    writes_keys: Mutex<bool>,
 }
 
 impl Server {
@@ -132,8 +134,20 @@ impl Line for FakeLine {
         tx.send(Received::QueueEmpty).unwrap();
         *self.0.arriving.lock().unwrap() = Some(tx);
         let store = self.1.clone();
+        let mut keys = store.clone();
+        let writes_keys = *self.0.writes_keys.lock().unwrap();
+        // Goes on only while someone waits for the next message, and has the store locked much of the time.
+        let writing = async move {
+            if !writes_keys {
+                std::future::pending::<()>().await;
+            }
+            loop {
+                keys.save_contact(&contact(EVE, "+41790000000", None)).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        };
         // presage stores a message before it hands it on.
-        Ok(Box::pin(futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx)).then(move |r| {
+        let arriving = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx)).then(move |r| {
             let store = store.clone();
             async move {
                 if let Received::Content(c) = &r {
@@ -141,7 +155,8 @@ impl Line for FakeLine {
                 }
                 r
             }
-        })))
+        });
+        Ok(Box::pin(arriving.take_until(Box::pin(writing))))
     }
 
     async fn send(&self, to: &Thread, body: ContentBody, timestamp: u64) -> Result<(), Trouble> {
@@ -1002,6 +1017,20 @@ fn a_message_that_cannot_be_saved_is_tried_again() {
     w.start();
     until("open", || w.online());
     w.reads(&bob, &["unlucky", "lucky", "mine"]);
+}
+
+#[test]
+fn messages_arrive_while_presage_writes_its_keys() {
+    let mut w = World::linked();
+    *w.server.writes_keys.lock().unwrap() = true;
+    w.start();
+    until("open", || w.online());
+    let t = now_ms() - 100;
+    let texts: Vec<String> = (0..20).map(|n| format!("message {n}")).collect();
+    for (n, body) in texts.iter().enumerate() {
+        w.arrive(BOB, t + n as u64, text(body));
+    }
+    w.reads(&id(BOB), &texts.iter().map(String::as_str).collect::<Vec<_>>());
 }
 
 #[test]

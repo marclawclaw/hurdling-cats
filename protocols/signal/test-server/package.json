@@ -1,0 +1,9 @@
+{
+  "name": "hurdling-cats-signal-test-server",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "dependencies": {
+    "@signalapp/mock-server": "30.0.0"
+  }
+}
