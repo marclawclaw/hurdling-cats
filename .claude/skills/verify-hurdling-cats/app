@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Runs Hurdling Cats in a Basecamp of its own, on a display of its own, and uses it as a person would.
 
-  app build [logos]             build what the working tree has (only files that git knows)
-  app start [logos]             start from an empty profile; ready when Hurdling Cats' button is there
+  app build [logos|freenet]     build what the working tree has (only files that git knows)
+  app start [logos|freenet]     start from an empty profile; ready when Hurdling Cats' button is there
                                 "logos" adds Logos Chat, and a person on its public network: the peer
+                                "freenet" adds Freenet, a node of the run's own that has no network, and a
+                                person on the same node who uses River's riverctl: the peer
   app doctor                    is this run worth driving? Changes nothing
   app film <feature>            start the video; the next screenshots belong to this feature
   app cut                       end the video, check it, and make a sheet of stills from it
@@ -32,7 +34,10 @@
   app peer lacks <text>         the peer doesn't have it
   app peer joined <group>       until the peer is in that group: about two minutes
   app peer restart              the peer's Logos Chat stops and starts again
-  app connect mock|matrix|logos      add this account by the shortest way through the UI, as a precondition
+  app peer join                 with Freenet: the peer takes the invitation that is on screen
+  app peer room <name>          with Freenet: the peer makes a private room, whose invitation is {invitation}
+                                there, `peer say`, `heard` and `lacks` are about the peer's last room
+  app connect mock|matrix|logos|freenet  add this account by the shortest way through the UI, as a precondition
   app restart                   quit Basecamp with Ctrl+Q and start it again on the same profile
   app follow <feature>          run every `app ...` in features/<feature>.md in order, until one fails
   app stop                      end everything this run started. The evidence stays
@@ -40,7 +45,8 @@
 A handle is an objectName, <objectName>=<its whole text>, text=<whole text>, has=<part of a text>, or
 row=<title>: a chat, space or channel in the list, with all it says and "(unread)" if it has the mark. Of
 several on screen, @2 at the end takes the second from the top. Only what is in view counts as on screen.
-{server} in any argument is the test homeserver's address, {peer} the peer's in Logos Chat. RUN=<name> names the run ("main" if not given): runs with different names don't touch each other.
+{server} in any argument is the test homeserver's address, {peer} the peer's in Logos Chat, {node} the
+Freenet node's. RUN=<name> names the run ("main" if not given): runs with different names don't touch each other.
 """
 import base64, datetime, json, os, re, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 from pathlib import Path
@@ -59,6 +65,8 @@ PACKAGES = {  # name: directory, output
 LOGOS = {name: ("protocols/logos/adapter", f"{name}-lgx") for name in
          ("chat_module", "delivery_module", "rln_module", "rln_lez_module", "membership_allocation_client_module")}
 LOGOS_OURS = {"logos": ("protocols/logos/adapter", "lgx"), "logos_ui": ("protocols/logos/settings", "lgx")}
+FREENET = {"freenet": ("protocols/freenet/adapter", "lgx"), "freenet_ui": ("protocols/freenet/settings", "lgx")}
+MORE = {"": {}, "logos": LOGOS | LOGOS_OURS, "freenet": FREENET}  # What can be asked for besides PACKAGES.
 NETWORK = "logos.dev"
 TOOLS = {"sway": "sway-unwrapped", "wtype": "wtype", "grim": "grim", "wf-recorder": "wf-recorder",
          "ffmpeg": "ffmpeg-headless^bin", "tuwunel": "matrix-tuwunel", "emoji": "noto-fonts-color-emoji"}
@@ -283,22 +291,26 @@ def build(what=""):
     BUILDS.mkdir(parents=True, exist_ok=True)
     refs = {"LogosBasecamp": lib('echo "github:logos-co/logos-basecamp/$(pinned basecamp)#app"'),
             "lgpm": lib('echo "github:logos-co/logos-package-manager/$(pinned lgpm)#cli"')}
-    refs |= {name: f"git+file://{REPO}?dir={d}#{out}" for name, (d, out) in (PACKAGES | (LOGOS | LOGOS_OURS if what else {})).items()}
-    if what:
+    refs |= {name: f"git+file://{REPO}?dir={d}#{out}" for name, (d, out) in (PACKAGES | MORE[what]).items()}
+    if what == "logos":
         refs["logosctl"] = "github:logos-co/logos-logoscore-cli/0.4.0#ctl"
     nixpkgs = lib("echo $nixpkgs")
     refs |= {name: f"{nixpkgs}#{attribute}" for name, attribute in TOOLS.items()}
+    programs = ["--impure", "--argstr", "nixpkgs", nixpkgs, "--file", str(REPO / "experiments/freenet/programs.nix")]
+    if what == "freenet":
+        refs |= {"freenet-node": "node", "riverctl": "riverctl"}
     print("Building. The first time takes a while: Basecamp and the Matrix SDK are compiled.", flush=True)
     jobs = {}
     for name, ref in refs.items():
         out = open(BUILDS / f"{name}.log", "w")
-        jobs[name] = subprocess.Popen(["nix", "build", "--accept-flake-config", ref, "-o", str(BUILDS / name)], stdout=out, stderr=out)
+        arguments = [*programs, ref] if ref == name.removeprefix("freenet-") else [ref]
+        jobs[name] = subprocess.Popen(["nix", "build", "--accept-flake-config", *arguments, "-o", str(BUILDS / name)], stdout=out, stderr=out)
     bad = [name for name, job in jobs.items() if job.wait()]
     if bad:
         raise Failed("not built: " + ", ".join(f"{b} (see {BUILDS / b}.log)" for b in bad))
     (BUILDS / "source.txt").write_text(source())
     if what:
-        (BUILDS / "source-logos.txt").write_text(source())
+        (BUILDS / f"source-{what}.txt").write_text(source())
     print("Built", source())
 
 
@@ -322,13 +334,14 @@ def start(what=""):
         raise Failed(f"a run named {RUN} exists. End it with app stop, or name another with RUN=")
     if not (BUILDS / "source.txt").exists():
         raise Failed("nothing is built. Run: app build")
-    if what and (not (BUILDS / "source-logos.txt").exists() or (BUILDS / "source-logos.txt").read_text() != source()):
-        raise Failed("Logos Chat is not built from this working tree. Run: app build logos")
+    if what and (not (BUILDS / f"source-{what}.txt").exists() or (BUILDS / f"source-{what}.txt").read_text() != source()):
+        raise Failed(f"This is not built from this working tree. Run: app build {what}")
     if (BUILDS / "source.txt").read_text() != source():
         raise Failed("the working tree has changed since the last build. Run: app build")
-    with socket.socket() as a, socket.socket() as b:
-        a.bind(("127.0.0.1", 0)); b.bind(("127.0.0.1", 0))
-        port, server_port = a.getsockname()[1], b.getsockname()[1]
+    with socket.socket() as a, socket.socket() as b, socket.socket() as c:
+        for s in (a, b, c):
+            s.bind(("127.0.0.1", 0))
+        port, server_port, node_port = (s.getsockname()[1] for s in (a, b, c))
     evidence = BASE / "evidence" / f"{datetime.datetime.now():%Y-%m-%d-%H%M%S}-{RUN}"
     evidence.mkdir(parents=True)
     root = tempfile.mkdtemp(prefix="hc-verify-", dir="/tmp")  # Short: sockets go in it.
@@ -352,13 +365,15 @@ def start(what=""):
         spawn(run, "keyboard", [exe("wtype"), "-s", "2000000000"])
         spawn(run, "homeserver", ["bash", str(REPO / "experiments/matrix/homeserver.sh"), "sleep", "infinity"], TUWUNEL=exe("tuwunel"), PORT=str(server_port),
               TUWUNEL_DB_POOL_WORKERS="8", TUWUNEL_DB_POOL_MAX_WORKERS="64")  # Else it takes a thousand threads.
-        for name in PACKAGES | (LOGOS | LOGOS_OURS if what else {}):
+        if what == "freenet":
+            node_start(run, node_port)
+        for name in PACKAGES | MORE[what]:
             package, = (BUILDS / name).glob("*.lgx")
             sh(exe("lgpm"), "--modules-dir", f"{root}/profile/modules", "--ui-plugins-dir", f"{root}/profile/plugins",
                "--allow-unsigned", "--file", str(package), "install", env=environment(run))
         basecamp(run)
         until("the homeserver has no users; see homeserver.log", lambda: "access_token" in matrix(run, "frank", "GET", "/_matrix/client/v3/account/whoami", token=True), 60)
-        if what:
+        if what == "logos":
             peer_start(run)
     except BaseException:
         log(run, "start failed")
@@ -391,7 +406,7 @@ def doctor(run):
         bad += not good
         print(("ok   " if good else "BAD  ") + what + (f": {detail}" if detail else ""))
     procs = ours(run)
-    for name, pattern in {"sway": "/sway ", "basecamp": "LogosBasecamp", "homeserver": "tuwunel "}.items():
+    for name, pattern in ({"sway": "/sway ", "basecamp": "LogosBasecamp", "homeserver": "tuwunel "} | ({"node": "/freenet local "} if "node" in run else {})).items():
         n = [p for p, c in procs if re.search(pattern, c)]
         check(f"{name} runs", bool(n), f"pid {n[0]}" if n else f"see {run['evidence']}")
     check("built from this working tree", run["source"] == source(), run["source"])
@@ -590,9 +605,59 @@ def peer_start(run):
     print("The peer is on", NETWORK, "as", run["peer"])
 
 
+# --- Freenet: a node of the run's own, and another person on it with River's riverctl ------------------
+
+def node_start(run, port):
+    """In local mode a node has no network at all: it only answers programs on this computer."""
+    home = Path(run["root"], "freenet")
+    places = [a for flag in ("config", "data", "log") for a in (f"--{flag}-dir", f"{home}/{flag}")]
+    for d in ("config", "data", "log", "pia"):
+        (home / d).mkdir(parents=True)
+    run["node"] = f"127.0.0.1:{port}"
+    spawn(run, "node", [str(BUILDS / "freenet-node/bin/freenet"), "local", "--ws-api-address", "127.0.0.1", "--ws-api-port", str(port),
+                        "--telemetry-enabled=false", "--disable-auto-update", *places], HOME=str(home))
+    until("the Freenet node doesn't start; see node.log", lambda: socket.create_connection(("127.0.0.1", port), 1).close() is None, 30)
+
+
+def riverctl(run, *args):
+    home = f"{run['root']}/freenet/pia"
+    try:
+        return json.loads(sh(exe("riverctl"), "-f", "json", "--no-version-check", "--config-dir", home, "--node-url",
+                             f"ws://{run['node']}/v1/contract/command?encodingProtocol=native", *args, env=environment(run) | {"HOME": home}, timeout=90))
+    except subprocess.SubprocessError:
+        raise Failed(f"riverctl {' '.join(args[:2])} failed")  # Not the rest: an invitation is a secret.
+
+
+def pia(run, what, text=""):
+    def got():
+        return sum(m["content"] == text and m["nickname"] != "Pia" for m in riverctl(run, "message", "list", run["river"]))
+    if what == "join":
+        link = one(run, "inviteLink")["text"]
+        run["river"] = riverctl(run, "invite", "accept", link.split("invitation=")[1].strip(), "-N", "Pia")["room_owner_key"]
+    elif what == "room":
+        run["river"] = riverctl(run, "room", "create", "--private", "-n", text, "-N", "Pia")["owner_key"]
+        run["invitation"] = riverctl(run, "invite", "create", run["river"])["invitation_code"]
+    elif "river" not in run:
+        raise Failed("the peer is in no room yet: app peer join, or app peer room <name>")
+    elif what == "say":
+        riverctl(run, "message", "send", run["river"], text)
+    elif what == "heard":
+        until(f"the peer didn't get {text!r}", got, 20)
+        if (n := got()) > 1:
+            raise Failed(f"the peer got it {n} times")
+    elif what == "lacks":
+        if got():
+            raise Failed("the peer has it")
+    else:
+        raise Failed("with Freenet: join, room, say, heard or lacks")
+    save(run)
+
+
 def peer(run, what, text=""):
+    if "node" in run:
+        return pia(run, what, text)
     if "peer" not in run:
-        raise Failed("this run has no Logos Chat. Start it with: app start logos")
+        raise Failed("this run has no peer. Start it with: app start logos, or app start freenet")
     def chats():
         return sorted((c for c in ask_peer(run, "list_conversations") if not c["history_only"]), key=lambda c: c["last_activity_ms"])
     def got():
@@ -647,9 +712,21 @@ def connect(run, which):
     if which == "logos":
         one(run, "start", 20)
         click(run, "start")
+    if which == "freenet":
+        node_set(run)
+        click(run, "allow")
     one(run, "confirmYes", 120)
     click(run, "confirmYes")
     one(run, "chatsTab", 20)
+
+
+def node_set(run):
+    one(run, "node", 20)
+    click(run, "node")
+    key(run, "ctrl+a")
+    typing(run, "node", run["node"])
+    click(run, "save")
+    until("the settings app doesn't connect to the node", lambda: "Connected" in one(run, "state")["text"], 20)
 
 
 def fill(run, handle, text):
@@ -706,13 +783,15 @@ def main():
         return
     command, args = sys.argv[1], sys.argv[2:]
     if command in ("build", "start"):
-        if args not in ([], ["logos"]):
-            raise Failed(f"app {command} [logos]")
+        if len(args) > 1 or "".join(args) not in MORE:
+            raise Failed(f"app {command} [logos|freenet]")
         return globals()[command](*args)
     if command == "mouse":
         return mouse(*args)
     run = load()
-    args = [a.replace("{server}", run["server"]).replace("{peer}", run.get("peer", "{peer}")) for a in args]
+    args = [a.replace("{server}", run["server"]).replace("{peer}", run.get("peer", "{peer}")).replace("{node}", run.get("node", "{node}")) for a in args]
+    said = " ".join(args)  # An invitation is a secret, so the log doesn't have it.
+    args = [a.replace("{invitation}", run.get("invitation", "{invitation}")) for a in args]
     result = ""
     try:
         if command == "doctor": doctor(run)
@@ -766,10 +845,10 @@ def main():
         else:
             raise Failed(f"no command {command}. See app help")
     except Exception as e:
-        log(run, f"{command} {' '.join(args)}  -> FAILED: {e}")
+        log(run, f"{command} {said}  -> FAILED: {e}")
         raise
     if command not in ("doctor", "list"):
-        log(run, f"{command} {' '.join(args)}" + (f"  -> {result}" if result else ""))
+        log(run, f"{command} {said}" + (f"  -> {result}" if result else ""))
 
 
 if __name__ == "__main__":
