@@ -1,0 +1,18 @@
+[package]
+name = "hurdling-cats-ratspeak"
+version = "0.0.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "What hurdling_cats_ratspeak_module does, without Logos."
+
+[workspace]
+
+[dependencies]
+hurdling-cats-interface = { path = "../interface" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+hurdling-cats-interface = { path = "../interface", features = ["conformance"] }
+tempfile = "3"
