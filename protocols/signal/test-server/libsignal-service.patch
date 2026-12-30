@@ -1,0 +1,53 @@
+diff --git a/src/configuration.rs b/src/configuration.rs
+index bd4feb3af..b0fc732a1 100644
+--- a/src/configuration.rs
++++ b/src/configuration.rs
+@@ -236,25 +236,29 @@ impl From<&SignalServers> for ServiceConfiguration {
+             },
+             // configuration with the Signal API production endpoints
+             // https://github.com/signalapp/Signal-Desktop/blob/master/config/production.json
+-            SignalServers::Production => ServiceConfiguration {
+-                service_url:
+-                    "https://chat.signal.org".parse().unwrap(),
+-                grpc_url: "https://grpc.chat.signal.org".parse().unwrap(),
+-                storage_url: "https://storage.signal.org".parse().unwrap(),
+-                cdn_urls: {
+-                    let mut map = HashMap::new();
+-                    map.insert(0, "https://cdn.signal.org".parse().unwrap());
+-                    map.insert(2, "https://cdn2.signal.org".parse().unwrap());
+-                    map.insert(3, "https://cdn3.signal.org".parse().unwrap());
+-                    map
+-                },
+-                certificate_authorities: SIGNAL_ROOT_CERTIFICATE_AUTHORITIES.map(String::from).to_vec(),
+-                unidentified_sender_trust_roots: vec![
+-                    PublicKey::deserialize(&BASE64_RELAXED.decode("BXu6QIKVz5MA8gstzfOgRQGqyLqOwNKHL6INkv3IHWMF").unwrap()).unwrap(),
+-                    PublicKey::deserialize(&BASE64_RELAXED.decode("BUkY0I+9+oPgDCn4+Ac6Iu813yvqkDr/ga8DzLxFxuk6").unwrap()).unwrap(),
+-                ],
+-                zkgroup_server_public_params: bincode::deserialize(
+-                    &BASE64_RELAXED.decode("AMhf5ywVwITZMsff/eCyudZx9JDmkkkbV6PInzG4p8x3VqVJSFiMvnvlEKWuRob/1eaIetR31IYeAbm0NdOuHH8Qi+Rexi1wLlpzIo1gstHWBfZzy1+qHRV5A4TqPp15YzBPm0WSggW6PbSn+F4lf57VCnHF7p8SvzAA2ZZJPYJURt8X7bbg+H3i+PEjH9DXItNEqs2sNcug37xZQDLm7X36nOoGPs54XsEGzPdEV+itQNGUFEjY6X9Uv+Acuks7NpyGvCoKxGwgKgE5XyJ+nNKlyHHOLb6N1NuHyBrZrgtY/JYJHRooo5CEqYKBqdFnmbTVGEkCvJKxLnjwKWf+fEPoWeQFj5ObDjcKMZf2Jm2Ae69x+ikU5gBXsRmoF94GXTLfN0/vLt98KDPnxwAQL9j5V1jGOY8jQl6MLxEs56cwXN0dqCnImzVH3TZT1cJ8SW1BRX6qIVxEzjsSGx3yxF3suAilPMqGRp4ffyopjMD1JXiKR2RwLKzizUe5e8XyGOy9fplzhw3jVzTRyUZTRSZKkMLWcQ/gv0E4aONNqs4P+NameAZYOD12qRkxosQQP5uux6B2nRyZ7sAV54DgFyLiRcq1FvwKw2EPQdk4HDoePrO/RNUbyNddnM/mMgj4FW65xCoT1LmjrIjsv/Ggdlx46ueczhMgtBunx1/w8k8V+l8LVZ8gAT6wkU5J+DPQalQguMg12Jzug3q4TbdHiGCmD9EunCwOmsLuLJkz6EcSYXtrlDEnAM+hicw7iergYLLlMXpfTdGxJCWJmP4zqUFeTTmsmhsjGBt7NiEB/9pFFEB3pSbf4iiUukw63Eo8Aqnf4iwob6X1QviCWuc8t0LUlT9vALgh/f2DPVOOmR0RW6bgRvc7DSF20V/omg+YBw==").unwrap()).unwrap(),
++            // Not Signal: the server of the test that this copy was built for. It never reaches the real one.
++            SignalServers::Production => {
++                let told = std::env::var_os("HC_SIGNAL_TEST_SERVER")
++                    .expect("this build only talks to a test server");
++                let told: HashMap<String, String> =
++                    serde_json::from_slice(&std::fs::read(told).unwrap()).unwrap();
++                let url: Url = told["url"].parse().unwrap();
++                let bytes =
++                    |name: &str| BASE64_RELAXED.decode(&told[name]).unwrap();
++                ServiceConfiguration {
++                    service_url: url.clone(),
++                    grpc_url: url.clone(),
++                    storage_url: url.clone(),
++                    cdn_urls: [0, 2, 3].map(|n| (n, url.clone())).into(),
++                    certificate_authorities: vec![told["ca"].clone()],
++                    unidentified_sender_trust_roots: vec![
++                        PublicKey::deserialize(&bytes("trust_root")).unwrap(),
++                    ],
++                    zkgroup_server_public_params: bincode::deserialize(
++                        &bytes("zk_params"),
++                    )
++                    .unwrap(),
++                }
+             },
+         }
+     }
