@@ -626,7 +626,11 @@ impl Session {
         if failed == Fail::Unreachable {
             sleep(Duration::from_secs(1)).await;
         }
-        self.change(|w| w.no_page(id, matches!(failed, Fail::Refused(..) | Fail::Token | Fail::Captcha)));
+        let refused = matches!(failed, Fail::Refused(..) | Fail::Token | Fail::Captcha).then(|| failed.text());
+        if refused.is_some() {
+            eprintln!("hurdling_cats_discord: messages refused: {failed:?}");
+        }
+        self.change(|w| w.no_page(id, refused));
         false
     }
 

@@ -1086,6 +1086,26 @@ fn a_person_opening_a_channel_makes_few_calls() {
 }
 
 #[test]
+fn messages_that_discord_refuses_are_not_taken_for_an_empty_chat() {
+    let (fake, dir) = (home(), Dir::new());
+    let url = format!("GET /channels/{GENERAL}/messages");
+    let no = json!({ "message": "Missing Access", "code": 50001 });
+    fake.held().answers.push((url.clone(), 403, no.clone()));
+    let (a, _heard) = at_home(&fake, &dir);
+    let e = until("refused", || a.window(BOT, GENERAL, None, 50).err().filter(|e| e.code == Code::Failed));
+    assert!(e.message.contains("isn't allowed"), "{}", e.message);
+    assert_eq!(fake.held().asked(&url), 1);
+    // What could be read before stays, without a claim that it is all there is.
+    all(&a, ANNS);
+    for n in 0..150 {
+        fake.held().post(TRIO, ann(), now_ms() - 1000 + n, false, json!({ "content": "x" }));
+    }
+    fake.held().answers.push((format!("GET /channels/{TRIO}/messages?limit=100&before"), 403, no));
+    let w = until("the end", || Some(all(&a, TRIO)).filter(|w| w.older != Older::More));
+    assert_eq!((w.messages.len(), w.older), (100, Older::Gone));
+}
+
+#[test]
 fn someone_unfriended_meanwhile_is_no_friend() {
     let (fake, dir) = (home(), Dir::new());
     let (a, _heard) = at_home(&fake, &dir);
