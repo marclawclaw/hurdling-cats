@@ -4,6 +4,8 @@
   app build [logos|freenet]     build what the working tree has (only files that git knows)
   app start [logos|freenet]     start from an empty profile; ready when Hurdling Cats' button is there
                                 "logos" adds Logos Chat, and a person on its public network: the peer
+                                With LOCAL=1 before it, that network is one of this run's own, for where
+                                the public one can't be reached: a node that the peer's and the app's meet at
                                 "freenet" adds Freenet, on a network of two nodes that nobody else is in: the
                                 app's own, and one with a person who uses River's riverctl: the peer
   app doctor                    is this run worth driving? Changes nothing
@@ -68,6 +70,8 @@ LOGOS_OURS = {"logos": ("protocols/logos/adapter", "lgx"), "logos_ui": ("protoco
 FREENET = {"freenet_node_module": ("protocols/freenet/adapter", "freenet_node_module-lgx"), "freenet": ("protocols/freenet/adapter", "lgx"), "freenet_ui": ("protocols/freenet/settings", "lgx")}
 MORE = {"": {}, "logos": LOGOS | LOGOS_OURS, "freenet": FREENET}  # What can be asked for besides PACKAGES.
 NETWORK = "logos.dev"
+# The boot node of chat_module's own doctests/fleet: a key for tests that is public, and the id that follows from it.
+BOOT_KEY, BOOT_ID = "3e6fd28987c2b18facafd2a81b973d4834c3313c93dcd1c02463ce349d8f843f", "16Uiu2HAmFpYD9dAW3AUx2ym8SxUgyQfERRGw2tVv7YDqKR5o9D9K"
 TOOLS = {"sway": "sway-unwrapped", "wtype": "wtype", "grim": "grim", "wf-recorder": "wf-recorder",
          "ffmpeg": "ffmpeg-headless^bin", "tuwunel": "matrix-tuwunel", "emoji": "noto-fonts-color-emoji",
          "symbols": "unifont^out"}
@@ -118,7 +122,7 @@ def environment(run):
         "HC_VERIFY_RUN": run["id"], "HOME": f"{root}/home", "TMPDIR": f"{root}/tmp", "XDG_RUNTIME_DIR": f"{root}/x",
         "DBUS_SESSION_BUS_ADDRESS": f"unix:path={root}/no-bus",
         "WAYLAND_DISPLAY": run.get("display", ""), "SWAYSOCK": f"{root}/x/sway",
-    }
+    } | run.get("network", {})
 
 
 def spawn(run, name, args, **env):
@@ -294,7 +298,7 @@ def build(what=""):
             "lgpm": lib('echo "github:logos-co/logos-package-manager/$(pinned lgpm)#cli"')}
     refs |= {name: f"git+file://{REPO}?dir={d}#{out}" for name, (d, out) in (PACKAGES | MORE[what]).items()}
     if what == "logos":
-        refs["logosctl"] = "github:logos-co/logos-logoscore-cli/0.4.0#ctl"
+        refs["logosctl"] = "github:logos-co/logos-logoscore-cli/fab1aa761b2f3ac728d487a7c9c35a28fb8ab3b9#ctl"  # 0.4.0
     nixpkgs = lib("echo $nixpkgs")
     refs |= {name: f"{nixpkgs}#{attribute}" for name, attribute in TOOLS.items()}
     programs = ["--impure", "--argstr", "nixpkgs", nixpkgs, "--file", str(REPO / "experiments/freenet/programs.nix")]
@@ -369,6 +373,8 @@ def start(what=""):
               TUWUNEL_DB_POOL_WORKERS="8", TUWUNEL_DB_POOL_MAX_WORKERS="64")  # Else it takes a thousand threads.
         if what == "freenet":
             node_start(run, node_port)
+        if what == "logos" and os.environ.get("LOCAL"):
+            network_start(run, node_port)
         for name in PACKAGES | MORE[what]:
             package, = (BUILDS / name).glob("*.lgx")
             sh(exe("lgpm"), "--modules-dir", f"{root}/profile/modules", "--ui-plugins-dir", f"{root}/profile/plugins",
@@ -572,10 +578,62 @@ def has_read(run, user, text):
 
 # --- the peer: another person in Logos Chat, with Logos' own chat_module and nothing of ours -----------
 
-def ctl(run, *args):
-    home = f"{run['root']}/peer"
-    out = sh(exe("logosctl"), "--json", "--config-dir", f"{home}/logos", *args, env=environment(run) | {"HOME": home, "HC_VERIFY_PEER": "1"}, timeout=90)
-    return out
+def registry(port):
+    """What Logos' contact registry does: keeps what accounts publish. The clients check the signatures."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    held = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def answer(self, code, body=b""):
+            self.send_response(code)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            self.answer(200, held[self.path]) if self.path in held else self.answer(404)
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["content-length"]))
+            # A key package names its device in the body, an account's log in the path.
+            held[self.path + ("/" + json.loads(body)["device_id"] if self.path == "/v0/keypackage" else "")] = body
+            self.answer(200)
+    ThreadingHTTPServer(("127.0.0.1", int(port)), Handler).serve_forever()
+
+
+def network_start(run, port):
+    """A registry, and a node of Logos' own delivery module that stays, so that either side can restart."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        registry_port = s.getsockname()[1]
+    spawn(run, "registry", [sys.executable, "-I", __file__, "registry", str(registry_port)])
+    node = f"/ip4/127.0.0.1/tcp/{port}/p2p/{BOOT_ID}"
+    common = {"logLevel": "ERROR", "clusterId": 198, "numShardsInCluster": 8, "discv5Discovery": False, "nat": "none"}
+    config = lambda **more: json.dumps({"mode": "Core", "messagingOverrides": common | more})
+    Path(run["root"], "delivery.json").write_text(config(entryNodes=[node], storenode=node))
+    daemon_start(run, "boot", "delivery_module")
+    for call in (["createNode", config(nodekey=BOOT_KEY, store=True, **{"tcp-port": port})], ["start"]):
+        reply = json.loads(ctl(run, "call", "delivery_module", *call, who="boot"))
+        if "false" in str(reply.get("result")).lower():
+            raise Failed(f"the network's node: {call[0]}: {reply}")
+    run["network"] = {"LOGOS_CHAT_DELIVERY_CONFIG_PATH": f"{run['root']}/delivery.json", "LOGOS_CHAT_CONTACT_REGISTRY_URL": f"http://127.0.0.1:{registry_port}"}
+    save(run)
+
+
+def ctl(run, *args, who="peer"):
+    home = f"{run['root']}/{who}"
+    return sh(exe("logosctl"), "--json", "--config-dir", f"{home}/logos", *args, cwd=home,  # Its node's store goes there.
+              env=environment(run) | {"HOME": home, "HC_VERIFY_PEER": "1"}, timeout=90)
+
+
+def daemon_start(run, who, module):
+    new = not Path(run["root"], who).exists()
+    Path(run["root"], who).mkdir(exist_ok=True)
+    ctl(run, "daemon", "start", "--detach", who=who)
+    for name in LOGOS if new else ():
+        package, = (BUILDS / name).glob("*.lgx")
+        ctl(run, "install", str(package), "-y", who=who)
+    ctl(run, "module", "load", module, who=who)
 
 
 def ask_peer(run, method, *args):
@@ -590,21 +648,16 @@ def ask_peer(run, method, *args):
 
 
 def peer_load(run):
-    ctl(run, "daemon", "start", "--detach")
-    for name in LOGOS if not run.get("peer") else ():
-        package, = (BUILDS / name).glob("*.lgx")
-        ctl(run, "install", str(package), "-y")
-    ctl(run, "module", "load", "chat_module")
+    daemon_start(run, "peer", "chat_module")
     ask_peer(run, "init", "json:" + json.dumps({"delivery_preset": NETWORK}))
     until(f"the peer is not on {NETWORK}", lambda: ask_peer(run, "status")["delivery_state"] == "online", 90)
 
 
 def peer_start(run):
-    Path(run["root"], "peer").mkdir()
     peer_load(run)
     run["peer"] = ask_peer(run, "get_address")
     save(run)
-    print("The peer is on", NETWORK, "as", run["peer"])
+    print("The peer is on", "a network of this run's own" if "network" in run else NETWORK, "as", run["peer"])
 
 
 # --- Freenet: a node of the run's own, and another person on it with River's riverctl ------------------
@@ -786,8 +839,8 @@ def main():
         if len(args) > 1 or "".join(args) not in MORE:
             raise Failed(f"app {command} [logos|freenet]")
         return globals()[command](*args)
-    if command == "mouse":
-        return mouse(*args)
+    if command in ("mouse", "registry"):
+        return globals()[command](*args)
     run = load()
     args = [a.replace("{server}", run["server"]).replace("{peer}", run.get("peer", "{peer}")).replace("{node}", run.get("node", "{node}")) for a in args]
     said = " ".join(args)  # An invitation is a secret, so the log doesn't have it.

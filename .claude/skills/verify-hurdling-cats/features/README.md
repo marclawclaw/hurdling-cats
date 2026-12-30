@@ -48,7 +48,7 @@ Leave out how it is built. Never weaken a journey to make it pass: a journey tha
 - [Unread chats](./unread.md): when the mark comes and goes, being away, marking by hand, what the other side is told.
 - [Spaces and threads](./spaces-and-threads.md): the Spaces tab, a channel, a thread and an answer in it.
 - [After a restart](./restart.md): chats, history and sending after quitting, and bringing back an account that isn't running.
-- [Logos Chat](./logos-chat.md): starting an account, writing first, being written to, closed chats after a restart, going on in a new one.
+- [Logos Chat](./logos-chat.md): starting an account, writing first, being written to, going on in the same chat after a restart.
 - [Freenet](./freenet.md): adding the account, another node, making a River room, inviting with a link, talking, taking an invitation, after a restart.
 - [Matrix groups](./matrix-groups.md): making a group, an invite that fails, inviting later, talking.
 - [Invitation links](./invite-link.md): getting a link to a group, copying it, another one, a new chat from a pasted one that is refused.
