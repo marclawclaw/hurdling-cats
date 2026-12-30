@@ -19,7 +19,7 @@ enum Where {
     Forum,
 }
 
-const EVENTS: [&str; 16] = [
+const EVENTS: [&str; 12] = [
     "a message arrives",
     "you read up to the newest message shown",
     "you read up to the first new message only",
@@ -27,27 +27,18 @@ const EVENTS: [&str; 16] = [
     "you send a message, and it is still on its way",
     "Discord confirms the message you sent",
     "you send a message from another device",
-    "Discord confirms, late, something you read here",
-    "you read the chat on another device",
-    "you mark the chat unread on another device",
     "the last message is deleted by its sender",
     "the last message is edited",
     "history that was asked for comes in",
-    "Discord says only that there is something new",
     "the connection is lost, a message is missed, and the connection is back",
     "the adapter restarts",
 ];
 
 struct Server {
-    person: bool,
     place: Where,
     chat: Id,
     since: u64,
     messages: Vec<Message>,
-    /// What Discord holds as read, for a person's account.
-    read: Option<Id>,
-    /// Reads from here that it has yet to confirm.
-    acks: std::collections::VecDeque<Id>,
     next: u64,
 }
 
@@ -78,15 +69,9 @@ impl Server {
     /// What Discord tells after connecting.
     fn connect(&self, w: &mut World) {
         w.new_session(&[GUILD]);
-        if self.person {
-            let count = |read| self.messages.iter().filter(|m| m.id > read && m.author.id != ME).count() as u32;
-            let read = |id| ReadState { id: self.chat, read_state_type: 0, last_message_id: id, mention_count: count(id) };
-            w.has_read(self.read.map(read).into_iter().collect());
-        }
         let last = self.messages.last().map(|m| m.id);
         let direct = Channel { id: self.chat, kind: 1, recipients: vec![user(THEM)], last_message_id: last, ..Channel::default() };
         match self.place {
-            Where::Direct if self.person => w.chats(vec![direct]),
             Where::Direct => w.channel(direct),
             place => {
                 let (parent, kind) = (Id(7 << 30), if place == Where::Forum { 15 } else { 0 });
@@ -124,19 +109,15 @@ struct Case {
 }
 
 impl Case {
-    fn new(person: bool, place: Where) -> Case {
+    fn new(place: Where) -> Case {
         let since = 1_800_000_000_000;
         let chat = Id(5 << 30);
-        let mut server = Server { person, place, chat, since, messages: vec![], read: None, acks: Default::default(), next: 0 };
+        let server = Server { place, chat, since, messages: vec![], next: 0 };
         let mut saved = Saved { since, ..Saved::default() };
-        if person {
-            // One message from before, which the person read in Discord's own app.
-            let old = server.write(THEM, "old".into(), Value::Null);
-            server.read = Some(old.id);
-        } else if place == Where::Direct {
+        if place == Where::Direct {
             saved.dms.insert(chat);
         }
-        let mut world = World::new(user(ME), saved, person);
+        let mut world = World::new(user(ME), saved);
         server.connect(&mut world);
         let mut case = Case { server, world, person: Person::default(), fetch: None, texts: 0 };
         case.look(&mut Found::default());
@@ -166,7 +147,7 @@ impl Case {
         true
     }
 
-    /// `Session::catch_up`: a bot fetches what it missed at once, and a person's account when they look.
+    /// `Session::catch_up`: what was missed is fetched at once.
     fn catch_up(&mut self) {
         for guild in [None, Some(GUILD)] {
             while self.world.behind(guild).contains(&self.server.chat) {
@@ -201,10 +182,7 @@ impl Case {
     fn mark(&mut self, key: &str, stale: bool, found: &mut Found) {
         self.person.read(key, stale, found);
         let chat = self.server.chat.to_string();
-        if let Ok((_, Some(Job::Read(_, id)))) = self.world.act(&chat, Action::MarkRead { key: key.into() }) {
-            self.server.read = Some(id);
-            self.server.acks.push_back(id);
-        }
+        let _ = self.world.act(&chat, Action::MarkRead { key: key.into() });
     }
 
     fn arrive(&mut self) {
@@ -224,7 +202,7 @@ impl Case {
 
     /// Answers whether the event can happen now.
     fn happens(&mut self, event: usize, found: &mut Found) -> bool {
-        let (place, person) = (self.server.place, self.server.person);
+        let place = self.server.place;
         let chat = self.server.chat;
         self.person.step(EVENTS[event]);
         match event {
@@ -260,23 +238,10 @@ impl Case {
                 let m = self.server.write(ME, text, Value::Null);
                 self.tell(m);
             }
-            7 => {
-                let Some(id) = self.server.acks.pop_front() else { return false };
-                self.world.read_elsewhere(chat, id, None, false);
-            }
-            8 | 9 => {
-                let id = match event {
-                    8 => self.server.messages.last().map(|m| m.id),
-                    _ => self.server.messages.first().map(|m| Id(m.id.0 - 1)),
-                };
-                let Some(id) = id.filter(|_| person) else { return false };
-                self.server.read = Some(id);
-                self.world.read_elsewhere(chat, id, None, event == 9);
-            }
-            10 | 11 => {
+            7 | 8 => {
                 let Some(text) = self.person.last_news() else { return false };
                 let Some(at) = self.server.messages.iter().position(|m| m.content.split(' ').next() == Some(&text)) else { return false };
-                if event == 10 {
+                if event == 7 {
                     self.person.gone(&text);
                     let m = self.server.messages.remove(at);
                     self.world.deleted(m.channel_id, m.id);
@@ -288,17 +253,8 @@ impl Case {
                     self.world.edited(m);
                 }
             }
-            12 => return self.answer(),
-            13 => {
-                if !person || matches!(place, Where::Direct | Where::Forum) {
-                    return false;
-                }
-                let text = self.text();
-                self.person.news(&text);
-                let m = self.server.write(THEM, text, Value::Null);
-                self.world.something_new(chat, m.id);
-            }
-            14 => {
+            9 => return self.answer(),
+            10 => {
                 let text = self.text();
                 self.person.news(&text);
                 self.server.write(THEM, text, Value::Null);
@@ -307,8 +263,7 @@ impl Case {
             }
             _ => {
                 self.fetch = None;
-                self.world = World::new(user(ME), self.world.saved.clone(), person);
-                self.server.acks.clear();
+                self.world = World::new(user(ME), self.world.saved.clone());
                 self.server.connect(&mut self.world);
                 self.catch_up();
             }
@@ -317,10 +272,10 @@ impl Case {
     }
 }
 
-fn try_all(person: bool, place: Where, length: usize, worker: usize, workers: usize) -> Found {
+fn try_all(place: Where, length: usize, worker: usize, workers: usize) -> Found {
     let mut found = Found::default();
     for order in orders(EVENTS.len(), length).skip(worker).step_by(workers) {
-        let mut case = Case::new(person, place);
+        let mut case = Case::new(place);
         let mut all = true;
         for event in order {
             if !case.happens(event, &mut found) {
@@ -338,14 +293,12 @@ fn try_all(person: bool, place: Where, length: usize, worker: usize, workers: us
 fn read_only_by_the_person() {
     let length = std::env::var("LENGTH").map_or(5, |n| n.parse().unwrap());
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
-    for (person, who) in [(true, "person"), (false, "bot")] {
-        for (place, what) in [(Where::Direct, "direct chat"), (Where::Channel, "channel"), (Where::Thread, "thread"), (Where::Forum, "forum")] {
-            let mut found = Found::default();
-            std::thread::scope(|s| {
-                let all: Vec<_> = (0..workers).map(|n| s.spawn(move || try_all(person, place, length, n, workers))).collect();
-                all.into_iter().for_each(|t| found.add(t.join().unwrap()));
-            });
-            found.report(&format!("discord {who}, {what}"));
-        }
+    for (place, what) in [(Where::Direct, "direct chat"), (Where::Channel, "channel"), (Where::Thread, "thread"), (Where::Forum, "forum")] {
+        let mut found = Found::default();
+        std::thread::scope(|s| {
+            let all: Vec<_> = (0..workers).map(|n| s.spawn(move || try_all(place, length, n, workers))).collect();
+            all.into_iter().for_each(|t| found.add(t.join().unwrap()));
+        });
+        found.report(&format!("discord, {what}"));
     }
 }

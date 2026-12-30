@@ -15,7 +15,7 @@ This is a set of tests with generated inputs, not a proof and not a model. No ve
 | Code | What it decides |
 |---|---|
 | `Timeline.qml`: `seen`, `unseen`, `markRead`, `paused`; `Store.qml`: `seen`, `markReadTo`, `markRead`, `_unmark`, `open`, `_attempt` | When the UI says `MarkRead` or takes the unread mark away, and up to which message |
-| Discord `world.rs`: `read_to`, `unread`, `unread_of_person`, `counted`, `read_elsewhere`, `has_read`, `slice`, `Action::MarkRead` | |
+| Discord `world.rs`: `read_to`, `unread`, `slice`, `Action::MarkRead` | |
 | Logos `adapter.rs`: `unread`, `window`, `Action::MarkRead` | |
 | Signal `chats.rs`: `add`, `read_up_to`, `first_unread`, `summary`, `take`; `session.rs`: `window`, `Action::MarkRead` | |
 | Matrix `session.rs`: `still_unread`, `read_to`, `mark_read`, `tell_read` | |
@@ -70,13 +70,13 @@ The checks run the real code, so a change in how it handles a known event is see
 
 All happen on the real code at the sync commit. None is fixed.
 
-1. **Sending marks everything above as read.** `Store.qml`'s `_attempt` says `MarkRead` up to the message just sent, also when the person has turned "mark read automatically" off. `counted` in `world.rs` does the same for a person's Discord account, and so do the Matrix SDK's counts. Existing test: `test_reading_can_be_left_to_the_person` expects it ("sending reads").
-2. **Sending from another device does the same** (Discord as a person, Matrix).
-3. **Reading on another device marks it read here** (Discord as a person, Matrix, Signal). This is what these networks mean by it, and was built on purpose.
+1. **Sending marks everything above as read.** `Store.qml`'s `_attempt` says `MarkRead` up to the message just sent, also when the person has turned "mark read automatically" off. The Matrix SDK's counts do the same. Existing test: `test_reading_can_be_left_to_the_person` expects it ("sending reads").
+2. **Sending from another device does the same** (Matrix).
+3. **Reading on another device marks it read here** (Matrix, Signal). This is what these networks mean by it, and was built on purpose.
 4. **"Mark as read" also takes what arrives after the click.** `markRead` in `Store.qml` first asks the hub for the newest message, and marks that one.
 5. **Opening a chat takes its unread mark away at once,** without waiting for the second. The messages' own counts stay. Existing test: `test_opening_a_chat_marked_unread_takes_the_mark_away` expects it.
 6. **Logos compares times.** `adapter.rs` keeps the time of the last message read, so a message that arrives in the same millisecond, or after the computer's clock was set back, is never shown as new.
-7. **Discord: a gap counts as read.** After a lost connection or a restart, or in a channel of which Discord only says that something is new, a newer message can be on show before the missed ones are fetched. Reading it also marks those. Seen with a person's account. A bot's fetch is answered at once in this check, so the same gap, which lasts as long as the fetch, isn't seen there.
+7. Gone: it was seen only with a person's Discord account, which can't be signed in to any more. A bot's fetch is answered at once in this check, so a gap that lasts as long as the fetch isn't seen there.
 8. **Reading up to a message that moves.** An unsent message of yours is shown last. If another arrives before `MarkRead` with its key does, Discord and Logos count that one too. In Signal it takes a message that was sent earlier but arrives late, as it is put in between. The time in which this can happen is short.
 
 ### When a finding is fixed
@@ -90,7 +90,7 @@ If the user decides that one is wanted, keep its line, and say so here.
 | Check | Real code | Stand-in | Events | Longest order |
 |---|---|---|---|---|
 | `ui` | `Store.qml`, `Timeline.qml` | the hub (`FakeBridge`) | 13, with automatic reading on and off | 4 |
-| `discord` | `world.rs` | Discord, in `discord.rs` | 16, as a person and as a bot, in a direct chat, a channel, a thread and a forum | 5 |
+| `discord` | `world.rs` | Discord, in `discord.rs` | 12, in a direct chat, a channel, a thread and a forum | 5 |
 | `logos` | the adapter | chat_module, from the adapter's tests | 8, and a restart at any point | 4 |
 | `signal` | the adapter with its database | Signal's servers, from the adapter's tests | 12, and a restart at any point | 3 |
 | `matrix` | the adapter and the Matrix SDK | none: a throwaway Tuwunel server | 10, and a restart at any point | 2 |

@@ -5,7 +5,7 @@ import Logos.Theme
 import Logos.Controls
 import Logos.Layouts
 
-// Signs a Discord account in and out, the person's own or a bot's. The adapter does the work and holds the state; this shows `settings`
+// Signs a Discord bot in and out. The adapter does the work and holds the state; this shows `settings`
 // as it is, and reads it again whenever told.
 Rectangle {
     id: root
@@ -35,10 +35,6 @@ Rectangle {
     readonly property bool ready: condition === "online" || condition === "offline"
     // The person asked to replace the token.
     property bool replacing: false
-    // Which kind of account to sign in: "person", "bot", or "" before the choice.
-    property string choice: ""
-    readonly property string kind: account ? (account.person ? "person" : "bot") : choice
-    readonly property bool asPerson: kind === "person"
 
     // Text from the network: shown plain, on one line, and unable to reorder what is around it.
     function clean(text) {
@@ -161,7 +157,7 @@ Rectangle {
                 Layout.leftMargin: Theme.pageMargin(root.width)
                 Layout.rightMargin: Theme.pageMargin(root.width)
                 title: "Discord"
-                subtitle: "Your Discord account in Hurdling Cats"
+                subtitle: "Your Discord bot in Hurdling Cats"
             }
 
             ColumnLayout {
@@ -176,13 +172,13 @@ Rectangle {
                     Layout.fillWidth: true
                     shown: root.adding !== ""
                     title: root.asker + " asks for a Discord account"
-                    message: root.accountWasThere ? "Use the account below?" : "It is told once you are signed in."
+                    message: root.accountWasThere ? "Use the bot below?" : "It is told once the bot is signed in."
                     actions: [
                         LogosButton {
                             objectName: "useAccount"
                             visible: root.accountWasThere
                             enabled: root.ready
-                            text: "Use this account"
+                            text: "Use this bot"
                             variant: LogosButton.Variant.Primary
                             onClicked: root.answer(true)
                         },
@@ -211,43 +207,14 @@ Rectangle {
                     visible: root.settings !== null
                     text: "Account"
                 }
-                Note {
-                    visible: root.settings !== null && root.account === null
-                    text: "There are two ways to sign in."
-                }
-                ColumnLayout {
-                    visible: root.settings !== null && root.account === null
-                    spacing: Theme.spacing.small
-                    LogosRadioButton {
-                        objectName: "choosePerson"
-                        text: "As yourself: your servers, friends and messages. Against Discord's rules"
-                        checked: root.choice === "person"
-                        onClicked: root.choice = "person"
-                    }
-                    LogosRadioButton {
-                        objectName: "chooseBot"
-                        text: "As a bot: only servers it is invited to. Allowed by Discord"
-                        checked: root.choice === "bot"
-                        onClicked: root.choice = "bot"
-                    }
-                }
-                LogosNotice {
-                    objectName: "asPerson"
-                    Layout.fillWidth: true
-                    severity: LogosNotice.Warning
-                    shown: root.settings !== null && root.asPerson
-                    title: root.account ? "Discord may close this account" : "Discord may close your account for this"
-                    message: "Discord's rules forbid signing in to your own account with any app but its own. It may ask you to verify "
-                             + "the account, lock it, or close it for good. Best try with an account that you can afford to lose. "
-                             + "Hurdling Cats doesn't hide what it is from Discord."
-                }
                 LogosNotice {
                     objectName: "asBot"
                     Layout.fillWidth: true
-                    shown: root.settings !== null && root.kind === "bot"
+                    shown: root.settings !== null
                     title: "This signs in as a bot, not as you"
                     message: "A bot sees the servers it is invited to and the direct messages people send to it. It doesn't see "
-                             + "your own servers, friends or messages, and what you write appears under the bot's name."
+                             + "your own servers, friends or messages, and what you write appears under the bot's name. "
+                             + "Discord forbids other apps to sign in as you, and cancels such logins."
                 }
 
                 LogosFormLayout {
@@ -272,13 +239,13 @@ Rectangle {
                         objectName: "limited"
                         visible: root.account !== null && root.account.limited !== null
                         label: "Limit"
-                        text: visible ? "Discord is making this account wait " + root.clean(root.account.limited) + ". It goes on by itself." : ""
+                        text: visible ? "Discord is making this bot wait " + root.clean(root.account.limited) + ". It goes on by itself." : ""
                     }
                     Fact {
                         objectName: "servers"
                         visible: root.condition === "online"
                         label: "Servers"
-                        text: !visible ? "" : root.account.servers.map(root.clean).join(", ") || (root.asPerson ? "None" : "None yet. Use the link below.")
+                        text: !visible ? "" : root.account.servers.map(root.clean).join(", ") || "None yet. Use the link below."
                     }
                 }
                 RowLayout {
@@ -299,49 +266,32 @@ Rectangle {
 
                 Note {
                     objectName: "steps"
-                    visible: root.settings !== null && root.account === null && root.choice === "bot"
+                    visible: root.settings !== null && root.account === null
                     text: "1. Open discord.com/developers/applications in your browser and create an application.\n"
                           + "2. On its \"Bot\" page, turn on \"Message Content Intent\" and save. Without it Discord doesn't let the bot connect.\n"
                           + "3. On the same page, press \"Reset Token\", copy the token and enter it here.\n"
                           + "4. Once signed in, a link to add the bot to a server appears here."
                 }
-                Note {
-                    objectName: "personSteps"
-                    visible: root.settings !== null && root.asPerson && (root.account === null || root.replacing)
-                    text: "Discord has no sign-in for other apps, so you copy the token that your browser uses:\n"
-                          + "1. In a private window of your browser on a computer, open discord.com/app and log in.\n"
-                          + "2. Press F12, open the \"Network\" tab, and click any channel in Discord.\n"
-                          + "3. In the list, click a line that starts with \"messages\". Under \"Request Headers\", copy the value of \"Authorization\".\n"
-                          + "4. Enter it here. Then close the window without logging out: logging out ends the token."
-                }
-                LogosCheckbox {
-                    id: understood
-                    objectName: "understood"
-                    visible: root.settings !== null && root.account === null && root.asPerson
-                    text: "I know that Discord may close my account for this"
-                }
                 LogosFormLayout {
-                    visible: root.settings !== null && root.kind !== "" && (root.account === null || root.replacing && root.condition === "attention")
+                    visible: root.settings !== null && (root.account === null || root.replacing && root.condition === "attention")
                     Layout.fillWidth: true
                     rightActions: [
                         LogosButton {
                             objectName: "signIn"
                             text: "Sign in"
                             variant: LogosButton.Variant.Primary
-                            enabled: !root.busy && token.text.trim() !== "" && (!understood.visible || understood.checked)
+                            enabled: !root.busy && token.text.trim() !== ""
                             onClicked: {
                                 var typed = token.text.trim()
                                 token.text = ""
-                                understood.checked = false
                                 root.replacing = false
-                                root.act(root.asPerson ? "sign_in_as_person" : "sign_in", [typed])
+                                root.act("sign_in", [typed])
                             }
                         }
                     ]
                     LogosFormField {
-                        label: root.asPerson ? "Your account's token" : "Bot token"
-                        help: root.asPerson ? "Whoever has it can do anything in your account, without your password. Never paste it anywhere else, whoever asks."
-                                            : "Whoever has it controls the bot. It isn't shown again. Never enter your password here."
+                        label: "Bot token"
+                        help: "Whoever has it controls the bot. It isn't shown again. Never enter your own password or account token."
                         LogosTextField {
                             id: token
                             objectName: "token"
@@ -351,7 +301,7 @@ Rectangle {
                 }
 
                 LogosFormLayout {
-                    visible: root.account !== null && !root.asPerson
+                    visible: root.account !== null
                     Layout.fillWidth: true
                     LogosFormField {
                         label: "Add it to a server"
@@ -359,7 +309,7 @@ Rectangle {
                               + "channels, read and send messages, write in and start threads, and react."
                         LogosCopyableText {
                             objectName: "invite"
-                            text: root.account ? root.clean(root.account.invite || "") : ""
+                            text: root.account ? root.clean(root.account.invite) : ""
                         }
                     }
                 }
@@ -394,7 +344,7 @@ Rectangle {
                     shown: root.settings !== null && root.settings.token_in === "file"
                     title: "The token is barely protected on this computer"
                     message: "There is no system keyring here, so the token " + (root.account ? "lies" : "will lie") + " unencrypted in a "
-                             + "file. Any program you run, and anyone who gets hold of your files or a backup, can use the account."
+                             + "file. Any program you run, and anyone who gets hold of your files or a backup, can use the bot."
                 }
                 Note {
                     objectName: "tokenInKeyring"
@@ -412,8 +362,7 @@ Rectangle {
                 }
                 Note {
                     visible: root.account !== null
-                    text: root.asPerson ? "Discord has no read receipts. You may show as online while this is connected. What you read here is marked read in Discord's own apps too."
-                                        : "Discord has no read receipts. Others see the bot as online while it is connected."
+                    text: "Discord has no read receipts. Others see the bot as online while it is connected."
                 }
 
                 Heading {
@@ -423,10 +372,7 @@ Rectangle {
                 Note {
                     objectName: "limits"
                     visible: root.account !== null
-                    text: root.asPerson ? "Images and files show as names only, and there are no calls. New chats can be started only with friends, as Discord "
-                                          + "takes others for spam. If Discord asks for a captcha or to verify the account, do that in its own app. "
-                                          + "Muted servers aren't quieter here yet."
-                                        : "Images and files show as names only. A bot can't write first to someone who shares no server with it. "
+                    text: "Images and files show as names only. A bot can't write first to someone who shares no server with it. "
                           + "If someone writes to it for the first time while Hurdling Cats is closed, that chat appears only when they write again."
                 }
 
@@ -450,10 +396,8 @@ Rectangle {
                     Layout.fillWidth: true
                     shown: asked && root.account !== null
                     severity: LogosNotice.Warning
-                    title: root.asPerson ? "Disconnect this account?" : "Disconnect this bot?"
-                    message: root.asPerson ? "This deletes its token from this computer. To make the token useless everywhere, end that session in Discord "
-                                             + "under Settings > Devices, or change your password."
-                                           : "This deletes its token and what you have read from this computer. The bot stays in its servers. To make "
+                    title: "Disconnect this bot?"
+                    message: "This deletes its token and what you have read from this computer. The bot stays in its servers. To make "
                              + "the token useless everywhere, reset it in the developer portal."
                     actions: [
                         LogosButton {

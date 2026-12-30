@@ -6,14 +6,14 @@ and Freenet.
 
 > [!WARNING]
 > **Use at your own risk.** This is an early experiment that nobody has audited. It can lose messages, and it holds
-> the keys to your accounts. **Signing in to Discord as yourself is against Discord's rules and can cost you your
-> account for good.** This is an independent project, not made or endorsed by Logos: see the [disclaimer](#disclaimer).
+> the keys to your accounts. This is an independent project, not made or endorsed by Logos: see the
+> [disclaimer](#disclaimer).
 
 | Protocol | State |
 |---|---|
 | Matrix | Works, on local test servers. Not tried yet with a real account |
 | Logos Chat | Works on `logos.dev` |
-| Discord | Written, tested only against a stand-in. As a bot, or **as yourself, which is against Discord's rules** and may cost you the account |
+| Discord | Written, tested only against a stand-in. **As a bot**, not as you: Discord cancels logins to a person's account |
 | Signal | Written, tested only against a stand-in. See [its README](protocols/signal/README.md) first; AGPL-3.0 |
 | Freenet (River) | Works with nodes that only find each other. Not tried yet on the real Freenet. See [its README](protocols/freenet/README.md) first |
 
@@ -43,18 +43,10 @@ and Freenet.
 
 ## Before you use Discord
 
-Discord Settings offers two ways to sign in:
-
-- **As yourself:** your servers, friends and messages. Discord's rules forbid this in any app but its own, and it may
-  lock or close your account. Try it with an account that you can afford to lose. The app shows how to copy the token
-  from your browser. It says honestly what it is, does nothing by itself, fetches only what you open, and starts new
-  chats only with friends.
-- **As a bot:** only the servers it is invited to. Make an application with a bot at https://discord.com/developers,
-  turn on its Message Content Intent, and paste the bot's token. The invite link in Discord Settings adds the bot to a
-  server that you manage.
-
-Whoever has the token has the account. "Disconnect" deletes it here. To make it useless elsewhere, press "Reset Token"
-on Discord's page for a bot; for your own account, end the session under Settings > Devices, or change your password.
+- Make an application with a bot at https://discord.com/developers, turn on its Message Content Intent, and paste
+  the bot's token in Discord Settings. The invite link there adds the bot to a server that you manage.
+- You see what the bot sees: the servers it is in and direct messages to it, not your own.
+- "Disconnect" deletes the token here. Only "Reset Token" on Discord's page makes it useless elsewhere.
 
 ## Before you use Logos Chat
 
@@ -134,8 +126,7 @@ Nor is it made, reviewed or endorsed by Discord, Signal, the Matrix.org Foundati
 connects to. Their names only say what it works with.
 
 You use it at your own risk. It comes without any warranty, as the licences say. What happens to your accounts,
-messages and keys is your responsibility, and so is keeping to the rules of the services you connect to. That goes
-above all for Discord, which forbids signing in as yourself in any app but its own and may close your account.
+messages and keys is your responsibility, and so is keeping to the rules of the services you connect to.
 
 ## Licence
 

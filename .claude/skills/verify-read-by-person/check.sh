@@ -185,8 +185,8 @@ mistakes() {
       echo "half a second is enough|ui/qml/HurdlingCats/Store.qml|if (time - _sampled < 1000)|if (time - _sampled < 400)"
       ;;
     discord)
-      echo "what arrives is read|$core/world.rs|(read, mentions + u32::from(for_me))|(m.id, 0)"
-      echo "what is fetched is read|$core/world.rs|(t.fetched, t.complete) = (Some(era), end);|(t.fetched, t.complete) = (Some(era), end); if let Some(last) = t.held.keys().next_back().copied() { self.cloud.insert(id, (last, 0)); }"
+      echo "what arrives is read|$core/world.rs|c.message_count += 1;|c.message_count += 1; self.saved.read.insert(home, m.id);"
+      echo "what is fetched is read|$core/world.rs|(t.fetched, t.complete) = (Some(era), end);|(t.fetched, t.complete) = (Some(era), end); if let Some(last) = t.held.keys().next_back().copied() { self.saved.read.insert(id, last); }"
       echo "a bot reads past the message it was told|$core/world.rs|self.saved.read.insert(place.id, id);|self.saved.read.insert(place.id, Id(u64::MAX >> 1));"
       ;;
     logos) echo "reading counts until now|$core/adapter.rs|let at = found.map_or(0, \|m\| m.timestamp_ms);|let at = found.map_or(0, \|_\| now_ms());" ;;

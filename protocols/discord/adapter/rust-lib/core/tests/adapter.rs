@@ -522,8 +522,6 @@ fn a_send_is_made_once_and_failures_show() {
 fn reactions_and_replies() {
     let (fake, dir) = (club(), Dir::new());
     let (a, _) = signed_in(&fake, &dir);
-    // The stand-in doesn't keep reactions, so a page still on its way would undo them.
-    warm(&a);
     let reactions = json!([{ "count": 2, "me": false, "emoji": { "id": "55", "name": "cat" } }, { "count": 1, "me": false, "emoji": { "id": null, "name": "👍" } }]);
     let id = fake.held().post(GENERAL, ann(), now_ms(), true, json!({ "content": "vote", "reactions": reactions }));
     let get = |id: &str| until("there", || all(&a, GENERAL).messages.into_iter().find(|m| m.key == id));
@@ -582,13 +580,13 @@ fn what_is_wrong_is_said() {
     assert!(s.account.is_none() && s.error.unwrap().contains("Reset it"));
     fake.held().answers.push(("GET /users/@me".into(), 429, json!({ "retry_after": 600.0, "global": true })));
     a.sign_in(TOKEN).unwrap();
-    assert_eq!(settled(&a).error.unwrap(), "Discord is limiting this account. Try again in 10 min.");
+    assert_eq!(settled(&a).error.unwrap(), "Discord is limiting this bot. Try again in 10 min.");
     let mut person = bot();
     person["bot"] = Value::Null;
     person.as_object_mut().unwrap().remove("bot");
     fake.held().answers.push(("GET /users/@me".into(), 200, person));
     a.sign_in(TOKEN).unwrap();
-    assert!(settled(&a).error.unwrap().contains("person's token"));
+    assert!(settled(&a).error.unwrap().contains("forbids"));
 
     // The intent is off, and then on.
     fake.held().close = Some(4014);
@@ -600,10 +598,7 @@ fn what_is_wrong_is_said() {
     assert!(why.contains("Message Content Intent"), "{why}");
     let s = a.settings();
     let bot = s.account.as_ref().unwrap();
-    assert_eq!(
-        bot.invite.clone().unwrap(),
-        format!("https://discord.com/oauth2/authorize?client_id=600000000000000001&scope=bot&permissions={USUAL}")
-    );
+    assert_eq!(bot.invite, format!("https://discord.com/oauth2/authorize?client_id=600000000000000001&scope=bot&permissions={USUAL}"));
     assert!(!format!("{s:?}").contains("GabcdE"));
     fake.held().close = None;
     a.retry().unwrap();
@@ -772,364 +767,43 @@ fn many_channels_are_listed_quickly() {
     assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
 }
 
-// --- a person's own account ---
-
-const ANNS: &str = "830000000000000001";
-const TRIO: &str = "830000000000000002";
-
-/// The club, as a person sees it who is in it: with a chat, a group, and what they have read.
-fn home() -> Fake {
-    let fake = club();
-    let mut h = fake.held();
-    h.person = true;
-    let old = now_ms() - 5 * HOUR;
-    h.channels.insert(ANNS.into(), json!({ "id": ANNS, "type": 1, "last_message_id": null, "recipients": [ann()] }));
-    let bea = json!({ "id": "900000000000000007", "username": "bea", "global_name": null, "discriminator": "0" });
-    h.channels.insert(TRIO.into(), json!({ "id": TRIO, "type": 3, "name": null, "last_message_id": null, "recipients": [ann(), bea] }));
-    let first = h.post(ANNS, ann(), old, false, json!({ "content": "one" }));
-    h.post(ANNS, ann(), old + 1000, false, json!({ "content": "two" }));
-    h.post(ANNS, ann(), old + 2000, false, json!({ "content": "three" }));
-    let last = h.channels[GENERAL]["last_message_id"].clone();
-    let rules = h.channels[MUTE]["last_message_id"].clone();
-    h.read_state = vec![
-        json!({ "id": ANNS, "last_message_id": first, "mention_count": 2 }),
-        json!({ "id": GENERAL, "last_message_id": "1", "mention_count": 1 }),
-        json!({ "id": MUTE, "last_message_id": rules, "mention_count": 0 }),
-        json!({ "id": BOT, "read_state_type": 2, "last_acked_id": last, "badge_count": 4 }),
-    ];
-    drop(h);
-    fake
-}
-
-fn at_home(fake: &Fake, dir: &Dir) -> (Adapter, Arc<Heard>) {
-    let (a, heard) = open(fake, dir);
-    a.sign_in_as_person(TOKEN).unwrap();
-    online(&a);
-    (a, heard)
-}
-
-#[test]
-fn a_persons_account_conforms() {
-    let (fake, dir) = (home(), Dir::new());
-    let (a, _heard) = at_home(&fake, &dir);
-    warm(&a);
-    let p = Patient(&a);
-    conformance::reading(&p).unwrap();
-    fake.held().says(GENERAL, "try replying to this");
-    until("arrived", || texts(&all(&a, GENERAL)).contains(&"try replying to this".into()).then_some(()));
-    for c in [GENERAL, NEWS, FORUM, ANNS, TRIO] {
-        conformance::sending(&p, BOT, c).unwrap_or_else(|e| panic!("{c}: {e:?}"));
-    }
-    warm(&a);
-    conformance::reading(&p).unwrap();
-}
-
-#[test]
-fn a_person_sees_their_chats_groups_and_servers() {
-    let (fake, dir) = (home(), Dir::new());
-    let (a, _heard) = at_home(&fake, &dir);
-    let s = a.settings().account.unwrap();
-    assert!(s.person && s.invite.is_none());
-    assert_eq!((s.address.as_str(), &s.servers[..]), ("zoe", &["Cat club".to_string()][..]));
-    let (chat, group) = (row(&a, ANNS), row(&a, TRIO));
-    assert_eq!((chat.kind, chat.peer.as_deref(), chat.name.as_str()), (Kind::Direct, Some("ann"), "Ann"));
-    assert_eq!((group.kind, group.peer, group.name.as_str()), (Kind::Group, None, "Ann, bea"));
-    assert_eq!(a.spaces(BOT).unwrap()[0].name, "Cat club");
-    // Rights come from the roles, wherever Discord says which they are.
-    assert_eq!(row(&a, GENERAL).state, ConversationState::Joined);
-    assert!(matches!(row(&a, MUTE).state, ConversationState::ReadOnly(_)));
-}
-
-#[test]
-fn roles_that_are_left_out_are_asked_for() {
-    let (fake, dir) = (home(), Dir::new());
-    {
-        let mut h = fake.held();
-        h.coy = true;
-        let only_herders = json!([{ "id": GUILD, "type": 0, "allow": "0", "deny": "2048" },
-            { "id": "700000000000000001", "type": 0, "allow": "2048", "deny": "0" }]);
-        h.channels.get_mut(MUTE).unwrap()["permission_overwrites"] = only_herders;
-    }
-    let (a, _heard) = at_home(&fake, &dir);
-    until("the role counted", || (row(&a, MUTE).state == ConversationState::Joined).then_some(()));
-}
-
-#[test]
-fn only_what_a_person_looks_at_is_fetched() {
-    let (fake, dir) = (home(), Dir::new());
-    let (a, _heard) = at_home(&fake, &dir);
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(fake.held().asked("GET /channels"), 0);
-    assert!(fake.held().watched.is_empty());
-    // Unread all the same, because Discord says so.
-    assert_eq!((row(&a, ANNS).unread, row(&a, ANNS).mentions), (2, 2));
-    assert_eq!((row(&a, GENERAL).unread, row(&a, GENERAL).mentions), (1, 1));
-    assert_eq!(row(&a, MUTE).unread, 0);
-    all(&a, ANNS);
-    assert!(fake.held().watched.is_empty());
-    all(&a, GENERAL);
-    until("watched", || fake.held().watched.first().map(|w| assert_eq!(w[GUILD]["threads"], true)));
-    all(&a, GENERAL);
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(fake.held().watched.len(), 1);
-}
-
-#[test]
-fn reading_goes_to_and_comes_from_a_persons_other_apps() {
-    let (fake, dir) = (home(), Dir::new());
-    let (a, _heard) = at_home(&fake, &dir);
-    let w = all(&a, ANNS);
-    assert_eq!((texts(&w), w.read_to.as_ref()), (vec!["one".into(), "two".into(), "three".into()], Some(&w.messages[0].key)));
-    a.act(BOT, ANNS, Action::MarkRead { key: w.messages[1].key.clone() }).unwrap();
-    assert_eq!((row(&a, ANNS).unread, row(&a, ANNS).mentions), (1, 1));
-    let ack = format!("POST /channels/{ANNS}/messages/{}/ack", w.messages[1].key);
-    until("told Discord", || (fake.held().asked(&ack) == 1).then_some(()));
-    // Read on the phone, then marked unread there.
-    let mut h = fake.held();
-    h.event("MESSAGE_ACK", json!({ "channel_id": ANNS, "message_id": w.messages[2].key, "version": 4 }));
-    drop(h);
-    until("read", || (row(&a, ANNS).unread == 0).then_some(()));
-    let mut h = fake.held();
-    h.event(
-        "MESSAGE_ACK",
-        json!({ "channel_id": ANNS, "message_id": w.messages[0].key, "manual": true, "mention_count": 2, "version": 5 }),
-    );
-    drop(h);
-    until("unread", || (row(&a, ANNS).unread == 2).then_some(()));
-    // Who writes has read.
-    send(&a, ANNS, "hi");
-    assert_eq!(row(&a, ANNS).unread, 0);
-    fake.held().says(ANNS, "back");
-    until("answered", || ((row(&a, ANNS).unread, row(&a, ANNS).mentions) == (1, 1)).then_some(()));
-}
-
-#[test]
-fn a_channel_that_only_says_it_has_news_is_fetched_again() {
-    let (fake, dir) = (home(), Dir::new());
-    let (a, _heard) = at_home(&fake, &dir);
-    all(&a, GENERAL);
-    let id = {
-        let mut h = fake.held();
-        let id = h.post(GENERAL, ann(), now_ms(), false, json!({ "content": "told of only" }));
-        h.event(
-            "CHANNEL_UNREAD_UPDATE",
-            json!({ "guild_id": GUILD, "channel_unread_updates": [{ "id": GENERAL, "last_message_id": id }] }),
-        );
-        id
-    };
-    let newest = || all(&a, GENERAL).messages.last().map(|m| m.key.clone());
-    until("fetched", || (newest().as_ref() == Some(&id)).then_some(()));
-}
-
-#[test]
-fn a_persons_lost_connection_is_resumed_or_read_again() {
-    let (fake, dir) = (home(), Dir::new());
-    let (a, _heard) = at_home(&fake, &dir);
-    all(&a, GENERAL);
-    fake.cut(true);
-    fake.held().says(GENERAL, "while away");
-    until("caught up", || texts(&all(&a, GENERAL)).contains(&"while away".into()).then_some(()));
-    let (identified, resumed) = {
-        let h = fake.held();
-        (h.identified, h.resumed)
-    };
-    assert_eq!((identified, resumed), (1, 1));
-    fake.cut(false);
-    fake.held().post(GENERAL, ann(), now_ms(), false, json!({ "content": "missed" }));
-    until("read again", || texts(&all(&a, GENERAL)).contains(&"missed".into()).then_some(()));
-    assert_eq!(fake.held().identified, 2);
-    // Its token is refused from now on, and it isn't tried again.
-    fake.held().revoked = true;
-    fake.cut(false);
-    until("refused", || matches!(state(&a), Some(AccountState::Attention(_))).then_some(()));
-    let tried = fake.held().identified;
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(fake.held().identified, tried);
-}
-
-#[test]
-fn a_person_starts_chats_only_with_friends() {
-    let (fake, dir) = (home(), Dir::new());
-    let (a, _heard) = at_home(&fake, &dir);
-    assert_eq!(a.open_chat(BOT, "ann").unwrap(), ANNS);
-    // Bea is known from the group, and no friend.
-    for who in ["bea", "900000000000000007", "900000000000000099"] {
-        assert_eq!(a.open_chat(BOT, who).unwrap_err().code, Code::NotPossible);
-    }
-    a.leave(BOT, ANNS).unwrap();
-    assert!(a.conversations(BOT).unwrap().iter().all(|c| c.id != ANNS));
-    assert_eq!(fake.held().asked("POST /users"), 0);
-    let new = a.open_chat(BOT, "ann").unwrap();
-    assert_eq!(row(&a, &new).peer.as_deref(), Some("ann"));
-    assert_eq!(a.leave(BOT, GENERAL).unwrap_err().code, Code::NotPossible);
-}
-
-#[test]
-fn a_captcha_is_left_to_the_person() {
-    let (fake, dir) = (home(), Dir::new());
-    let (a, _heard) = at_home(&fake, &dir);
-    a.leave(BOT, ANNS).unwrap();
-    let captcha = json!({ "captcha_key": ["captcha-required"], "captcha_sitekey": "x", "captcha_service": "hcaptcha" });
-    fake.held().answers.push(("POST /users/@me/channels".into(), 400, captcha));
-    assert!(a.open_chat(BOT, "ann").unwrap_err().message.contains("captcha"));
-    assert_eq!(fake.held().asked("POST /users/@me/channels"), 1);
-}
-
-#[test]
-fn each_way_of_signing_in_takes_only_its_own_token() {
-    let (person, bots, dir) = (home(), club(), Dir::new());
-    // The stand-ins take a token however it is sent, as far as saying whose it is.
-    let me = |who: Value| ("GET /users/@me".to_string(), 200, who);
-    let (a, _heard) = open(&person, &dir);
-    person.held().answers.push(me(zoe()));
-    a.sign_in(TOKEN).unwrap();
-    assert!(settled(&a).error.unwrap().contains("person's token"));
-    assert!(!dir.text().contains(TOKEN));
-    let dir = Dir::new();
-    let (a, _heard) = open(&bots, &dir);
-    bots.held().answers.push(me(bot()));
-    a.sign_in_as_person(TOKEN).unwrap();
-    assert!(settled(&a).error.unwrap().contains("bot's token"));
-    assert!(!dir.text().contains(TOKEN));
-    assert_eq!(a.sign_in_as_person("my password").unwrap_err().code, Code::Invalid);
-}
-
-#[test]
-fn a_person_stays_signed_in_over_a_restart() {
-    let (fake, dir) = (home(), Dir::new());
-    drop(at_home(&fake, &dir));
-    let (a, _heard) = open(&fake, &dir);
-    online(&a);
-    assert!(a.settings().account.unwrap().person);
-    all(&a, ANNS);
-    assert!(!dir.text().contains("three"));
-}
-
-#[test]
-fn a_person_can_use_forums_and_threads() {
-    let (fake, dir) = (home(), Dir::new());
-    let (a, _heard) = at_home(&fake, &dir);
-    let post = until("the posts", || all(&a, FORUM).messages.into_iter().find(|m| plain(m).contains("What about 4?")));
-    let thread = a.act(BOT, FORUM, Action::Thread { key: post.key }).unwrap().unwrap();
-    assert_eq!(texts(&all(&a, &thread)), vec!["No"]);
-    send(&a, FORUM, "Mine");
-    until("the new one", || all(&a, FORUM).messages.iter().any(|m| plain(m) == "Mine").then_some(()));
-}
-
-#[test]
-fn a_late_echo_of_reading_undoes_nothing() {
-    let (fake, dir) = (home(), Dir::new());
-    let (a, _heard) = at_home(&fake, &dir);
-    let w = all(&a, ANNS);
-    let echo = |i: usize| {
-        let mut h = fake.held();
-        h.event("MESSAGE_ACK", json!({ "channel_id": ANNS, "message_id": w.messages[i].key, "version": 4 }));
-        // Something after it, to know when it has been taken in.
-        h.says(GENERAL, &format!("after {i}"));
-    };
-    let taken = |i: usize| until("taken in", || texts(&all(&a, GENERAL)).contains(&format!("after {i}")).then_some(()));
-    all(&a, GENERAL);
-    for m in &w.messages[1..] {
-        a.act(BOT, ANNS, Action::MarkRead { key: m.key.clone() }).unwrap();
-    }
-    echo(1);
-    taken(1);
-    assert_eq!(row(&a, ANNS).unread, 0);
-    fake.held().says(ANNS, "newer");
-    until("newer", || (row(&a, ANNS).mentions == 1).then_some(()));
-    echo(2);
-    taken(2);
-    assert_eq!((row(&a, ANNS).unread, row(&a, ANNS).mentions), (1, 1));
-    // Discord is told in order, and last of the last.
-    let last = format!("messages/{}/ack", w.messages[2].key);
-    let acks = || fake.held().requests.iter().map(|r| r.1.clone()).filter(|r| r.ends_with("/ack")).collect::<Vec<_>>();
-    until("told", || acks().last().is_some_and(|r| r.ends_with(&last)).then_some(()));
-}
-
-#[test]
-fn a_message_fetched_before_it_is_told_is_unread() {
-    let (fake, dir) = (home(), Dir::new());
-    let (a, _heard) = at_home(&fake, &dir);
-    let last = fake.held().channels[ANNS]["last_message_id"].clone();
-    fake.held().event("MESSAGE_ACK", json!({ "channel_id": ANNS, "message_id": last, "version": 4 }));
-    until("read", || (row(&a, ANNS).unread == 0).then_some(()));
-    fake.held().post(ANNS, ann(), now_ms(), false, json!({ "content": "quick" }));
-    assert_eq!(all(&a, ANNS).messages.len(), 4);
-    assert_eq!(row(&a, ANNS).unread, 1);
-    {
-        let mut h = fake.held();
-        let m = h.messages[ANNS].last().unwrap().clone();
-        h.event("MESSAGE_CREATE", m);
-    }
-    until("counted once", || ((row(&a, ANNS).unread, row(&a, ANNS).mentions) == (1, 1)).then_some(()));
-}
-
-#[test]
-fn a_person_opening_a_channel_makes_few_calls() {
-    let (fake, dir) = (home(), Dir::new());
-    let (a, _heard) = at_home(&fake, &dir);
-    for n in 0..60u64 {
-        let started = json!({ "type": 18, "content": "t", "message_reference": { "channel_id": (840000000000000000 + n).to_string() } });
-        fake.held().post(GENERAL, ann(), now_ms(), false, started);
-    }
-    all(&a, GENERAL);
-    let calls = || fake.held().asked("GET /channels");
-    assert!(calls() <= 7, "{}", calls());
-    let captcha = json!({ "captcha_key": ["captcha-required"] });
-    let url = format!("GET /channels/{ANNS}/messages");
-    fake.held().answers.push((url.clone(), 400, captcha));
-    for _ in 0..5 {
-        let _ = a.window(BOT, ANNS, None, 50);
-        std::thread::sleep(Duration::from_millis(60));
-    }
-    assert_eq!(fake.held().asked(&url), 1);
-}
-
 #[test]
 fn messages_that_discord_refuses_are_not_taken_for_an_empty_chat() {
-    let (fake, dir) = (home(), Dir::new());
-    let url = format!("GET /channels/{GENERAL}/messages");
     let no = json!({ "message": "Missing Access", "code": 50001 });
+    let (fake, dir) = (club(), Dir::new());
+    let url = format!("GET /channels/{GENERAL}/messages");
     fake.held().answers.push((url.clone(), 403, no.clone()));
-    let (a, _heard) = at_home(&fake, &dir);
+    let (a, _heard) = signed_in(&fake, &dir);
     let e = until("refused", || a.window(BOT, GENERAL, None, 50).err().filter(|e| e.code == Code::Failed));
     assert!(e.message.contains("isn't allowed"), "{}", e.message);
     assert_eq!(fake.held().asked(&url), 1);
     // What could be read before stays, without a claim that it is all there is.
-    all(&a, ANNS);
-    for n in 0..150 {
-        fake.held().post(TRIO, ann(), now_ms() - 1000 + n, false, json!({ "content": "x" }));
-    }
-    fake.held().answers.push((format!("GET /channels/{TRIO}/messages?limit=100&before"), 403, no));
-    let w = until("the end", || Some(all(&a, TRIO)).filter(|w| w.older != Older::More));
+    let (fake, dir) = (club(), Dir::new());
+    fake.held().answers.push((format!("{url}?limit=100&before"), 403, no));
+    let (a, _heard) = signed_in(&fake, &dir);
+    let w = until("the end", || Some(all(&a, GENERAL)).filter(|w| w.older != Older::More));
     assert_eq!((w.messages.len(), w.older), (100, Older::Gone));
 }
 
 #[test]
-fn someone_unfriended_meanwhile_is_no_friend() {
-    let (fake, dir) = (home(), Dir::new());
-    let (a, _heard) = at_home(&fake, &dir);
-    a.leave(BOT, ANNS).unwrap();
-    fake.held().unfriended = true;
-    fake.cut(false);
-    until("again", || (fake.held().identified == 2).then_some(()));
-    fake.held().says(GENERAL, "after");
-    until("taken in", || texts(&all(&a, GENERAL)).contains(&"after".into()).then_some(()));
-    until("no friend", || a.open_chat(BOT, "ann").is_err_and(|e| e.code == Code::NotPossible).then_some(()));
-    assert_eq!(fake.held().asked("POST /users/@me/channels"), 0);
-}
-
-#[test]
-fn a_server_looked_at_is_watched_again_after_a_cut() {
-    let (fake, dir) = (home(), Dir::new());
-    let (a, _heard) = at_home(&fake, &dir);
-    let watched = |n: usize| until("watched", || (fake.held().watched.len() == n).then_some(()));
-    all(&a, GENERAL);
-    watched(1);
-    fake.cut(true);
-    watched(2);
-    fake.cut(false);
-    until("again", || (fake.held().identified == 2).then_some(()));
-    all(&a, GENERAL);
-    watched(3);
+fn a_persons_account_from_before_is_deleted_without_asking_discord() {
+    let (fake, dir) = (club(), Dir::new());
+    let put = |name: &str, text: String| std::fs::write(dir.0.join(name), text).unwrap();
+    let me = json!({ "id": BOT, "username": "zoe", "global_name": "Zoe", "discriminator": "0" });
+    put("account.json", json!({ "user": me, "person": true, "application": "0", "token_in": "file" }).to_string());
+    put("state.json", json!({ "since": 1, "read": {}, "dms": [] }).to_string());
+    put("token", TOKEN.into());
+    let (a, _heard) = open(&fake, &dir);
+    let s = settled(&a);
+    assert!(s.account.is_none() && s.error.as_ref().unwrap().contains("Sign in with a bot instead"), "{s:?}");
+    assert_eq!(dir.text(), "");
+    assert!(a.accounts().unwrap().is_empty());
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(fake.held().requests.len(), 0);
+    // It is said once, and a bot can take its place.
+    drop(a);
+    let (a, _heard) = open(&fake, &dir);
+    assert!(a.settings().error.is_none());
+    a.sign_in(TOKEN).unwrap();
+    online(&a);
 }

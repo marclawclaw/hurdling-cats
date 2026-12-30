@@ -12,11 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Known {
     pub user: User,
-    /// A person's own account, not a bot.
-    #[serde(default)]
-    pub person: bool,
-    /// The application the bot belongs to, for the invite link. 0 for a person.
-    #[serde(default)]
+    /// The application the bot belongs to, for the invite link.
     pub application: Id,
     pub token_in: crate::secrets::TokenIn,
 }
@@ -24,12 +20,22 @@ pub struct Known {
 /// `state.json`.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Saved {
-    /// When the account was signed in: what is older counts as read.
+    /// When the bot was signed in: what is older counts as read.
     pub since: u64,
-    /// The newest message read, by channel or thread. Discord keeps this for a person, but not for a bot.
+    /// The newest message read, by channel or thread.
     pub read: BTreeMap<Id, Id>,
     /// Discord doesn't tell a bot which direct chats it has.
     pub dms: BTreeSet<Id>,
+}
+
+/// Whether `account.json` is of a person's own account, which earlier versions could sign in to.
+pub fn is_persons(path: &Path) -> bool {
+    #[derive(Deserialize)]
+    struct Whose {
+        #[serde(default)]
+        person: bool,
+    }
+    read::<Whose>(path).is_some_and(|w| w.person)
 }
 
 pub fn now_ms() -> u64 {

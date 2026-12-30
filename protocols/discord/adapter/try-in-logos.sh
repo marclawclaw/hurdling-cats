@@ -39,7 +39,7 @@ until_true "connected" '. == null' ask connect_adapter "\"$A\""
 until_true "known to the hub" "any(.[]; .module == \"$A\" and .state == \"running\" and .info.protocol == \"Discord\")" ask adapters
 
 echo "-- nobody else may ask"
-for call in provider_info accounts settings retry disconnect "sign_in x" "sign_in_as_person x" "conversations x" "threads x x"; do
+for call in provider_info accounts settings retry disconnect "sign_in x" "conversations x" "threads x x"; do
   # shellcheck disable=SC2086
   [[ $(call call $A $call | code) == not_allowed ]] || fail "logosctl may call $call"
 done
