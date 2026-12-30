@@ -196,6 +196,9 @@ END
     echo "- The Freenet adapter contains libraries under the LGPL: see \`hurdling_cats_freenet_module-LICENSE.txt\`. Its source, to build it with other versions of them, is \`hurdling_cats_freenet_module-$1-source.tar.xz\`. Whoever passes the adapter on has to pass both on too. Not made, supported or endorsed by the Freenet project."
     echo "- Freenet also needs \`freenet_node_module\`${everything:+, in \`dependencies\`,} from https://github.com/marclawclaw/freenet-logos-module$([[ $everything ]] || echo ", which is not included"). It contains Freenet's own program, under the AGPL-3.0, with its licence. Its README says where the source is."
   fi
+  if grep -q '^hurdling_cats_ratspeak_module ' <<<"$names"; then
+    echo "- Ratspeak also needs \`ratspeak_node_module\`${everything:+, in \`dependencies\`,} from https://github.com/marclawclaw/ratspeak-logos-module$([[ $everything ]] || echo ", which is not included"). It contains Ratspeak's own program, with its licences: **that package is for non-commercial use only**. Not made, supported or endorsed by the Ratspeak project."
+  fi
   echo "- What the packages contain by others, and its licences: \`THIRD-PARTY-LICENCES.txt\`."
   held=$(modules project | while read -r name dir _; do held_back "$dir" && echo "$name"; done | paste -sd' ' || true)
   [[ -z $held ]] || echo "- Not ready for a release${everything:+, but in here to be tried}: $held."

@@ -16,6 +16,7 @@ and Freenet.
 | Discord | Written, tested only against a stand-in. **As a bot**, not as you: Discord cancels logins to a person's account |
 | Signal | Written, tested only against a stand-in. See [its README](protocols/signal/README.md) first; AGPL-3.0 |
 | Freenet (River) | Works with nodes that only find each other. Not tried yet on the real Freenet. See [its README](protocols/freenet/README.md) first |
+| Ratspeak | Works between nodes on one computer. Not tried yet on a real Reticulum network. See [its README](protocols/ratspeak/README.md) first; its node is for non-commercial use only |
 
 - **Try it:** `./dogfood.sh --nightly` downloads the newest nightly build and starts it in a Basecamp of its own.
   `./dogfood.sh` builds this checkout instead. Open Hurdling Cats, press "Add account" and choose a protocol's
@@ -75,6 +76,16 @@ and Freenet.
 - You are somebody else in every room, with a key that is only here. After losing this profile, or leaving a room, you
   need a new invitation. If you made the room, nobody can manage it after that.
 
+## Before you use Ratspeak
+
+- Hurdling Cats runs a Ratspeak node of its own, in [ratspeak_node_module](https://github.com/marclawclaw/ratspeak-logos-module).
+  **That package is for non-commercial use only**, because of the licence of code in it.
+- You need a Reticulum server that the other person can reach too, or a shared local network. Whoever runs the server sees
+  your IP address, and when messages pass and to which address.
+- Whoever knows your address can write to you. Names are self-chosen, so compare addresses.
+- Your address belongs to a key that is only here, and there is no backup. After losing this profile, it is gone, and so
+  are the chats.
+
 ## Development
 
 - **Checks:** `./check.sh` runs what CI runs, and `./check.sh quick`, `rust` or `nix` a part of it. It needs Nix,
@@ -123,8 +134,8 @@ endorsed by Logos or the Institute of Free Technology. The project, including it
 functionality, is the sole responsibility of its contributor(s) and should not be attributed to Logos or the Institute
 of Free Technology.
 
-Nor is it made, reviewed or endorsed by Discord, Signal, the Matrix.org Foundation, Freenet, or anyone else whose network it
-connects to. Their names only say what it works with.
+Nor is it made, reviewed or endorsed by Discord, Signal, the Matrix.org Foundation, Freenet, Ratspeak, or anyone else whose network
+it connects to. Their names only say what it works with.
 
 You use it at your own risk. It comes without any warranty, as the licences say. What happens to your accounts,
 messages and keys is your responsibility, and so is keeping to the rules of the services you connect to.
@@ -136,3 +147,4 @@ messages and keys is your responsibility, and so is keeping to the rules of the 
 The exception is `protocols/signal/`, which is [AGPL-3.0](protocols/signal/LICENSE) only, because it is built on
 Signal's own library. Code by others keeps its own licence, such as the copy of `matrix-sdk` (Apache-2.0).
 The Freenet adapter contains libraries under the LGPL: see [its licence notice](protocols/freenet/LICENSE).
+The Ratspeak adapter has none of Ratspeak's code, but needs `ratspeak_node_module`, whose package is for non-commercial use only.

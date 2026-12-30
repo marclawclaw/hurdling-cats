@@ -1,0 +1,187 @@
+import QtQuick
+import QtTest
+
+import ".."
+
+TestCase {
+    id: test
+    name: "RatspeakSettings"
+    when: windowShown
+    width: 900
+    height: 1200
+    visible: true
+
+    property var bridge
+    property var app
+
+    // Stands in for Basecamp's `logos`, with the adapter behind it.
+    Component {
+        id: bridges
+        QtObject {
+            signal moduleEventReceived(string module, string event, var data)
+            signal intentRequested(string requestId, string intent, var params, string requesterName)
+            property var settings
+            property var refusal: null
+            property bool dead: false
+            property var calls: []
+            property var responses: []
+            property var requests: []
+            function onModuleEvent(module, event) { return true }
+            function callModuleAsync(module, method, args, done, timeout) {
+                if (method !== "settings")
+                    calls.push([method].concat(args))
+                if (dead)
+                    return done('{"error":"timeout"}')
+                var reply = method !== "settings" && refusal ? { error: { code: "invalid", message: refusal } }
+                          : { ok: method === "settings" ? settings : null }
+                done(JSON.stringify(JSON.stringify(reply)))
+            }
+            function request(intent, params, done) { requests.push({ intent: intent, params: params, done: done }) }
+            function respond(id, ok, data, error) { responses.push([id, ok, data, error]) }
+            function now(settings) {
+                this.settings = settings
+                moduleEventReceived("hurdling_cats_ratspeak_module", "settings_changed", null)
+            }
+        }
+    }
+    Component { id: apps; Main {} }
+
+    function some(more) {
+        return Object.assign({ state: { type: "online" }, open: true, name: "Alice", address: "9aa01f933354139349e4590a3d598331",
+                               connections: [{ name: "mesh.example.org:4242", state: "up" }], local: false, in_hub: false }, more)
+    }
+
+    function start(settings) {
+        bridge = createTemporaryObject(bridges, test, { settings: settings })
+        app = createTemporaryObject(apps, test, { bridge: bridge, width: test.width, height: test.height })
+        waitForRendering(app)
+    }
+
+    function shown(name, item) {
+        item = item || app
+        if (!item.visible)
+            return null
+        if (item.objectName === name)
+            return item
+        for (const child of item.children || []) {
+            const found = shown(name, child)
+            if (found)
+                return found
+        }
+        return null
+    }
+
+    function press(name) {
+        const button = shown(name)
+        verify(button, name)
+        verify(button.enabled, name + " is disabled")
+        button.clicked()
+        wait(0)
+    }
+
+    function test_from_a_name_to_a_connection() {
+        start(some({ state: { type: "attention", value: "Choose your name in Ratspeak Settings." }, open: false, name: "", address: "", connections: [] }))
+        compare(shown("state").text, "Choose your name to start")
+        verify(!shown("address"))
+        verify(!shown("server"))
+        verify(!shown("save").enabled)
+        shown("nickname").text = " Alice "
+        press("save")
+        compare(bridge.calls, [["set_name", "Alice"]])
+
+        bridge.now(some({ state: { type: "attention", value: "Add a connection in Ratspeak Settings." }, connections: [] }))
+        compare(shown("state").text, "Add a connection below")
+        compare(shown("address").text, "9aa01f933354139349e4590a3d598331")
+        verify(!shown("addConnection").enabled)
+        shown("server").text = "mesh.example.org"
+        bridge.refusal = "Give a server as host:port."
+        press("addConnection")
+        compare(shown("error").message, "Give a server as host:port.")
+        compare(shown("server").text, "mesh.example.org")
+        bridge.refusal = null
+        shown("server").text = "mesh.example.org:4242"
+        press("addConnection")
+        compare(bridge.calls[2], ["add_connection", "mesh.example.org:4242"])
+        compare(shown("server").text, "")
+        verify(!shown("error"))
+
+        bridge.now(some({ state: { type: "connecting" }, connections: [{ name: "mesh.example.org:4242", state: "connecting" }] }))
+        compare(shown("connection0").text, "mesh.example.org:4242")
+        compare(shown("connectionState0").text, "Connecting…")
+        bridge.now(some())
+        compare(shown("connectionState0").text, "Connected")
+        compare(shown("state").text, "Connected")
+    }
+
+    function test_connections_that_fail_can_be_removed() {
+        start(some({ state: { type: "offline", value: "None of the servers\u202e can be reached." },
+                     connections: [{ name: "a.example.org:1", state: "failing" }, { name: "b.example.org:2", state: "failing" }] }))
+        verify(shown("trouble").message.startsWith("None of the servers  can be reached."))
+        compare(shown("state").text, "No connection")
+        compare(shown("connectionState1").text, "Can't be reached")
+        press("removeConnection1")
+        compare(bridge.calls, [["remove_connection", "b.example.org:2"]])
+        bridge.now(some())
+        verify(!shown("trouble"))
+        verify(!shown("removeConnection1"))
+    }
+
+    function test_the_local_network_shows_what_the_adapter_says() {
+        start(some())
+        bridge.refusal = "This computer has no network."
+        mouseClick(shown("local"))
+        compare(bridge.calls, [["use_local_network", true]])
+        compare(shown("error").message, "This computer has no network.")
+        verify(!shown("local").checked)
+        bridge.now(some({ local: true }))
+        verify(shown("local").checked)
+    }
+
+    function test_connecting() {
+        start(some())
+        press("register")
+        compare(bridge.requests[0].intent, "chat.adapter.register")
+        compare(bridge.requests[0].params, { module: "hurdling_cats_ratspeak_module" })
+        bridge.requests[0].done({ ok: false, error: "cancelled" })
+        compare(shown("connected").text, "Not connected: you cancelled.")
+        bridge.now(some({ in_hub: true }))
+        verify(!shown("register"))
+        verify(shown("connected").text.startsWith("Hurdling Cats shows your Ratspeak chats."))
+    }
+
+    function test_typing_is_kept() {
+        start(some())
+        shown("nickname").text = "Al"
+        shown("server").text = "mesh"
+        bridge.now(some({ local: true }))
+        compare(shown("nickname").text, "Al")
+        compare(shown("server").text, "mesh")
+        bridge.now(some({ name: "Al" }))
+        verify(!shown("save").enabled)
+    }
+
+    function test_a_request_is_answered_by_the_person() {
+        start(some())
+        bridge.intentRequested("r1", "chat.account.add", {}, "Hurdling Cats")
+        verify(shown("adding").title.startsWith("Hurdling Cats asks"))
+        bridge.now(some())
+        compare(bridge.responses.length, 0)
+        bridge.intentRequested("r2", "chat.account.add", {}, "")
+        compare(bridge.responses, [["r1", false, null, "cancelled"]])
+        press("allow")
+        compare(bridge.responses[1], ["r2", true, { module: "hurdling_cats_ratspeak_module" }, ""])
+        verify(!shown("adding"))
+    }
+
+    function test_refusals_and_silence_show() {
+        start(some())
+        bridge.refusal = "No <b>name</b>\u202e."
+        shown("nickname").text = "x"
+        press("save")
+        compare(shown("error").message, "No <b>name</b> .")
+        compare(shown("error").messageItem.textFormat, Text.PlainText)
+        bridge.dead = true
+        app.refresh()
+        compare(shown("error").message, "The Ratspeak adapter is not answering.")
+    }
+}
