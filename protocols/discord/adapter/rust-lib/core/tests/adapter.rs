@@ -522,6 +522,8 @@ fn a_send_is_made_once_and_failures_show() {
 fn reactions_and_replies() {
     let (fake, dir) = (club(), Dir::new());
     let (a, _) = signed_in(&fake, &dir);
+    // The stand-in doesn't keep reactions, so a page still on its way would undo them.
+    warm(&a);
     let reactions = json!([{ "count": 2, "me": false, "emoji": { "id": "55", "name": "cat" } }, { "count": 1, "me": false, "emoji": { "id": null, "name": "👍" } }]);
     let id = fake.held().post(GENERAL, ann(), now_ms(), true, json!({ "content": "vote", "reactions": reactions }));
     let get = |id: &str| until("there", || all(&a, GENERAL).messages.into_iter().find(|m| m.key == id));
