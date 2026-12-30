@@ -30,7 +30,6 @@ Covered file: `ui/qml/HurdlingCats/Store.qml`
 Covered file: `ui/qml/HurdlingCats/MessageList.qml`
 Covered file: `hub/rust-lib/core/src/link.rs`
 Covered file: `hub/rust-lib/src/ipc.rs`
-Covered file: `protocols/discord/adapter/rust-lib/core/src/world.rs`
 Covered file: `protocols/freenet/adapter/rust-lib/core/src/adapter.rs`
 Covered file: `protocols/freenet/adapter/rust-lib/core/src/store.rs`
 Covered file: `protocols/logos/adapter/rust-lib/core/src/adapter.rs`
@@ -104,6 +103,6 @@ It takes for granted:
 It leaves out:
 
 - The hub or the UI stopping, and disconnecting an adapter and connecting it again.
-- Signing out and in again while the adapter runs. The Discord, Matrix and Signal adapters keep `requests` by sign-in, so they forget them then too.
+- Signing out and in again while the adapter runs. The Matrix and Signal adapters keep `requests` by sign-in, so they forget them then too.
 - Whether a message arrives at all, and what an adapter does with it afterwards: its own retries towards the network, and `Action::Retry`.
 - Refusals. The UI may say "Not sent" of a message whose first attempt did go out.

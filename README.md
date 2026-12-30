@@ -1,8 +1,7 @@
 # Hurdling Cats
 
-One chat app for many protocols, on Logos Basecamp. Direct chats and private groups of every protocol are in
-one list; Matrix spaces and Discord servers are in another. New groups can be made in Matrix, Logos Chat
-and Freenet.
+One chat app for privacy-focused and peer-to-peer messengers, on Logos Basecamp. Direct chats and private groups of
+every protocol are in one list; Matrix spaces are in another. New groups can be made in Matrix, Logos Chat and Freenet.
 
 > [!WARNING]
 > **Use at your own risk.** This is an early experiment that nobody has audited. It can lose messages, and it holds
@@ -13,7 +12,6 @@ and Freenet.
 |---|---|
 | Matrix | Works, on local test servers. Not tried yet with a real account |
 | Logos Chat | Works on `logos.dev` |
-| Discord | Written, tested only against a stand-in. **As a bot**, not as you: Discord cancels logins to a person's account |
 | Signal | Works with Signal's own mock server. Not tried yet with a real account. See [its README](protocols/signal/README.md) first; AGPL-3.0 |
 | Freenet (River) | Works with nodes that only find each other. Not tried yet on the real Freenet. See [its README](protocols/freenet/README.md) first |
 | Ratspeak | Works between nodes on one computer. Not tried yet on a real Reticulum network. See [its README](protocols/ratspeak/README.md) first; its node is for non-commercial use only |
@@ -41,13 +39,6 @@ and Freenet.
 - Images and files show as their name only. One account at a time.
 - To leave, use "Log out" in Matrix Settings. "Remove anyway" can leave the session open on the server.
 - Module names aren't signed in Basecamp, so any module you install could pose as Hurdling Cats.
-
-## Before you use Discord
-
-- Make an application with a bot at https://discord.com/developers, turn on its Message Content Intent, and paste
-  the bot's token in Discord Settings. The invite link there adds the bot to a server that you manage.
-- You see what the bot sees: the servers it is in and direct messages to it, not your own.
-- "Disconnect" deletes the token here. Only "Reset Token" on Discord's page makes it useless elsewhere.
 
 ## Before you use Logos Chat
 
@@ -134,7 +125,7 @@ endorsed by Logos or the Institute of Free Technology. The project, including it
 functionality, is the sole responsibility of its contributor(s) and should not be attributed to Logos or the Institute
 of Free Technology.
 
-Nor is it made, reviewed or endorsed by Discord, Signal, the Matrix.org Foundation, Freenet, Ratspeak, or anyone else whose network
+Nor is it made, reviewed or endorsed by Signal, the Matrix.org Foundation, Freenet, Ratspeak, or anyone else whose network
 it connects to. Their names only say what it works with.
 
 You use it at your own risk. It comes without any warranty, as the licences say. What happens to your accounts,

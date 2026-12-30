@@ -6,7 +6,7 @@
 #   ./check.sh self-test [check...]   whether the checks still catch deliberate mistakes in the code
 #   ./check.sh drift                  only what changed in the code
 #
-# The checks are ui, discord, logos, signal and matrix; without any, all of them. Works on a copy of the files as
+# The checks are ui, logos, signal and matrix; without any, all of them. Works on a copy of the files as
 # they are now, committed or not, in target/verify-read-by-person. LENGTH=<n> tries longer orders.
 # Exit status: 0 as expected, 1 a new way to break the rule, 2 a check itself is broken, 3 a known finding is gone.
 # Needs Nix, jq and Cargo. Takes about a minute, and the first time several, to build.
@@ -17,7 +17,7 @@ cd "$repo" || exit 2
 # shellcheck source=/dev/null
 source ci/lib.sh
 base=$repo/target/verify-read-by-person tree=$repo/target/verify-read-by-person/tree logs=$repo/target/verify-read-by-person/logs
-all=(ui discord logos signal matrix)
+all=(ui logos signal matrix)
 worst=0
 # A broken check outweighs a broken rule, and that outweighs a finding that is gone.
 result() {
@@ -62,17 +62,10 @@ copy() { # check
   made=$(mktemp)
   # shellcheck disable=SC2046
   while read -r file; do
-    # world.rs gets its own copy below.
-    [[ ! -e $file && ! -L $file || $1/$file == "discord/$core/src/world.rs" ]] || put "$file" "$tree/$1/$file" || return
+    [[ ! -e $file && ! -L $file ]] || put "$file" "$tree/$1/$file" || return
   done < <(git ls-files --cached --others --exclude-standard -- $(sources "$1"))
   case $1 in
     ui) cp "$from/tst_ui.qml" "$tree/ui/ui/tests/tst_read_by_person.qml" ;;
-    discord)
-      { cat "$core/src/world.rs"; printf '\n#[cfg(test)]\n#[path = "read_by_person.rs"]\nmod read_by_person;\n'; } >"$made"
-      put "$made" "$tree/discord/$core/src/world.rs"
-      put "$from/judge.rs" "$tree/discord/$core/src/judge.rs"
-      put "$from/discord.rs" "$tree/discord/$core/src/read_by_person.rs"
-      ;;
     matrix)
       put "$from/judge.rs" "$tree/matrix/experiments/matrix/tests/judge.rs"
       put "$from/matrix.rs" "$tree/matrix/experiments/matrix/tests/read_by_person.rs"
@@ -103,7 +96,6 @@ run() { # check
       cat "$logs"/ui.[0-9]
       return "$bad"
       ;;
-    discord) (in_core discord --release --lib) ;;
     matrix)
       # Built first, so that the server isn't kept waiting.
       (cd "$tree/matrix/experiments/matrix" && cargo test --quiet --locked --test read_by_person --no-run &&
@@ -183,11 +175,6 @@ mistakes() {
       # This one and "what is fetched is read" end like known findings, and must not pass for them.
       echo "opening reads|ui/qml/HurdlingCats/Timeline.qml|        loaded = true|        loaded = true; if (first) markRead(list.length - 1)"
       echo "half a second is enough|ui/qml/HurdlingCats/Store.qml|if (time - _sampled < 1000)|if (time - _sampled < 400)"
-      ;;
-    discord)
-      echo "what arrives is read|$core/world.rs|c.message_count += 1;|c.message_count += 1; self.saved.read.insert(home, m.id);"
-      echo "what is fetched is read|$core/world.rs|(t.fetched, t.complete) = (Some(era), end);|(t.fetched, t.complete) = (Some(era), end); if let Some(last) = t.held.keys().next_back().copied() { self.saved.read.insert(id, last); }"
-      echo "a bot reads past the message it was told|$core/world.rs|self.saved.read.insert(place.id, id);|self.saved.read.insert(place.id, Id(u64::MAX >> 1));"
       ;;
     logos) echo "reading counts until now|$core/adapter.rs|let at = found.map_or(0, \|m\| m.timestamp_ms);|let at = found.map_or(0, \|_\| now_ms());" ;;
     signal) echo "an edit makes it read|$core/chats.rs|\"UPDATE messages SET body = ? WHERE|\"UPDATE messages SET unread = 0, body = ? WHERE" ;;

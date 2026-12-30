@@ -154,7 +154,7 @@ pub enum Kind {
     Channel,
 }
 
-/// A named collection of channels, such as a Matrix space or a Discord server.
+/// A named collection of channels, such as a Matrix space.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Space {
     pub id: String,

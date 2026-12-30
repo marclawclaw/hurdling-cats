@@ -15,7 +15,6 @@ This is a set of tests with generated inputs, not a proof and not a model. No ve
 | Code | What it decides |
 |---|---|
 | `Timeline.qml`: `seen`, `unseen`, `markRead`, `paused`; `Store.qml`: `seen`, `markReadTo`, `markRead`, `_unmark`, `open`, `_attempt` | When the UI says `MarkRead` or takes the unread mark away, and up to which message |
-| Discord `world.rs`: `read_to`, `unread`, `slice`, `Action::MarkRead` | |
 | Logos `adapter.rs`: `unread`, `window`, `Action::MarkRead` | |
 | Signal `chats.rs`: `add`, `read_up_to`, `first_unread`, `summary`, `take`; `session.rs`: `window`, `Action::MarkRead` | |
 | Matrix `session.rs`: `still_unread`, `read_to`, `mark_read`, `tell_read` | |
@@ -24,7 +23,6 @@ Sync commit: `1affb001275707b2f53c84ad4d1cc6ad166a1e2b`
 
 Covered file: `ui/qml/HurdlingCats/Store.qml`
 Covered file: `ui/qml/HurdlingCats/Timeline.qml`
-Covered file: `protocols/discord/adapter/rust-lib/core/src/world.rs`
 Covered file: `protocols/logos/adapter/rust-lib/core/src/adapter.rs`
 Covered file: `protocols/signal/adapter/rust-lib/core/src/chats.rs`
 Covered file: `protocols/signal/adapter/rust-lib/core/src/session.rs`
@@ -34,7 +32,7 @@ Covered file: `protocols/matrix/adapter/rust-lib/core/src/session.rs`
 
 ```sh
 .claude/skills/verify-read-by-person/check.sh                 # everything, about a minute; several the first time
-.claude/skills/verify-read-by-person/check.sh discord ui      # only these; also logos, signal, matrix
+.claude/skills/verify-read-by-person/check.sh logos ui        # only these; also signal, matrix
 .claude/skills/verify-read-by-person/check.sh self-test       # after changing the checks; also takes names
 ```
 
@@ -62,7 +60,7 @@ The checks run the real code, so a change in how it handles a known event is see
 
 `check.sh` prints each order of events that breaks the rule and holds no shorter one with the same end, and what the code then says. The last event is when the message became read. Walk through them in the code.
 
-- **The stand-in did something the network never does,** or left out something the session always does: correct `checks/<adapter>.rs`. Two such mistakes were made while writing it: a fetch under way that was never answered, and a forum post whose first message never came.
+- **The stand-in did something the network never does,** or left out something the session always does: correct `checks/<adapter>.rs`. Mistakes of this kind were made while writing it, such as a fetch under way that was never answered.
 - **The checks looked too early** (Logos, Signal, Matrix): the result differs from run to run. Correct `settle` or `settled`.
 - **Otherwise it is a bug.** Report it to the user with the steps. Don't loosen `judge.rs`, and don't add it to `findings.tsv` to make the check pass unless the user has seen it.
 
@@ -76,8 +74,7 @@ All happen on the real code at the sync commit. None is fixed.
 4. **"Mark as read" also takes what arrives after the click.** `markRead` in `Store.qml` first asks the hub for the newest message, and marks that one.
 5. **Opening a chat takes its unread mark away at once,** without waiting for the second. The messages' own counts stay. Existing test: `test_opening_a_chat_marked_unread_takes_the_mark_away` expects it.
 6. **Logos compares times.** `adapter.rs` keeps the time of the last message read, so a message that arrives in the same millisecond, or after the computer's clock was set back, is never shown as new.
-7. Gone: it was seen only with a person's Discord account, which can't be signed in to any more. A bot's fetch is answered at once in this check, so a gap that lasts as long as the fetch isn't seen there.
-8. **Reading up to a message that moves.** An unsent message of yours is shown last. If another arrives before `MarkRead` with its key does, Discord and Logos count that one too. In Signal it takes a message that was sent earlier but arrives late, as it is put in between. The time in which this can happen is short.
+7. **Reading up to a message that moves.** An unsent message of yours is shown last. If another arrives before `MarkRead` with its key does, Logos counts that one too. In Signal it takes a message that was sent earlier but arrives late, as it is put in between. The time in which this can happen is short.
 
 ### When a finding is fixed
 
@@ -90,20 +87,19 @@ If the user decides that one is wanted, keep its line, and say so here.
 | Check | Real code | Stand-in | Events | Longest order |
 |---|---|---|---|---|
 | `ui` | `Store.qml`, `Timeline.qml` | the hub (`FakeBridge`) | 13, with automatic reading on and off | 4 |
-| `discord` | `world.rs` | Discord, in `discord.rs` | 12, in a direct chat, a channel, a thread and a forum | 5 |
 | `logos` | the adapter | chat_module, from the adapter's tests | 8, and a restart at any point | 4 |
 | `signal` | the adapter with its database | Signal's servers, from the adapter's tests | 12, and a restart at any point | 3 |
 | `matrix` | the adapter and the Matrix SDK | none: a throwaway Tuwunel server | 10, and a restart at any point | 2 |
 
 It takes for granted:
 
-- What the network does is what the stand-ins do. The Discord one was written from reading, and never compared with Discord.
+- What the network does is what the stand-ins do.
 - `MessageList.qml` tells the timeline rightly which message is the newest on screen. All above that one counts as seen, whether or not the person scrolled past it.
 
 It leaves out:
 
 - The hub. It passes `MarkRead` on as it is, and keeps its own unread marks (`act` and `mark_unread` in `hub/rust-lib/core/src/lib.rs`).
 - What counts as read from the start: messages from before the account was added. If the Logos adapter can't read its `state.json`, it starts over, and everything until then counts as read.
-- Encrypted rooms and threads in Matrix, groups in Signal, the thread pane in the UI, several chats influencing each other, disappearing messages, and Discord's permissions.
+- Encrypted rooms and threads in Matrix, groups in Signal, the thread pane in the UI, several chats influencing each other, and disappearing messages.
 - A new break in an order that also holds a known one with the same last event. It shows once the known one is fixed.
 - The opposite: messages that stay unread although they were read.

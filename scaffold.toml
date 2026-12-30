@@ -40,14 +40,6 @@ role = "dependency"
 flake = "git+file:.?dir=protocols/freenet/adapter#freenet_node_module-lgx"
 role = "dependency"
 
-[modules.hurdling_cats_discord_module]
-flake = "git+file:.?dir=protocols/discord/adapter#lgx"
-role = "project"
-
-[modules.hurdling_cats_discord_ui]
-flake = "git+file:.?dir=protocols/discord/settings#lgx"
-role = "project"
-
 [modules.hurdling_cats_freenet_module]
 flake = "git+file:.?dir=protocols/freenet/adapter#lgx"
 role = "project"

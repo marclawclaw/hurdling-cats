@@ -34,5 +34,5 @@ Preconditions:
 
 - Bob and Carol are plain accounts, not apps: they can't read encrypted messages, and Bob's own message isn't encrypted. That members can read what is written is what `./check.sh rust matrix` tests, with two adapters.
 - `app join` fails if there are two invitations to groups of that name, so it also shows that none was made twice.
-- Not driven: `offered`, as an account that can't make groups needs Discord or Signal, which aren't in any run. A test of the UI covers it: `test_a_group_is_made_with_the_people_typed`.
+- Not driven: `offered`, as an account that can't make groups needs Signal, which is only in runs of its own. A test of the UI covers it: `test_a_group_is_made_with_the_people_typed`.
 - Whether somebody may be invited depends on the group's rules. In a group where only moderators may, "Invite people…" isn't there for others.

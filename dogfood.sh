@@ -95,6 +95,8 @@ if [[ -d $profile/module_data && $now != "$before" ]]; then
   mkdir -m 700 "$profile.backup"
   tar -C "$profile" --exclude=./builds --exclude=./modules --exclude=./plugins --exclude=./logs -c . | tar -C "$profile.backup" -x
 fi
+# All of ours are installed anew, so that modules that Hurdling Cats no longer has are gone. Their data stays.
+rm -rf "$profile"/modules/hurdling_cats_* "$profile"/plugins/hurdling_cats_*
 for package in "${packages[@]}"; do
   "$lgpm" --modules-dir "$profile/modules" --ui-plugins-dir "$profile/plugins" --allow-unsigned --file "$package" install >/dev/null
 done

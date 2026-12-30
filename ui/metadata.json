@@ -4,7 +4,7 @@
   "version": "0.0.1",
   "type": "ui_qml",
   "category": "chat",
-  "description": "Chats from several protocols side by side",
+  "description": "Chats from privacy-focused and peer-to-peer messengers side by side",
   "view": "qml/Main.qml",
   "icon": "icons/hurdling_cats_ui.png",
   "dependencies": ["hurdling_cats_module"],
