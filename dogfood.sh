@@ -84,6 +84,7 @@ download() { # tag
 }
 if [[ $build ]]; then download "$build"; else compile; fi
 nix_build "$nixpkgs#noto-fonts-color-emoji" emoji
+nix_build "$nixpkgs#unifont^out" symbols
 stop_if_running
 
 now=${build:-checkout}
@@ -103,13 +104,15 @@ for old in "$out"/nightly-* "$out"/try-*; do
   [[ ! -d $old || ${old##*/} == "$now" || ${old##*/} == "$before" ]] || rm -rf "$old"
 done
 
-# Not every system has an emoji font, and Matrix shows emoji to compare when it verifies a device.
+# Not every system has an emoji font, and Matrix shows emoji to compare when it verifies a device. Nor do all have
+# the symbols that people put in names: Unifont has nearly every character, and is used where other fonts lack one.
 cat >"$profile/fonts.conf" <<EOF
 <?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
 <fontconfig>
   <include ignore_missing="yes">${FONTCONFIG_FILE:-/etc/fonts/fonts.conf}</include>
   <dir>$out/emoji/share/fonts</dir>
+  <dir>$out/symbols/share/fonts/opentype</dir>
 </fontconfig>
 EOF
 export FONTCONFIG_FILE=$profile/fonts.conf
