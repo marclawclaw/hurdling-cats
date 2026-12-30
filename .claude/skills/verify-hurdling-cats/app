@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Runs Hurdling Cats in a Basecamp of its own, on a display of its own, and uses it as a person would.
 
-  app build [logos|freenet|signal]   build what the working tree has (only files that git knows)
-  app start [logos|freenet|signal]   start from an empty profile; ready when Hurdling Cats' button is there
+  app build [logos|freenet|ratspeak|signal]  build what the working tree has (only files that git knows)
+  app start [logos|freenet|ratspeak|signal]  start from an empty profile; ready when Hurdling Cats' button is there
                                 "logos" adds Logos Chat, and a person on its public network: the peer
                                 "freenet" adds Freenet, on a network of two nodes that nobody else is in: the
                                 app's own, and one with a person who uses River's riverctl: the peer
+                                "ratspeak" adds Ratspeak, and a person at a node of their own, who takes connections
+                                at {node} and is reached at the address {peer}: the peer
                                 "signal" adds Signal, with the mock server that Signal Desktop's tests use, our
                                 own phone, and bob and carol, whom alice knows there
   app doctor                    is this run worth driving? Changes nothing
@@ -33,6 +35,7 @@
   app matrix <user> <method> <path> [json]   any other request to the homeserver as one of them
   app peer say <text>           the peer writes to us in Logos Chat, in the last chat they have with us
   app peer write <text>         the peer starts a new chat with us; needs our address, so connect first
+                                With Ratspeak, our address must be on screen, in its settings app
   app peer heard <text>         until the peer has this text from us, once
   app peer lacks <text>         the peer doesn't have it
   app peer joined <group>       until the peer is in that group: about two minutes
@@ -46,7 +49,9 @@
   app phone linked <n>          until the server knows so many linked devices of hers
   app reads <user> <text>       with Signal: they open this message of alice's, and their app says so
                                 there, `say <user> <text> [group]`, `heard`, `told` and `untold` are about Signal's bob and carol
-  app connect mock|matrix|logos|freenet|signal  add this account by the shortest way through the UI, as a precondition
+  app peer react <text> <emoji> with Ratspeak: the peer reacts to this message of ours
+  app peer away, app peer back  with Ratspeak: the peer's node stops, and starts again
+  app connect mock|matrix|logos|freenet|ratspeak|signal  add this account by the shortest way through the UI, as a precondition
   app restart                   quit Basecamp with Ctrl+Q and start it again on the same profile
   app follow <feature>          run every `app ...` in features/<feature>.md in order, until one fails
   app stop                      end everything this run started. The evidence stays
@@ -54,8 +59,8 @@
 A handle is an objectName, <objectName>=<its whole text>, text=<whole text>, has=<part of a text>, or
 row=<title>: a chat, space or channel in the list, with all it says and "(unread)" if it has the mark. Of
 several on screen, @2 at the end takes the second from the top. Only what is in view counts as on screen.
-{server} in any argument is the test homeserver's address, {peer} the peer's in Logos Chat, {node} the
-peer's Freenet node's. RUN=<name> names the run ("main" if not given): runs with different names don't touch each other.
+{server} in any argument is the test homeserver's address, {peer} the peer's in Logos Chat or Ratspeak, {node} the
+peer's Freenet or Ratspeak node's. RUN=<name> names the run ("main" if not given): runs with different names don't touch each other.
 """
 import base64, datetime, json, os, re, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 from pathlib import Path
@@ -76,7 +81,8 @@ LOGOS = {name: ("protocols/logos/adapter", f"{name}-lgx") for name in
 LOGOS_OURS = {"logos": ("protocols/logos/adapter", "lgx"), "logos_ui": ("protocols/logos/settings", "lgx")}
 FREENET = {"freenet_node_module": ("protocols/freenet/adapter", "freenet_node_module-lgx"), "freenet": ("protocols/freenet/adapter", "lgx"), "freenet_ui": ("protocols/freenet/settings", "lgx")}
 SIGNAL = {"signal": ("protocols/signal/adapter", "test-server-lgx"), "signal_ui": ("protocols/signal/settings", "lgx")}
-MORE = {"": {}, "logos": LOGOS | LOGOS_OURS, "freenet": FREENET, "signal": SIGNAL}  # What can be asked for besides PACKAGES.
+RATSPEAK = {"ratspeak_node_module": ("protocols/ratspeak/adapter", "ratspeak_node_module-lgx"), "ratspeak": ("protocols/ratspeak/adapter", "lgx"), "ratspeak_ui": ("protocols/ratspeak/settings", "lgx")}
+MORE = {"": {}, "logos": LOGOS | LOGOS_OURS, "freenet": FREENET, "ratspeak": RATSPEAK, "signal": SIGNAL}  # What can be asked for besides PACKAGES.
 NETWORK = "logos.dev"
 TOOLS = {"sway": "sway-unwrapped", "wtype": "wtype", "grim": "grim", "wf-recorder": "wf-recorder",
          "ffmpeg": "ffmpeg-headless^bin", "tuwunel": "matrix-tuwunel", "emoji": "noto-fonts-color-emoji",
@@ -322,6 +328,8 @@ def build(what=""):
     programs = ["--impure", "--argstr", "nixpkgs", nixpkgs, "--file", str(REPO / "experiments/freenet/programs.nix")]
     if what == "freenet":
         refs |= {"freenet-node": f"git+file://{REPO}?dir=protocols/freenet/adapter#freenet", "riverctl": "riverctl"}
+    if what == "ratspeak":
+        refs["ratspeak-programs"] = f"git+file://{REPO}?dir=protocols/ratspeak/adapter#ratspeak"
     print("Building. The first time takes a while: Basecamp and the Matrix SDK are compiled.", flush=True)
     jobs = {}
     for name, ref in refs.items():
@@ -395,6 +403,8 @@ def start(what=""):
             node_start(run, node_port)
         if what == "signal":
             phone_start(run)
+        if what == "ratspeak":
+            ratspeak_start(run, node_port)
         for name in PACKAGES | MORE[what]:
             package, = (BUILDS / name).glob("*.lgx")
             sh(exe("lgpm"), "--modules-dir", f"{root}/profile/modules", "--ui-plugins-dir", f"{root}/profile/plugins",
@@ -434,12 +444,12 @@ def doctor(run):
         bad += not good
         print(("ok   " if good else "BAD  ") + what + (f": {detail}" if detail else ""))
     procs = ours(run)
-    for name, pattern in ({"sway": "/sway ", "basecamp": "LogosBasecamp", "homeserver": "tuwunel "} | ({"node": "/freenet network "} if "node" in run else {}) | ({"phone": "phone.mjs"} if "signal" in run else {})).items():
+    for name, pattern in ({"sway": "/sway ", "basecamp": "LogosBasecamp", "homeserver": "tuwunel "} | ({"ratspeak": "/bin/ratspeakd "} if "ratspeak" in run else {"node": "/freenet network "} if "node" in run else {}) | ({"phone": "phone.mjs"} if "signal" in run else {})).items():
         n = [p for p, c in procs if re.search(pattern, c)]
         check(f"{name} runs", bool(n), f"pid {n[0]}" if n else f"see {run['evidence']}")
     check("built from this working tree", run["source"] == source(), run["source"])
     # The port must be listened on by a process of this run, not by someone else's Basecamp.
-    inodes = {l.split()[9] for t in ("tcp", "tcp6") if Path("/proc/net", t).exists() for l in Path("/proc/net", t).read_text().splitlines()[1:] if l.split()[1].endswith(f":{run['port']:04X}") and l.split()[3] == "0A"}
+    inodes = {l.split()[9] for t in Path("/proc/net").glob("tcp*") for l in t.read_text().splitlines()[1:] if l.split()[1].endswith(f":{run['port']:04X}") and l.split()[3] == "0A"}
     holders = [p for p, _ in procs for f in Path(f"/proc/{p}/fd").glob("*") if any(f"socket:[{i}]" == link(f) for i in inodes)]
     check("the inspector's port is ours", bool(holders), str(run["port"]))
     try:
@@ -762,11 +772,83 @@ def phone(run, what, *args):
         raise Failed("scan, group, write or linked")
 
 
-def peer(run, what, text=""):
+# --- Ratspeak: another person at a node of their own, with Ratspeak's own programs ----------------------
+
+def ratspeakctl(run, command, **arguments):
+    # No other computer is involved: the only connection is the one from the app's node to this one.
+    home = f"{run['root']}/ratspeak"
+    out = sh(str(BUILDS / "ratspeak-programs/bin/ratspeakctl"), "--data-dir", f"{home}/data", command, *([json.dumps(arguments)] if arguments else []), env=environment(run) | {"HOME": home}, timeout=30)
+    return json.loads(out) if command != "stop" else None
+
+
+def ratspeak_spawn(run):
+    home = f"{run['root']}/ratspeak"
+    spawn(run, "ratspeak", [str(BUILDS / "ratspeak-programs/bin/ratspeakd"), "--data-dir", f"{home}/data"], HOME=home)
+    def answers():
+        try:
+            return ratspeakctl(run, "api_setup_status")
+        except subprocess.SubprocessError:
+            return None
+    until("the peer's Ratspeak node doesn't answer; see ratspeak.log", answers, 30)
+
+
+def ratspeak_start(run, port):
+    Path(run["root"], "ratspeak").mkdir()
+    ratspeak_spawn(run)
+    address = ratspeakctl(run, "api_setup_create", displayName="Pia")["lxmf_hash"]
+    ratspeakctl(run, "api_setup_restart")
+    def listens():
+        try:
+            socket.create_connection(("127.0.0.1", port), 1).close()
+            return True
+        except OSError:
+            return False
+    def serve():
+        try:
+            ratspeakctl(run, "add_tcp_server", args={"name": "here", "listen_ip": "127.0.0.1", "listen_port": port})
+        except subprocess.SubprocessError:
+            pass  # Still starting with the new identity, or added already.
+        return listens()
+    until("the peer's Ratspeak node takes no connections", serve, 30)
+    run |= {"ratspeak": True, "peer": address, "node": f"127.0.0.1:{port}"}
+    save(run)
+
+
+def ratspeak_peer(run, what, text="", emoji=""):
+    def letters():
+        return [(c["hash"], m) for c in ratspeakctl(run, "api_lxmf_conversations") for m in ratspeakctl(run, "api_conversation", destHash=c["hash"])]
+    def got():
+        return [(them, m) for them, m in letters() if m["direction"] == "inbound" and m["content"] == text]
+    if what == "write":
+        ratspeakctl(run, "send_lxmf_message", args={"dest_hash": one(run, "address")["text"], "content": text})
+    elif what == "say":
+        chats = until("the peer has no chat with us", lambda: ratspeakctl(run, "api_lxmf_conversations"), 20)
+        ratspeakctl(run, "send_lxmf_message", args={"dest_hash": chats[0]["hash"], "content": text})
+    elif what == "heard":
+        until(f"the peer didn't get {text!r}", got, 90)
+        if (n := len(got())) > 1:
+            raise Failed(f"the peer got it {n} times")
+    elif what == "lacks":
+        if got():
+            raise Failed("the peer has it")
+    elif what == "react":
+        them, message = until(f"the peer didn't get {text!r}", got, 20)[0]
+        ratspeakctl(run, "send_reaction", args={"dest_hash": them, "message_id": message["id"], "emoji": emoji})
+    elif what == "away":
+        ratspeakctl(run, "stop")
+    elif what == "back":
+        ratspeak_spawn(run)
+    else:
+        raise Failed("with Ratspeak: write, say, heard, lacks, react, away or back")
+
+
+def peer(run, what, text="", *more):
+    if "ratspeak" in run:
+        return ratspeak_peer(run, what, text, *more)
     if "node" in run:
         return pia(run, what, text)
     if "peer" not in run:
-        raise Failed("this run has no peer. Start it with: app start logos, or app start freenet")
+        raise Failed("this run has no peer. Start it with: app start logos, freenet or ratspeak")
     def chats():
         return sorted((c for c in ask_peer(run, "list_conversations") if not c["history_only"]), key=lambda c: c["last_activity_ms"])
     def got():
@@ -829,6 +911,14 @@ def connect(run, which):
     if which == "freenet":
         one(run, "allow", 20)
         click(run, "allow")
+    if which == "ratspeak":
+        one(run, "nickname", 20)
+        fill(run, "nickname", "Alice")
+        click(run, "save")
+        one(run, "address", 30)
+        fill(run, "server", run["node"])
+        click(run, "addConnection")
+        click(run, "allow")
     one(run, "confirmYes", 120)
     click(run, "confirmYes")
     one(run, "chatsTab", 20)
@@ -889,7 +979,7 @@ def main():
     command, args = sys.argv[1], sys.argv[2:]
     if command in ("build", "start"):
         if len(args) > 1 or "".join(args) not in MORE:
-            raise Failed(f"app {command} [logos|freenet|signal]")
+            raise Failed(f"app {command} [logos|freenet|ratspeak|signal]")
         return globals()[command](*args)
     if command == "mouse":
         return mouse(*args)

@@ -1,0 +1,41 @@
+# Ratspeak
+
+A person adds Ratspeak, whose node comes with the app, chooses a name and a server, and gives somebody their address. They talk both ways, and all of it is there after a restart.
+
+## Sub-features
+
+- `add` makes an address, connects to a server, and adds the account.
+- `first` starts a chat with a pasted address, and refuses what is none.
+- `talk` sends a message, which the other person gets once, and shows theirs, with a reaction and an answer to a message.
+- `offline` sends to somebody who is away. It doesn't say "Delivered" until they have it, and they get it once.
+- `unread` marks a chat whose message nobody has looked at, and takes the mark away when it is opened.
+- `again` has the address, the chats and the server back after a restart, and goes on in them.
+
+## How to get to it (user POV)
+
+- Press "Add account" and choose Ratspeak, or open Ratspeak Settings from Basecamp's bar.
+- Write to somebody: paste their address under "New chat", with `+` or Ctrl+N.
+- Be written to: copy "Your address" in Ratspeak Settings, and give it to them.
+
+## Driving it with app
+
+Preconditions:
+
+- A run with Ratspeak: `build ratspeak`, then `start ratspeak`. It needs no network: the app's node has only the server that is typed here, which is the node of the peer, Pia.
+- No account is connected.
+
+- **Start the video.** `app film ratspeak`
+- **Choose a name.** Press "Add account" and choose Ratspeak: `app click sidebar.app.hurdling_cats_ui`, `app click firstAccount`, `app click text=hurdling_cats_ratspeak_ui`, `app wait adding`, `app wait state "Choose your name to start"`, `app shot settings`, `app click nickname`, `app type nickname Alice`, `app click save`, `app wait address "" 30`, `app wait state "Add a connection below"`.
+- **Connect to a server.** `app click server`, `app type server nonsense`, `app click addConnection`, `app wait error "Give a server as host:port"`, `app click server`, `app key ctrl+a`, `app type server {node}`, `app click addConnection`, `app wait state Connected`, `app wait connectionState0 Connected`, `app shot connected`.
+- **Add the account.** `app click allow`, `app wait confirmText "read and send in all Ratspeak chats"`, `app click confirmYes`, `app wait chatsTab`.
+- **Write first.** `app key ctrl+n`, `app click addressField`, `app type addressField nobody`, `app click startButton`, `app wait openError "Not a valid LXMF address"`, `app shot refused`, `app click addressField`, `app key ctrl+a`, `app type addressField {peer}`, `app click startButton`, `app gone startButton 30`, `app wait security "End-to-end encrypted"`, `app click messageField`, `app type messageField "Hello from Hurdling Cats"`, `app key Return`, `app peer heard "Hello from Hurdling Cats"`, `app wait sentState Delivered 60`, `app wait chatTitle Pia 60`, `app shot delivered`.
+- **Be answered.** `app peer say "Hello from Ratspeak"`, `app wait "text=Hello from Ratspeak"`, `app peer react "Hello from Hurdling Cats" 👍`, `app wait has=👍`, `app shot answered`.
+- **Write to somebody who is away.** `app peer away`, `app type messageField "Are you there?"`, `app key Return`, `app pause 8`, `app wait sentState !Delivered`, `app shot away`, `app peer back`, `app peer heard "Are you there?"`, `app wait sentState Delivered 90`, `app shot back`.
+- **Unread.** `app click sidebar.app.hurdling_cats_ratspeak_ui`, `app wait connected "Hurdling Cats shows your Ratspeak chats"`, `app peer say "Did you see this?"`, `app pause 3`, `app click sidebar.app.hurdling_cats_ui`, `app wait row=Pia "(unread)"`, `app shot unread`, `app wait "text=Did you see this?"`, `app wait row=Pia "!(unread)"`.
+- **Restart.** `app restart`, `app click sidebar.app.hurdling_cats_ui`, `app click row=Pia`, `app wait "text=Hello from Ratspeak"`, `app peer say "Still here?"`, `app wait "text=Still here?" "" 60`, `app click messageField`, `app type messageField "Still here"`, `app key Return`, `app peer heard "Still here"`, `app wait sentState Delivered 60`, `app shot again`.
+- **Proof.** End the video: `app cut`.
+
+## Gotchas
+
+- Both nodes are real ones, on one computer, and connected directly. Nothing here shows how messages travel over the real Reticulum.
+- `app peer heard` asks Pia's node, not the app.

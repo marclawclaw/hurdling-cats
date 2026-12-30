@@ -1,8 +1,8 @@
 # Hurdling Cats: plan
 
-A multi-protocol chat app for Basecamp. Status, 2026-12-30: the hub, the chat app and five adapters exist, on
-contract 0.4. Logos Chat works on `logos.dev`, Matrix on local servers, Freenet on nodes that only find each other, Signal
-with Signal's own mock server; Discord has only met a stand-in for its servers. How the chat app behaves is in [ui/DESIGN.md](ui/DESIGN.md).
+A multi-protocol chat app for Basecamp. Status, 2026-12-30: the hub, the chat app and six adapters exist, on
+contract 0.4. Logos Chat works on `logos.dev`, Matrix on local servers, Freenet on nodes that only find each other, Ratspeak between nodes on one computer,
+Signal with Signal's own mock server; Discord has only met a stand-in for its servers. How the chat app behaves is in [ui/DESIGN.md](ui/DESIGN.md).
 
 ## Goal
 
@@ -26,6 +26,7 @@ Not goals:
       +-- hurdling_cats_logos_module    ->  chat_module                 <--+
       +-- hurdling_cats_matrix_module   ->  matrix-rust-sdk             <--+
       +-- hurdling_cats_freenet_module  ->  freenet_node_module         <--+
+      +-- hurdling_cats_ratspeak_module ->  ratspeak_node_module        <--+
 ```
 
 The rule that makes this work: **share only what reading and writing chats needs. Everything else
@@ -221,6 +222,17 @@ as the other person. Next, the real Freenet.
   contract needs a release of ours.
 - **LGPL libraries.** The package goes out with their licences and its complete source, which `ci/release.sh` packs.
 
+### Ratspeak
+
+[`protocols/ratspeak`](protocols/ratspeak/README.md): private messages (LXMF) over Reticulum. Tested with real nodes on one
+computer and `ratspeakctl` as the other person. Next, a real Reticulum network and another LXMF app.
+
+- **The node does the work.** [`ratspeak_node_module`](https://github.com/marclawclaw/ratspeak-logos-module) runs it, and the
+  adapter speaks to its socket. None of Ratspeak's code is in the adapter.
+- **For non-commercial use only**, because of the licence of two crates in the node. Voice is left out: the licence of its
+  library allows no use outside Ratspeak.
+- **Sending twice is safe.** The node knows our id of each message, also after a restart.
+
 ### Later candidates
 
 Nostr, XMPP, SimpleX, Briar, Tox and Session. Nostr is probably the best fourth: mature Rust
@@ -251,6 +263,7 @@ Each one ends with something you can run.
 | **M5b** | **Written;** Signal holds a conversation with its mock server. Discord and Signal adapters and settings apps | Each holds a conversation with the real service |
 | **M6** | **Pipeline done**, nothing released. Packaging and first release | A clean Basecamp installs it from a catalogue |
 | **M7** | **Written**, and tried with real nodes that have no network. Freenet adapter and settings app | A River room works with **no chat UI change**. That is the test of the design |
+| **M8** | **Written**, and tried with real nodes on one computer. Ratspeak adapter and settings app | A chat works with Ratspeak and Sideband over a real Reticulum network |
 
 M3 and M4 can run in parallel after M1.
 

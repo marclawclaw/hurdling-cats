@@ -22,7 +22,7 @@ It does if it changes one of these. The names in the right column are steps in t
 | `Store.qml`: `coalesce`, `refreshAdapters`, `_setAdapters` | Reads the adapters, and counts the restarts it sees | `UiAsksForList`, `HubAnswersList`, `UiTakesList` |
 | `link.rs`: `tell`, `next`, `work`, `read_all`, `failed`, `publish` | How the hub notices a stop and says so | `HubIsTold`, `HubLooks`, `HubReads`, `HubPublishes` |
 | `link.rs`: `call`; `ipc.rs`: `ask`, `act`, `subscribe` | Passes a send on, and gives up after 5 seconds | `HubChecksSend`, `HubPassesSendOn`, `HubGivesUp` |
-| Adapters: `Action::Send` and `requests` (`outbox` in the Logos one, `answered` in the Freenet one, which remembers requests for good) | Takes a request once per run, under one lock | `AdapterTakes`, `AdapterAnswers`, `AdapterStops` |
+| Adapters: `Action::Send` and `requests` (`outbox` in the Logos one, `answered` in the Freenet one, which remembers requests for good; in the Ratspeak one the node remembers them, by an id made from the request) | Takes a request once per run, under one lock | `AdapterTakes`, `AdapterAnswers`, `AdapterStops` |
 
 Sync commit: `c4f41cc0db8902f3c34cb46d75477199209f9093`
 
@@ -35,6 +35,8 @@ Covered file: `protocols/freenet/adapter/rust-lib/core/src/adapter.rs`
 Covered file: `protocols/freenet/adapter/rust-lib/core/src/store.rs`
 Covered file: `protocols/logos/adapter/rust-lib/core/src/adapter.rs`
 Covered file: `protocols/matrix/adapter/rust-lib/core/src/session.rs`
+Covered file: `protocols/ratspeak/adapter/rust-lib/core/src/adapter.rs`
+Covered file: `protocols/ratspeak/adapter/rust-lib/core/src/node.rs`
 Covered file: `protocols/signal/adapter/rust-lib/core/src/session.rs`
 
 A new adapter belongs in this list.
