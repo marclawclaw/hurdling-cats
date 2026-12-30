@@ -68,6 +68,14 @@ role = "project"
 flake = "git+file:.?dir=hub#lgx"
 role = "project"
 
+[modules.hurdling_cats_ratspeak_module]
+flake = "git+file:.?dir=protocols/ratspeak/adapter#lgx"
+role = "project"
+
+[modules.hurdling_cats_ratspeak_ui]
+flake = "git+file:.?dir=protocols/ratspeak/settings#lgx"
+role = "project"
+
 [modules.hurdling_cats_signal_module]
 flake = "git+file:.?dir=protocols/signal/adapter#lgx"
 role = "project"
@@ -82,6 +90,10 @@ role = "project"
 
 [modules.membership_allocation_client_module]
 flake = "git+file:.?dir=protocols/logos/adapter#membership_allocation_client_module-lgx"
+role = "dependency"
+
+[modules.ratspeak_node_module]
+flake = "git+file:.?dir=protocols/ratspeak/adapter#ratspeak_node_module-lgx"
 role = "dependency"
 
 [modules.rln_lez_module]

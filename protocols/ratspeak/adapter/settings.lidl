@@ -1,0 +1,8 @@
+  ; For the settings app. These answer {"ok": null} once the node has taken it, or {"error": ..} with why not, and
+  ; `settings` shows how it goes.
+  method settings() -> tstr
+  method set_name(name: tstr) -> tstr
+  method add_connection(server: tstr) -> tstr
+  method remove_connection(name: tstr) -> tstr
+  method use_local_network(on: bool) -> tstr
+  event settings_changed()
