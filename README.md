@@ -84,6 +84,7 @@ Each night, if `main` has changed and its CI passed, the Nightly workflow publis
 before it is merged, start that workflow by hand on the branch. The last seven of each kind are kept.
 
 - `./dogfood.sh --list` shows them, `--nightly` takes the newest and `--build <tag>` a certain one. x86-64 Linux only.
+- They also have the adapters that `NO_RELEASE` keeps out of releases, so that they can be tried.
 - They bring everything but Basecamp, which is downloaded from Logos' release and checked against `ci/basecamp.sha256`.
   A new Basecamp means changing that file together with the pins in `scaffold.toml`.
 - When the build changes, your data is first copied to `<profile>.backup`. Going back to old data can break

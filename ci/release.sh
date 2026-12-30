@@ -18,7 +18,9 @@ test_only() { # directory
   case $1/ in protocols/mock/* | */test-ui/*) return 0 ;; esac
   [[ $(jq -r .category "$1/metadata.json") == test ]]
 }
-released() { modules project | while read -r name dir _; do held_back "$dir" || echo "$name $dir"; done; }
+# Set for nightly builds, which also have the adapters that aren't ready for a release.
+everything=
+released() { modules project | while read -r name dir _; do [[ -z $everything ]] && held_back "$dir" || echo "$name $dir"; done; }
 
 check() { # tag
   local version file name dir output listed bad=0
@@ -45,6 +47,7 @@ check() { # tag
 # Looks again, from the NO_RELEASE files that git has: none of their modules may be in what the command lists.
 no_held_back() { # command
   local file name listed bad=0
+  [[ -z $everything ]] || return 0
   listed=$("$@")
   while read -r file; do
     for name in $(git ls-files "$(cut -d/ -f1,2 <<<"$file")/*metadata.json" | xargs jq -r .name); do
@@ -90,21 +93,25 @@ build() { # directory
 # The modules of others come along, unlike in a release: nobody publishes these versions for a released Basecamp.
 nightly() { # directory
   local out name dir output package installer
+  everything=1
   build "$1"
   out=$(cd "$1" && pwd)
-  mkdir "$out/dependencies"
+  mkdir "$out/dependencies" "$out/source"
+  # To be published beside the rest, as nobody needs it to run the app.
+  mv "$out"/*-source.tar.xz "$out/source/"
   while read -r name dir output; do
     package=$(portable "$dir" "$output") || fail "$name: not one package"
     cp "$package" "$out/dependencies/$name.lgx"
   done < <(modules dependency)
   cp -r "$(nix build --accept-flake-config --no-link --print-out-paths "$(ours protocols/logos/adapter dependency-licences)")" "$out/dependencies/licences"
   installer=$(nix build --accept-flake-config --no-link --print-out-paths "github:logos-co/logos-package-manager/$(pinned lgpm)#cli-bundle-dir")
-  cp -rL "$installer" "$out/lgpm"
+  cp -r "$installer" "$out/lgpm"
+  [[ -z $(find "$out/lgpm" -lname '/*') ]] || fail "lgpm needs files outside its package"
   chmod -R u+w "$out/dependencies" "$out/lgpm"
   git rev-parse HEAD >"$out/COMMIT"
   # Read by dogfood.sh, so that a build brings the Basecamp it is for.
   cp ci/basecamp.sha256 "$out/BASECAMP"
-  (cd "$out" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum | sed 's|\./||' >SHA256SUMS)
+  (cd "$out" && find . -type f ! -name SHA256SUMS ! -path './source/*' -print0 | sort -z | xargs -0 sha256sum | sed 's|\./||' >SHA256SUMS)
 }
 
 # What the licences of the code in the packages ask for: the notices of every crate, and for an adapter
@@ -187,7 +194,7 @@ END
   fi
   echo "- What the packages contain by others, and its licences: \`THIRD-PARTY-LICENCES.txt\`."
   held=$(modules project | while read -r name dir _; do held_back "$dir" && echo "$name"; done | paste -sd' ' || true)
-  [[ -z $held ]] || echo "- Not released yet: $held."
+  [[ -z $held ]] || echo "- Not ready for a release${everything:+, but in here to be tried}: $held."
 }
 
 case ${1:-} in

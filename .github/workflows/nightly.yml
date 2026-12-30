@@ -65,7 +65,7 @@ jobs:
             extra-trusted-public-keys = public:zaDAOkd+E3cQyFm9J7qejQYd9HoLJc1SJvnk68hNWeI= ci:X+0FRwBzGnCKlopUJn2PR6xfiP2hnFAW90ruKaLumng=
             fallback = true
       - run: ci/release.sh nightly packages
-      - run: tar -C packages -czf hurdling-cats.tar.gz . && sha256sum hurdling-cats.tar.gz >hurdling-cats.tar.gz.sha256
+      - run: tar -C packages --exclude=./source -czf hurdling-cats.tar.gz . && sha256sum hurdling-cats.tar.gz >hurdling-cats.tar.gz.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nightly
@@ -73,6 +73,7 @@ jobs:
             hurdling-cats.tar.gz
             hurdling-cats.tar.gz.sha256
             packages/NOTES.md
+            packages/source/
           if-no-files-found: error
           retention-days: 3
 
@@ -102,7 +103,7 @@ jobs:
             cat packages/NOTES.md
           } >notes.md
           gh release create "$TAG" --prerelease --latest=false --target "$GITHUB_SHA" --title "$TAG" \
-            --notes-file notes.md hurdling-cats.tar.gz hurdling-cats.tar.gz.sha256
+            --notes-file notes.md hurdling-cats.tar.gz hurdling-cats.tar.gz.sha256 packages/source/*
       - name: Keep the last seven of each kind
         run: |
           for kind in nightly try; do
