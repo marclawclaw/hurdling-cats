@@ -71,6 +71,8 @@ impl<N: Node + Clone> Person<N> {
         let mut person = Self { adapter: None, dir, node: node.clone(), heard: Default::default() };
         person.start();
         person.set_nickname(nickname).unwrap();
+        // One that the person chose. Ours is tried by itself.
+        person.set_node("7509").unwrap();
         person
     }
 

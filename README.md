@@ -15,7 +15,7 @@ and Freenet.
 | Logos Chat | Works on `logos.dev` |
 | Discord | Written, tested only against a stand-in. As a bot, or **as yourself, which is against Discord's rules** and may cost you the account |
 | Signal | Written, tested only against a stand-in. See [its README](protocols/signal/README.md) first; AGPL-3.0 |
-| Freenet (River) | Works with a node that has no network. Not tried yet on the real Freenet. See [its README](protocols/freenet/README.md) first |
+| Freenet (River) | Works with nodes that only find each other. Not tried yet on the real Freenet. See [its README](protocols/freenet/README.md) first |
 
 - **Try it:** `./dogfood.sh --nightly` downloads the newest nightly build and starts it in a Basecamp of its own.
   `./dogfood.sh` builds this checkout instead. Open Hurdling Cats, press "Add account" and choose a protocol's
@@ -71,8 +71,9 @@ on Discord's page for a bot; for your own account, end the session under Setting
 
 ## Before you use Freenet
 
-- You need a Freenet node on this computer: get it from [freenet.org](https://freenet.org) and start it. Hurdling Cats
-  connects to it by itself, and shows River's rooms.
+- Hurdling Cats runs a Freenet node of its own, in [freenet_node_module](https://github.com/marclawclaw/freenet-logos-module),
+  while it shows River's rooms. It is part of the network then: it passes on and keeps other people's data, in up to 5 GB,
+  and the computers it connects to see your IP address. You can use another node on this computer instead.
 - An invitation lets in whoever uses it first, and whoever sees it can read the room with it. Send it to one person,
   privately. It can't be taken back.
 - Rooms you make are private: only members can read them. Freenet still shows anyone how many members a room has and when

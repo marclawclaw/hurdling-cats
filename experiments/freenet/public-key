@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+"""The public key of a Freenet node, from its data directory. Another node needs it to use this one as its gateway."""
+import pathlib, subprocess, sys
+
+private = pathlib.Path(sys.argv[1], "secrets/transport_keypair").read_text().strip()
+der = bytes.fromhex("302e020100300506032b656e04220420" + private)
+public = subprocess.run(["openssl", "pkey", "-inform", "DER", "-pubout", "-outform", "DER"], input=der, capture_output=True, check=True).stdout
+print(public[-32:].hex())

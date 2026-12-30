@@ -47,6 +47,9 @@ pub struct Session<N> {
     rooms: Mutex<BTreeMap<String, Arc<Open>>>,
     nick: Mutex<String>,
     state: Mutex<AccountState>,
+    /// The node that the person chose instead of ours.
+    chosen: Mutex<Option<String>>,
+    /// Where the node is. Empty while ours can't be used.
     address: watch::Sender<String>,
     /// The newest room contract we know of: its number, its hash.
     newest: Mutex<(u32, Generation)>,
@@ -84,7 +87,7 @@ fn said(fail: Fail) -> Error {
 }
 
 impl<N: Node> Session<N> {
-    pub fn open(store: Store, events: Arc<dyn Events>, node: Arc<N>, address: &str, nick: &str) -> Told<Arc<Self>> {
+    pub fn open(store: Store, events: Arc<dyn Events>, node: Arc<N>, chosen: Option<String>, nick: &str) -> Told<Arc<Self>> {
         let newest = match store.fact("newest")?.map(|f| serde_json::from_str(&f)) {
             Some(Ok(newest)) => newest,
             _ => (OURS, *GENERATION),
@@ -101,7 +104,8 @@ impl<N: Node> Session<N> {
             rooms: Mutex::new(rooms),
             nick: Mutex::new(nick.into()),
             state: Mutex::new(AccountState::Connecting),
-            address: watch::Sender::new(address.into()),
+            address: watch::Sender::new(chosen.clone().unwrap_or_default()),
+            chosen: Mutex::new(chosen),
             newest: Mutex::new(newest),
             joining: Default::default(),
             tasks: Default::default(),
@@ -144,12 +148,23 @@ impl<N: Node> Session<N> {
         self.list().iter().for_each(|o| o.nudge.notify_one());
     }
 
-    pub fn address(&self) -> String {
-        self.address.borrow().clone()
+    pub fn chosen(&self) -> Option<String> {
+        self.chosen.lock().unwrap().clone()
+    }
+
+    pub fn choose(&self, node: Option<String>) {
+        if let Some(address) = &node {
+            self.set_address(address);
+        }
+        *self.chosen.lock().unwrap() = node;
     }
 
     pub fn set_address(&self, address: &str) {
-        self.address.send_replace(address.into());
+        self.address.send_if_modified(|held| {
+            let other = held != address;
+            address.clone_into(held);
+            other
+        });
     }
 
     // What a person does.
@@ -181,7 +196,7 @@ impl<N: Node> Session<N> {
         let mut room = Room::create(name, &self.nick()).map_err(|e| Error::new(Code::Invalid, e))?;
         // A room that nobody could be invited to is no use, so the node has to have it first.
         let put = async {
-            let mut link = self.connect().await?;
+            let mut link = self.reach().await?;
             let whole = room.whole().map_err(Fail::Refused)?;
             link.put(CONTRACT, room.parameters(), whole).await
         };
@@ -203,7 +218,7 @@ impl<N: Node> Session<N> {
             return Ok(id);
         }
         let look = async {
-            let mut link = self.connect().await?;
+            let mut link = self.reach().await?;
             for generation in std::iter::once(&*GENERATION).chain(room::earlier()) {
                 if let Some(state) = read(&mut link, &invitation.room, generation).await? {
                     return Ok(Some((state, *generation)));
@@ -278,7 +293,16 @@ impl<N: Node> Session<N> {
 
     async fn connect(&self) -> Result<N::Link, Fail> {
         let address = self.address.borrow().clone();
+        if address.is_empty() {
+            return Err(Fail::Silent);
+        }
         self.node.connect(&address).await
+    }
+
+    /// Waits for our own node to be there, as it may just have been started.
+    async fn reach(&self) -> Result<N::Link, Fail> {
+        let _ = self.address.subscribe().wait_for(|a| !a.is_empty()).await;
+        self.connect().await
     }
 
     fn follow(self: &Arc<Self>, open: Arc<Open>) {

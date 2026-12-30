@@ -4,8 +4,8 @@
   app build [logos|freenet]     build what the working tree has (only files that git knows)
   app start [logos|freenet]     start from an empty profile; ready when Hurdling Cats' button is there
                                 "logos" adds Logos Chat, and a person on its public network: the peer
-                                "freenet" adds Freenet, a node of the run's own that has no network, and a
-                                person on the same node who uses River's riverctl: the peer
+                                "freenet" adds Freenet, on a network of two nodes that nobody else is in: the
+                                app's own, and one with a person who uses River's riverctl: the peer
   app doctor                    is this run worth driving? Changes nothing
   app film <feature>            start the video; the next screenshots belong to this feature
   app cut                       end the video, check it, and make a sheet of stills from it
@@ -46,7 +46,7 @@ A handle is an objectName, <objectName>=<its whole text>, text=<whole text>, has
 row=<title>: a chat, space or channel in the list, with all it says and "(unread)" if it has the mark. Of
 several on screen, @2 at the end takes the second from the top. Only what is in view counts as on screen.
 {server} in any argument is the test homeserver's address, {peer} the peer's in Logos Chat, {node} the
-Freenet node's. RUN=<name> names the run ("main" if not given): runs with different names don't touch each other.
+peer's Freenet node's. RUN=<name> names the run ("main" if not given): runs with different names don't touch each other.
 """
 import base64, datetime, json, os, re, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 from pathlib import Path
@@ -65,7 +65,7 @@ PACKAGES = {  # name: directory, output
 LOGOS = {name: ("protocols/logos/adapter", f"{name}-lgx") for name in
          ("chat_module", "delivery_module", "rln_module", "rln_lez_module", "membership_allocation_client_module")}
 LOGOS_OURS = {"logos": ("protocols/logos/adapter", "lgx"), "logos_ui": ("protocols/logos/settings", "lgx")}
-FREENET = {"freenet": ("protocols/freenet/adapter", "lgx"), "freenet_ui": ("protocols/freenet/settings", "lgx")}
+FREENET = {"freenet_node_module": ("protocols/freenet/adapter", "freenet_node_module-lgx"), "freenet": ("protocols/freenet/adapter", "lgx"), "freenet_ui": ("protocols/freenet/settings", "lgx")}
 MORE = {"": {}, "logos": LOGOS | LOGOS_OURS, "freenet": FREENET}  # What can be asked for besides PACKAGES.
 NETWORK = "logos.dev"
 TOOLS = {"sway": "sway-unwrapped", "wtype": "wtype", "grim": "grim", "wf-recorder": "wf-recorder",
@@ -299,12 +299,12 @@ def build(what=""):
     refs |= {name: f"{nixpkgs}#{attribute}" for name, attribute in TOOLS.items()}
     programs = ["--impure", "--argstr", "nixpkgs", nixpkgs, "--file", str(REPO / "experiments/freenet/programs.nix")]
     if what == "freenet":
-        refs |= {"freenet-node": "node", "riverctl": "riverctl"}
+        refs |= {"freenet-node": f"git+file://{REPO}?dir=protocols/freenet/adapter#freenet", "riverctl": "riverctl"}
     print("Building. The first time takes a while: Basecamp and the Matrix SDK are compiled.", flush=True)
     jobs = {}
     for name, ref in refs.items():
         out = open(BUILDS / f"{name}.log", "w")
-        arguments = [*programs, ref] if ref == name.removeprefix("freenet-") else [ref]
+        arguments = [*programs, ref] if ref == "riverctl" else [ref]
         jobs[name] = subprocess.Popen(["nix", "build", "--accept-flake-config", *arguments, "-o", str(BUILDS / name)], stdout=out, stderr=out)
     bad = [name for name, job in jobs.items() if job.wait()]
     if bad:
@@ -408,7 +408,7 @@ def doctor(run):
         bad += not good
         print(("ok   " if good else "BAD  ") + what + (f": {detail}" if detail else ""))
     procs = ours(run)
-    for name, pattern in ({"sway": "/sway ", "basecamp": "LogosBasecamp", "homeserver": "tuwunel "} | ({"node": "/freenet local "} if "node" in run else {})).items():
+    for name, pattern in ({"sway": "/sway ", "basecamp": "LogosBasecamp", "homeserver": "tuwunel "} | ({"node": "/freenet network "} if "node" in run else {})).items():
         n = [p for p, c in procs if re.search(pattern, c)]
         check(f"{name} runs", bool(n), f"pid {n[0]}" if n else f"see {run['evidence']}")
     check("built from this working tree", run["source"] == source(), run["source"])
@@ -610,15 +610,22 @@ def peer_start(run):
 # --- Freenet: a node of the run's own, and another person on it with River's riverctl ------------------
 
 def node_start(run, port):
-    """In local mode a node has no network at all: it only answers programs on this computer."""
+    """The peer's node, and what the app's own has to know to find it. Neither knows any other, nor asks for one."""
     home = Path(run["root"], "freenet")
     places = [a for flag in ("config", "data", "log") for a in (f"--{flag}-dir", f"{home}/{flag}")]
     for d in ("config", "data", "log", "pia"):
         (home / d).mkdir(parents=True)
     run["node"] = f"127.0.0.1:{port}"
-    spawn(run, "node", [str(BUILDS / "freenet-node/bin/freenet"), "local", "--ws-api-address", "127.0.0.1", "--ws-api-port", str(port),
-                        "--telemetry-enabled=false", "--disable-auto-update", *places], HOME=str(home))
+    alone = ["--skip-load-from-network", "--network-address", "127.0.0.1"]
+    spawn(run, "node", [str(BUILDS / "freenet-node/bin/freenet"), "network", "--ws-api-address", "127.0.0.1", "--ws-api-port", str(port),
+                        "--telemetry-enabled=false", "--disable-auto-update", *alone, "--is-gateway", "--network-port", str(port),
+                        "--public-network-address", "127.0.0.1", "--public-network-port", str(port), *places], HOME=str(home))
     until("the Freenet node doesn't start; see node.log", lambda: socket.create_connection(("127.0.0.1", port), 1).close() is None, 30)
+    key = sh(str(REPO / "experiments/freenet/public-key"), f"{home}/data").strip()
+    # Before Basecamp starts, so that the app's node can never look for the real Freenet. Logos takes the directory it finds.
+    ours = Path(run["root"], "profile/module_data/freenet_node_module/verify")
+    ours.mkdir(parents=True, mode=0o700)
+    (ours / "test-arguments").write_text("\n".join([*alone, "--gateway", f"{run['node']},{key}"]))
 
 
 def riverctl(run, *args):
@@ -715,20 +722,11 @@ def connect(run, which):
         one(run, "start", 20)
         click(run, "start")
     if which == "freenet":
-        node_set(run)
+        one(run, "allow", 20)
         click(run, "allow")
     one(run, "confirmYes", 120)
     click(run, "confirmYes")
     one(run, "chatsTab", 20)
-
-
-def node_set(run):
-    one(run, "node", 20)
-    click(run, "node")
-    key(run, "ctrl+a")
-    typing(run, "node", run["node"])
-    click(run, "save")
-    until("the settings app doesn't connect to the node", lambda: "Connected" in one(run, "state")["text"], 20)
 
 
 def fill(run, handle, text):
