@@ -1,5 +1,5 @@
 //! What goes to and comes from Signal's servers, and nothing else, so that tests can put their own here.
-//! `Live` has never run against Signal.
+//! `Live` has run against Signal's mock server (see `../../../../test-server`), and never against Signal.
 
 use crate::translate::Timer;
 use futures_util::{Stream, future};

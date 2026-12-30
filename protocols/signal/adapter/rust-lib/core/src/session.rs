@@ -29,7 +29,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::Notify,
+    sync::{Notify, mpsc},
     time::{sleep, timeout},
 };
 
@@ -75,8 +75,6 @@ pub struct Session {
     /// Contact lists the phone sent, and whether each has them all. Fetched one after the other.
     lists: Mutex<Vec<(AttachmentPointer, bool)>>,
     listed: Notify,
-    /// Chats with a message in presage's store that couldn't be saved in ours. It is tried again at the next start.
-    stuck: Mutex<HashSet<Thread>>,
 }
 
 /// What presage's store knows of others, by service id and by conversation id.
@@ -157,7 +155,6 @@ impl Session {
             expiring: Notify::new(),
             lists: Mutex::default(),
             listed: Notify::new(),
-            stuck: Mutex::default(),
         });
         s.read_people(store).await;
         s.take_leftovers(store).await;
@@ -516,28 +513,36 @@ impl Session {
         loop {
             match line.receive().await {
                 Ok(mut arriving) => {
-                    while let Some(received) = arriving.next().await {
-                        match received {
-                            // Only now may we send: before, keys of others may still be under way.
-                            Received::QueueEmpty => {
-                                wait = RETRY;
-                                self.set_link(Link::Online);
-                                stale.notify_one();
-                                self.listed.notify_one();
-                            }
-                            Received::Content(content) => {
-                                let taken = self.take(&content, store, stale).await;
-                                if let Ok(thread) = Thread::try_from(&*content) {
-                                    if taken {
-                                        self.clear(store, &thread, sent_at(&content)).await;
-                                    } else {
-                                        self.stuck.lock().unwrap().insert(thread);
+                    let (tx, mut rx) = mpsc::unbounded_channel();
+                    // presage also uploads keys in this stream, with its store locked, and only while it is polled.
+                    // So it always is: what we do with a message needs the store too.
+                    let listen = async move {
+                        while let Some(received) = arriving.next().await {
+                            let _ = tx.send(received);
+                        }
+                    };
+                    let handle = async {
+                        while let Some(received) = rx.recv().await {
+                            match received {
+                                // Only now may we send: before, keys of others may still be under way.
+                                Received::QueueEmpty => {
+                                    wait = RETRY;
+                                    self.set_link(Link::Online);
+                                    stale.notify_one();
+                                    self.listed.notify_one();
+                                }
+                                Received::Content(content) => {
+                                    if self.take(&content, store, stale).await
+                                        && let Ok(thread) = Thread::try_from(&*content)
+                                    {
+                                        clear(store, &thread, sent_at(&content)).await;
                                     }
                                 }
+                                Received::DecryptionError(from) => self.undecryptable(from),
                             }
-                            Received::DecryptionError(from) => self.undecryptable(from),
                         }
-                    }
+                    };
+                    tokio::join!(listen, handle);
                     self.set_link(Link::Connecting);
                 }
                 Err(trouble) => {
@@ -626,17 +631,6 @@ impl Session {
         true
     }
 
-    /// Removes presage's copies in a chat: all of them, or if one there is not in our store yet, only the one sent at `ts`.
-    async fn clear(&self, store: &SqliteStore, thread: &Thread, ts: u64) {
-        let stuck = self.stuck.lock().unwrap().contains(thread);
-        let mut store = store.clone();
-        if stuck {
-            let _ = store.delete_message(thread, ts).await;
-        } else {
-            let _ = store.clear_thread(thread).await;
-        }
-    }
-
     /// Messages that had reached presage's store and not ours when the adapter stopped.
     async fn take_leftovers(&self, store: &SqliteStore) {
         let mut threads: Vec<Thread> = Vec::new();
@@ -659,12 +653,10 @@ impl Session {
             for content in left.rev().flatten() {
                 if self.take(&content, store, &stale).await {
                     taken.push(sent_at(&content));
-                } else {
-                    self.stuck.lock().unwrap().insert(thread.clone());
                 }
             }
             for ts in taken {
-                self.clear(store, &thread, ts).await;
+                clear(store, &thread, ts).await;
             }
         }
     }
@@ -696,8 +688,13 @@ impl Session {
                 continue;
             };
             let to = self.thread(&chat);
+            let ts = match job {
+                Job::Message { ts } => ts,
+                Job::Edit { revision, .. } => revision,
+                _ => now_ms(),
+            };
             let done = match &to {
-                Some(to) => timeout(self.patience(&chat), self.carry_out(line, store, to, &chat, &job))
+                Some(to) => timeout(self.patience(&chat), self.carry_out(line, store, to, &chat, &job, ts))
                     .await
                     .unwrap_or_else(|_| Err(Trouble::Other("Signal didn't answer.".into()))),
                 None => Err(Trouble::NoSuchPerson),
@@ -714,12 +711,7 @@ impl Session {
                 sleep(RETRY).await;
             }
             if let Some(to) = &to {
-                let ts = match job {
-                    Job::Message { ts } => ts,
-                    Job::Edit { revision, .. } => revision,
-                    _ => 0,
-                };
-                self.clear(store, to, ts).await;
+                clear(store, to, ts).await;
             }
             self.changed(&chat);
         }
@@ -772,6 +764,7 @@ impl Session {
         to: &Thread,
         chat: &str,
         job: &Job,
+        at: u64,
     ) -> std::result::Result<(), Trouble> {
         let own = |ts: u64| self.own(ts);
         let held = |e: Error| Trouble::Other(e.message);
@@ -807,13 +800,13 @@ impl Session {
                 let target = self.chats.revision_before(chat, &own(*ts), *revision).map_err(held)?;
                 line.send(to, translate::edit(target, plain, *revision, timer, group).into(), *revision).await?;
             }
-            Job::Delete { ts, .. } => line.send(to, translate::delete(*ts).into(), now_ms()).await?,
+            Job::Delete { ts, .. } => line.send(to, translate::delete(*ts).into(), at).await?,
             Job::React { target, emoji, remove, .. } => {
-                line.send(to, translate::reaction(target, emoji.clone(), *remove).into(), now_ms()).await?
+                line.send(to, translate::reaction(target, emoji.clone(), *remove).into(), at).await?
             }
             Job::Read { messages } => {
                 let me = ServiceId::parse_from_service_id_string(&self.me.id).ok_or(Trouble::NoSuchPerson)?;
-                line.send(&Thread::Contact(me), translate::read_elsewhere(messages).into(), now_ms()).await?;
+                line.send(&Thread::Contact(me), translate::read_elsewhere(messages).into(), at).await?;
                 // A stranger learns that we read them only once we have answered.
                 let open = self.people.lock().unwrap().state(chat) == ConversationState::Joined;
                 if open && self.read_receipts() && (matches!(to, Thread::Group(_)) || self.chats.wrote_in(chat).map_err(held)?) {
@@ -821,7 +814,7 @@ impl Session {
                     messages.iter().for_each(|m| by_author.entry(&m.author).or_default().push(m.ts));
                     for (author, stamps) in by_author {
                         if let Some(author) = ServiceId::parse_from_service_id_string(author) {
-                            line.send(&Thread::Contact(author), translate::read_receipt(stamps).into(), now_ms()).await?;
+                            line.send(&Thread::Contact(author), translate::read_receipt(stamps).into(), at).await?;
                         }
                     }
                 }
@@ -998,6 +991,11 @@ impl Session {
 
 fn patience(members: usize) -> Duration {
     SEND + SEND_EACH * members as u32
+}
+
+/// Removes presage's copy of what was sent at `ts`. Never the whole chat: another may be there that ours doesn't have yet.
+async fn clear(store: &SqliteStore, thread: &Thread, ts: u64) {
+    let _ = store.clone().delete_message(thread, ts).await;
 }
 
 fn sent_at(content: &Content) -> u64 {
