@@ -80,13 +80,15 @@ done
 [[ $(set_up alice window "$(str "${address[alice]}")" '"x"' '""' 1 | code) == not_allowed ]] || fail "the settings app may read chats"
 
 echo "-- chat"
-chat=$(ok alice open_chat "$(str $A)" "$(str "${address[alice]}")" "$(str "${address[bob]}")" | jq -r 'if type == "object" then .conversation else . end')
-[[ $(say alice "$chat" "hello from the marmalade cat") ]]
+# A chat is named after the other person, so each side has its own name for it.
+chat_with_bob=$(ok alice open_chat "$(str $A)" "$(str "${address[alice]}")" "$(str "${address[bob]}")" | jq -r 'if type == "object" then .conversation else . end')
+[[ $(say alice "$chat_with_bob" "hello from the marmalade cat") ]]
+chat=p-${address[alice]}
 has_chat bob "$chat"; reads bob "$chat" "hello from the marmalade cat"
 [[ $(say bob "$chat" "hello from the tortoiseshell") ]]
-reads alice "$chat" "hello from the tortoiseshell"
+reads alice "$chat_with_bob" "hello from the tortoiseshell"
 until_true 10 "bob has one unread" "any(.[]; .place.conversation == \"$chat\" and .conversation.unread == 1)" chats bob
-dump alice "$chat"
+dump alice "$chat_with_bob"
 took
 
 if [[ ${GROUP:-} ]]; then
@@ -115,23 +117,26 @@ ctl bob daemon start --detach >/dev/null
 load bob
 online bob
 [[ $(set_up bob settings | jq -r .ok.address) == "${address[bob]}" ]] || fail "bob's address changed"
-until_true 30 "old chat is read-only" "any(.[]; .place.conversation == \"$chat\" and .conversation.state.type == \"ended\")" chats bob
-chats bob | jq -r ".ok[] | select(.place.conversation == \"$chat\") | .conversation.state.value"
+# The chat goes on, though chat_module ended its conversation, and says what bob misses until he writes.
+until_true 30 "bob's chat is back" "any(.[]; .place.conversation == \"$chat\" and .conversation.state.type == \"joined\")" chats bob
 reads bob "$chat" "hello from the marmalade cat"
-[[ $(ask bob act "$(place bob "$chat")" "$(message "too late")" | code) == not_possible ]] || fail "bob wrote into an old chat"
-# Alice is told nothing, and her old chat still looks fine.
-[[ $(say alice "$chat" "are you still there") ]]
-again=$(ok bob open_chat "$(str $A)" "$(str "${address[bob]}")" "$(str "${address[alice]}")" | jq -r 'if type == "object" then .conversation else . end')
-[[ $again != "$chat" ]] || fail "the old chat was offered again"
-[[ $(say bob "$again" "awake") ]]
-has_chat alice "$again"; reads alice "$again" "awake"
-[[ $(say alice "$again" "welcome back") ]]; reads bob "$again" "welcome back"
-found=$(ok alice open_chat "$(str $A)" "$(str "${address[alice]}")" "$(str "${address[bob]}")" | jq -r 'if type == "object" then .conversation else . end')
-[[ $found == "$again" ]] || fail "alice is offered the old chat"
-if window bob "$chat" | grep -q "are you still there" || window bob "$again" | grep -q "are you still there"; then
-  echo "   alice's message in the old chat arrived"
+notice() { until_true 30 "$1" "[.messages[] | select(.body.type == \"notice\")] | length == $2" window bob "$chat"; }
+notice "bob is told that he can't be reached" 1
+# Alice is told nothing, and her chat still looks fine.
+[[ $(say alice "$chat_with_bob" "are you still there") ]]
+[[ $(ok bob open_chat "$(str $A)" "$(str "${address[bob]}")" "$(str "${address[alice]}")" | jq -r 'if type == "object" then .conversation else . end') == "$chat" ]] ||
+  fail "bob is offered another chat with alice"
+[[ $(say bob "$chat" "awake") ]]
+reads alice "$chat_with_bob" "awake"
+notice "the notice goes away" 0
+[[ $(say alice "$chat_with_bob" "welcome back") ]]; reads bob "$chat" "welcome back"
+for who in alice bob; do
+  until_true 5 "$who has one chat with the other" '[.[] | select(.conversation.kind == "direct")] | length == 1' chats $who
+done
+if window bob "$chat" | grep -q "are you still there"; then
+  echo "   what alice wrote before bob did has arrived"
 else
-  echo "   alice's message in the old chat did not arrive"
+  echo "   what alice wrote before bob did has not arrived"
 fi
 took
 

@@ -156,7 +156,7 @@ are kept per chat and per thread while the app runs, never on disk.
 ended: the adapter's reason, and on an ended direct chat the button "Continue in a new chat".
 
 ## Ended chats
-A chat is ended when nothing new can ever arrive in it **[C3]**, as with every Logos chat after a restart. A read-only channel is not.
+A chat is ended when nothing new can ever arrive in it **[C3]**, as with a Logos group after a restart. A read-only channel is not.
 - **One row per person.** With an ended direct chat and no live one, the newest ended chat is that person's row, in its normal place, with "Ended" on line 2.
 - When a live chat with the same `peer` on the same account exists, the ended ones leave the list. At the start of the live chat a line links back: "Earlier
   chat, until Sun 23:51 · Open".
@@ -309,7 +309,7 @@ Same order in each, on one `LogosFormLayout` page with headings, so that the sec
 | Security | Is this device trusted; how messages are kept on this computer | Recovery key, verified or not, keyring warning; later emoji verification and device list | "Messages are kept here without real encryption." |
 | Privacy | What others learn from you | "Send read receipts" (on). Off sends private ones | Nothing yet: say that no read receipts exist |
 | Network | Where it connects | Homeserver | Network, with "Everyone you talk to must be on the same one." |
-| Limits | What will surprise you, in two or three sentences | Images show as names only; one account | Restarts end chats; if the other person restarted, what you send in the old chat is lost; shared with the Logos Chat app |
+| Limits | What will surprise you, in two or three sentences | Images show as names only; one account | After a restart, write first; restarts end groups; if the other person restarted, what you send is lost until they write; shared with the Logos Chat app |
 | Leave | Sign out, and what is lost | As now | "Delete all ended chats"; stopping the account |
 
 For later apps: **Discord** needs a choice of servers to show, and must say before sign-in what Discord's terms allow for other clients (check them when
