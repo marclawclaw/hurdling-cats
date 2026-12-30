@@ -68,8 +68,8 @@ The Spaces tab, then two pages of the same app under 600 wide:
 |   v Engineering          |     |   Matrix · Bob: @fry can  |   | ---------- New ---------- |
 |     *nix*                |     | a2a5fa09…989d60    13:20  |   | Carol @carol:example.org  |
 |   4 more to join       > |     | Earlier chats (12)      > |   | I can review              |
-| > Rust           Discord |     |---------------------------|   | [ Message Core dev…  ][>] |
-| > Rust            Matrix |     | ! Logos Chat: offline   > |   |                           |
+| > Rust            Matrix |     |---------------------------|   | [ Message Core dev…  ][>] |
+| > Nix             Matrix |     | ! Logos Chat: offline   > |   |                           |
 +--------------------------+     +---------------------------+   +---------------------------+
 ```
 
@@ -312,8 +312,7 @@ Same order in each, on one `LogosFormLayout` page with headings, so that the sec
 | Limits | What will surprise you, in two or three sentences | Images show as names only; one account | Restarts end chats; if the other person restarted, what you send in the old chat is lost; shared with the Logos Chat app |
 | Leave | Sign out, and what is lost | As now | "Delete all ended chats"; stopping the account |
 
-For later apps: **Discord** needs a choice of servers to show, and must say before sign-in what Discord's terms allow for other clients (check them when
-building). **Signal** needs linking by QR code, the linked device's name and safety numbers.
+For later apps: **Signal** needs linking by QR code, the linked device's name and safety numbers.
 
 ## Needed from the contract and the hub
 Contract:

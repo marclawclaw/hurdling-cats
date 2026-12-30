@@ -1,8 +1,8 @@
 # Hurdling Cats: plan
 
-A multi-protocol chat app for Basecamp. Status, 2026-12-28: the hub, the chat app and five adapters exist, on
-contract 0.4. Logos Chat works on `logos.dev`, Matrix on local servers, Freenet on nodes that only find each other; Discord and
-Signal have only met stand-ins for their servers. How the chat app behaves is in [ui/DESIGN.md](ui/DESIGN.md).
+A chat app for privacy-focused and peer-to-peer messengers, on Basecamp. Status, 2026-12-30: the hub, the chat app and
+four adapters exist, on contract 0.4. Logos Chat works on `logos.dev`, Matrix on local servers, Freenet on nodes that only find each
+other; Signal has only met a stand-in for its servers. How the chat app behaves is in [ui/DESIGN.md](ui/DESIGN.md).
 
 ## Goal
 
@@ -12,6 +12,8 @@ require changing the chat UI. Each protocol brings its own settings app.
 
 Not goals:
 
+- **Messengers that aren't about privacy.** A protocol belongs here if it encrypts end to end, or if people reach each other
+  without one company's servers in between. Discord was here for a while, and was taken out for this reason.
 - **Bridging.** Messages are never relayed from one protocol to another.
 - **A common encryption layer.** Each protocol keeps its own, and the UI says what it is.
 - Calls, and running a Matrix homeserver.
@@ -147,7 +149,7 @@ list, media, and any of it across module boundaries.
 - **Marking unread works everywhere.** Where a protocol can't, the hub remembers the mark, in its own file.
 - **An invitation link is a secret,** as whoever has it can use it. It is never logged, put in an error or saved by
   the UI. `open_chat` takes one where the protocol has them, and an account may then have no address of its own.
-- **A space is a named list of conversations,** in sections. It covers Matrix spaces and Discord servers.
+- **A space is a named list of conversations,** in sections. It covers Matrix spaces.
 - **Known gaps:** a joined space can't be left; "read by the other person" can't be told; a failed edit or
   deletion can't be shown on its message; threads have no name of their own.
 - **Stay at 0.x** until the Logos and Matrix adapters both work in Basecamp.
@@ -191,14 +193,6 @@ Its `HURDLING-CATS.md` says when to drop it.
   them, encrypted history looks broken on a new login.
 - **First version:** direct chats, rooms, text, replies, edits, reactions, deletions, images.
   Images are still to do.
-
-### Discord
-
-- **As a bot only.** Discord forbids programs to use a person's account. Signing in as the person was offered
-  for a while: on 2026-12-30 Discord took the token, and refused it eight seconds later, at the first request for
-  messages. Getting around that means passing for Discord's own app, which this doesn't do. So it shows the servers
-  the bot was invited to, not the person's own.
-- Servers are spaces, categories are sections, threads and forum posts are threads.
 
 ### Signal
 
@@ -248,7 +242,7 @@ Each one ends with something you can run.
 | **M3** | **Done**, with a headless second peer instead of a second Basecamp. Logos adapter and settings app | Two Basecamp profiles chat on `logos.dev`; a restart shows old chats as read-only |
 | **M4** | **Works on a local server; next, a real account.** Matrix adapter (sync, text, encryption) and settings app (login, verification by recovery key) | An encrypted room works both ways with Element, including after a restart |
 | **M5** | **Mostly done.** Matrix replies, edits, reactions, threads, spaces. Images and contract 1.0 are left | Every adapter passes conformance |
-| **M5b** | **Written.** Discord and Signal adapters and settings apps | Each holds a conversation with the real service |
+| **M5b** | **Written.** Signal adapter and settings app | It holds a conversation with the real service |
 | **M6** | **Pipeline done**, nothing released. Packaging and first release | A clean Basecamp installs it from a catalogue |
 | **M7** | **Written**, and tried with real nodes that have no network. Freenet adapter and settings app | A River room works with **no chat UI change**. That is the test of the design |
 

@@ -1,6 +1,6 @@
 # Spaces and threads
 
-Matrix spaces and Discord servers have a tab of their own, with their channels in sections. A thread opens beside the channel it belongs to, and answers go into the thread.
+Matrix spaces have a tab of their own, with their channels in sections. A thread opens beside the channel it belongs to, and answers go into the thread.
 
 ## Sub-features
 
@@ -34,6 +34,6 @@ Preconditions:
 ## Gotchas
 
 - Not driven yet: folding sections, and `join`.
-- The spaces are the mock's. That Matrix spaces and Discord servers arrive in this shape is what each adapter's own tests check.
+- The spaces are the mock's. That Matrix spaces arrive in this shape is what the Matrix adapter's own tests check.
 - In a narrow window the thread covers the channel. The run's display is wide enough for both.
 - With a thread open there are two of `messageField` and `sendButton`. `@1` and `@2` count from the top, then from the left, so check with `app see` when the layout changes.
