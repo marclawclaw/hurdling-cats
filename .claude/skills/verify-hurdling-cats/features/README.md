@@ -10,6 +10,7 @@ This directory is the maintained source for verifying what people do with Hurdli
 - The mock is an adapter that keeps made-up chats in memory: "Alice" (failed messages, one unread), "Cat herders" (450 messages), "Book club" (an invitation), "Old room" (closed), "Street party" (invites with links), and the space "Mock cat club".
 - Only the Logos Chat features need `build logos` and `start logos`. They need the internet, and take one to four minutes.
 - Only the Freenet feature needs `build freenet` and `start freenet`. They need no network once built; the first build takes some minutes.
+- Only the Ratspeak feature needs `build ratspeak` and `start ratspeak`. They need no network once built; the first build takes about ten minutes.
 - `app doctor` finds nothing wrong.
 - Never drive an instance that this run did not start, such as the person's own Basecamp.
 
@@ -50,6 +51,7 @@ Leave out how it is built. Never weaken a journey to make it pass: a journey tha
 - [After a restart](./restart.md): chats, history and sending after quitting, and bringing back an account that isn't running.
 - [Logos Chat](./logos-chat.md): starting an account, writing first, being written to, closed chats after a restart, going on in a new one.
 - [Freenet](./freenet.md): adding the account, another node, making a River room, inviting with a link, talking, taking an invitation, after a restart.
+- [Ratspeak](./ratspeak.md): making an address, a server, writing first, a reaction, somebody who is away, unread, after a restart.
 - [Matrix groups](./matrix-groups.md): making a group, an invite that fails, inviting later, talking.
 - [Invitation links](./invite-link.md): getting a link to a group, copying it, another one, a new chat from a pasted one that is refused.
 - [Logos Chat groups](./logos-groups.md): making a group with somebody, seeing them join, talking.
