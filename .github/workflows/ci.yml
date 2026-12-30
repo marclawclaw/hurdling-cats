@@ -98,3 +98,14 @@ jobs:
       - run: ./check.sh nix "$GROUP"
         env:
           GROUP: ${{ matrix.group }}
+
+  # The one check that main requires, as the names of the others depend on what changed.
+  passed:
+    needs: [quick, rust, nix]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: jq -e 'all(.[]; .result == "success" or .result == "skipped") and .quick.result == "success"' <<<"$NEEDS"
+        env:
+          NEEDS: ${{ toJSON(needs) }}

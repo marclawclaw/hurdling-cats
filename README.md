@@ -85,6 +85,7 @@ on Discord's page for a bot; for your own account, end the session under Setting
 
 - **Checks:** `./check.sh` runs what CI runs, and `./check.sh quick`, `rust` or `nix` a part of it. It needs Nix,
   Cargo, jq and shellcheck.
+- **Changes:** go to `main` by pull request only, once CI's `passed` check is green.
 - **Modules:** [`scaffold.toml`](scaffold.toml) is the one list of them. For a new adapter, add its module and its
   settings app there; `dogfood.sh`, `lgs`, CI and releases follow. The mocks are for tests and stay out.
 - **Two throwaway profiles:** `lgs basecamp setup` once, then `lgs basecamp install` and
