@@ -91,6 +91,8 @@ struct Timeline {
     complete: bool,
     /// Discord won't show the account what is older.
     hidden: bool,
+    /// Why Discord refused what was last asked for. What is older may exist all the same.
+    refused: Option<String>,
     loading: bool,
     /// What is held turned out to be old during a fetch, so that its answer may be too.
     outdated: bool,
@@ -696,6 +698,7 @@ impl World {
             return None;
         }
         t.loading = true;
+        t.refused = None;
         t.outdated = false;
         t.touched.clear();
         t.arrived.clear();
@@ -755,13 +758,13 @@ impl World {
         self.news(id);
     }
 
-    /// Discord refused, or couldn't be reached.
-    pub fn no_page(&mut self, id: Id, refused: bool) {
+    /// Discord refused, and why, or couldn't be reached. After a refusal it isn't asked again in this session.
+    pub fn no_page(&mut self, id: Id, refused: Option<String>) {
         let era = self.era;
         if let Some(t) = self.timelines.get_mut(&id) {
             t.loading = false;
-            if refused {
-                (t.fetched, t.complete) = (Some(era), true);
+            if refused.is_some() {
+                (t.fetched, t.complete, t.refused) = (Some(era), true, refused);
                 self.news(id);
             }
         }
@@ -1264,7 +1267,12 @@ impl World {
         let t = self.timelines.get(&place.id);
         let fresh = !place.exists || t.is_some_and(|t| t.fetched == Some(self.era));
         let complete = !place.exists || fresh && t.is_some_and(|t| t.complete);
-        let hidden = t.is_some_and(|t| t.hidden);
+        if let Some(why) = t.filter(|t| t.held.is_empty()).and_then(|t| t.refused.as_ref())
+            && !self.channels.get(&place.id).is_some_and(Channel::is_forum)
+        {
+            return (Err(Error::new(Code::Failed, format!("Discord didn't give the messages. {why}"))), !fresh);
+        }
+        let hidden = t.is_some_and(|t| t.hidden || t.refused.is_some());
         let start = end.saturating_sub(limit);
         let fetch = !fresh || start == 0 && !complete;
         if end == 0 && !complete {
