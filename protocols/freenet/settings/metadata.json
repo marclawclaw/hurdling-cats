@@ -4,7 +4,7 @@
   "version": "0.0.1",
   "type": "ui_qml",
   "category": "chat",
-  "description": "Connects Hurdling Cats to River rooms on your Freenet node",
+  "description": "Connects Hurdling Cats to River rooms on Freenet",
   "view": "Main.qml",
   "icon": "icon.png",
   "dependencies": ["hurdling_cats_freenet_module"],

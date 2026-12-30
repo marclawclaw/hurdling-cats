@@ -47,7 +47,7 @@ TestCase {
     Component { id: apps; Main {} }
 
     function some(more) {
-        return Object.assign({ state: { type: "online" }, open: true, node: "127.0.0.1:7509", nickname: "Member", key_in: "keyring",
+        return Object.assign({ state: { type: "online" }, open: true, node: "127.0.0.1:7509", own_node: null, nickname: "Member", key_in: "keyring",
                                outdated: false, rooms: 0, in_hub: false }, more)
     }
 
@@ -83,10 +83,33 @@ TestCase {
         wait(0)
     }
 
-    function test_without_a_node_it_says_where_to_get_one() {
+    function own(state, node) {
+        return some({ state: { type: state }, node: "", own_node: Object.assign({ state: "running", address: null, peers: null, problem: null }, node) })
+    }
+
+    function test_the_node_that_comes_with_it() {
+        start(own("connecting", { state: "stopped" }))
+        verify(!shown("noNode"))
+        compare(shown("node").text, "")
+        verify(!shown("save").enabled)
+        compare(shown("state").text, "Starts when Hurdling Cats shows your rooms")
+        bridge.now(own("connecting", { peers: 0 }))
+        compare(shown("state").text, "Connecting…")
+        bridge.now(own("online", { peers: 3 }))
+        compare(shown("state").text, "Connected to Freenet")
+        bridge.now(own("offline", { state: "starting", problem: "No way\u202e in." }))
+        compare(shown("state").text, "No connection")
+        compare(shown("noNode").title, "Freenet can't connect")
+        verify(shown("noNode").message.startsWith("No way  in."))
+    }
+
+    function test_another_node() {
         start(some({ state: { type: "offline", value: "No Freenet node answers at 127.0.0.1:7509." } }))
         verify(shown("noNode").title.includes("127.0.0.1:7509"))
-        verify(shown("noNode").message.includes("https://freenet.org"))
+        verify(shown("noNode").message.includes("clear its address"))
+        shown("node").text = ""
+        press("save")
+        compare(bridge.calls, [["set_node", ""]])
         compare(shown("state").text, "No connection")
         bridge.now(some())
         verify(!shown("noNode"))

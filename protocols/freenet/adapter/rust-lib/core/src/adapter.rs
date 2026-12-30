@@ -24,7 +24,6 @@ use std::{
 /// River knows no accounts: a person has a key in every room, and nothing joins them. So all rooms are in one here.
 pub const ACCOUNT: &str = "river";
 pub const SETTINGS_APP: &str = "hurdling_cats_freenet_ui";
-const DEFAULT_NODE: &str = "127.0.0.1:7509";
 /// What River calls people who chose no name.
 const DEFAULT_NICK: &str = "Member";
 /// The longest name that River's own rooms allow, in bytes.
@@ -45,6 +44,19 @@ struct Inner<N> {
     node: Arc<N>,
     phase: Mutex<Phase<N>>,
     hub_read: Mutex<Option<Instant>>,
+    own: Mutex<Option<OwnNode>>,
+}
+
+/// The node that comes with Hurdling Cats, as the module that runs it describes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnNode {
+    /// "stopped", "starting", "running" or "stopping".
+    pub state: String,
+    pub address: Option<String>,
+    /// How many other nodes it is connected to. With 0 it reaches nobody.
+    pub peers: Option<u32>,
+    /// Why it last ended by itself, until it has found others.
+    pub problem: Option<String>,
 }
 
 enum Phase<N> {
@@ -67,7 +79,10 @@ pub struct Settings {
     pub state: AccountState,
     /// Whether the files could be opened. The fields below are only known then.
     pub open: bool,
+    /// The person's own choice of a node, or empty for the one that comes with Hurdling Cats.
     pub node: String,
+    /// That one, unless the person chose another.
+    pub own_node: Option<OwnNode>,
     pub nickname: String,
     /// Where the key is.
     pub key_in: Option<KeyIn>,
@@ -107,6 +122,7 @@ impl<N: Node> Adapter<N> {
             node: Arc::new(node),
             phase: Mutex::new(Phase::Opening),
             hub_read: Mutex::new(None),
+            own: Mutex::new(None),
         });
         runtime.spawn(inner.clone().start());
         Ok(Self { inner, runtime: Some(runtime) })
@@ -141,6 +157,7 @@ impl<N: Node> Adapter<N> {
             state,
             open: false,
             node: String::new(),
+            own_node: None,
             nickname: String::new(),
             key_in: None,
             outdated: false,
@@ -151,9 +168,10 @@ impl<N: Node> Adapter<N> {
             Phase::Opening => shut(AccountState::Connecting),
             Phase::Shut(why) => shut(AccountState::Attention(why.clone())),
             Phase::In(s, key_in) => Settings {
-                state: s.state(),
+                state: self.inner.state(s),
                 open: true,
-                node: s.address(),
+                node: s.chosen().unwrap_or_default(),
+                own_node: if s.chosen().is_none() { self.inner.own.lock().unwrap().clone() } else { None },
                 nickname: s.nick(),
                 key_in: Some(*key_in),
                 outdated: s.outdated(),
@@ -163,13 +181,40 @@ impl<N: Node> Adapter<N> {
         }
     }
 
+    /// Uses the node at this address, or with an empty one that of Hurdling Cats.
     pub fn set_node(&self, typed: &str) -> Result<()> {
         let session = self.session(ACCOUNT)?;
-        let address = check_address(typed).map_err(invalid)?;
-        session.store.set_fact("node", &address)?;
-        session.set_address(&address);
+        let chosen = if typed.trim().is_empty() { None } else { Some(check_address(typed).map_err(invalid)?) };
+        session.store.set_fact("node", chosen.as_deref().unwrap_or_default())?;
+        session.choose(chosen);
+        self.inner.use_own(&session);
         self.inner.events.settings_changed();
+        self.inner.events.accounts_changed();
         Ok(())
+    }
+
+    /// Whether the node of Hurdling Cats should run: not before the person uses Freenet, as others see this computer then.
+    pub fn needs_own_node(&self) -> bool {
+        match &*self.inner.phase.lock().unwrap() {
+            Phase::In(s, _) => s.chosen().is_none() && (!s.list().is_empty() || self.inner.hub_read.lock().unwrap().is_some()),
+            _ => false,
+        }
+    }
+
+    /// What there is to know of that node now.
+    pub fn own_node(&self, now: OwnNode) {
+        {
+            let mut own = self.inner.own.lock().unwrap();
+            if own.as_ref() == Some(&now) {
+                return;
+            }
+            *own = Some(now);
+        }
+        if let Ok(session) = self.session(ACCOUNT) {
+            self.inner.use_own(&session);
+        }
+        self.inner.events.settings_changed();
+        self.inner.events.accounts_changed();
     }
 
     /// The name others see, in every room from now on.
@@ -218,6 +263,26 @@ impl<N: Node> Drop for Adapter<N> {
 }
 
 impl<N: Node> Inner<N> {
+    /// Connects to the node of Hurdling Cats where it is now, unless the person chose another. Not before it has found
+    /// others: it answers earlier, but what is written then would count as sent and be nowhere.
+    fn use_own(&self, session: &Session<N>) {
+        if session.chosen().is_none() {
+            let own = self.own.lock().unwrap().clone().filter(|o| o.peers > Some(0));
+            session.set_address(&own.and_then(|o| o.address).unwrap_or_default());
+        }
+    }
+
+    fn state(&self, session: &Session<N>) -> AccountState {
+        if session.chosen().is_some() {
+            return session.state();
+        }
+        match &*self.own.lock().unwrap() {
+            Some(OwnNode { peers: Some(1..), .. }) => session.state(),
+            Some(OwnNode { problem: Some(why), .. }) => AccountState::Offline(format!("The Freenet node can't connect. {why}")),
+            _ => AccountState::Connecting,
+        }
+    }
+
     async fn start(self: Arc<Self>) {
         let phase = match self.unlock().await {
             Ok((store, key_in)) => self.begin(store).map(|s| Phase::In(s, key_in)).unwrap_or_else(|e| Phase::Shut(e.message)),
@@ -250,9 +315,11 @@ impl<N: Node> Inner<N> {
     }
 
     fn begin(&self, store: Store) -> Result<Arc<Session<N>>> {
-        let address = store.fact("node")?.unwrap_or_else(|| DEFAULT_NODE.into());
+        let chosen = store.fact("node")?.filter(|n| !n.is_empty());
         let nick = store.fact("nickname")?.unwrap_or_else(|| DEFAULT_NICK.into());
-        Session::open(store, self.events.clone(), self.node.clone(), &address, &nick)
+        let session = Session::open(store, self.events.clone(), self.node.clone(), chosen, &nick)?;
+        self.use_own(&session);
+        Ok(session)
     }
 }
 
@@ -312,7 +379,7 @@ impl<N: Node> Provider for Adapter<N> {
         Ok(vec![match &*self.inner.phase.lock().unwrap() {
             Phase::Opening => account(None, AccountState::Connecting),
             Phase::Shut(why) => account(None, AccountState::Attention(why.clone())),
-            Phase::In(s, _) => account(Some(s.nick()), s.state()),
+            Phase::In(s, _) => account(Some(s.nick()), self.inner.state(s)),
         }])
     }
 

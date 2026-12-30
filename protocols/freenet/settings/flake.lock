@@ -1,7 +1,30 @@
 {
   "nodes": {
+    "freenet_node_module": {
+      "inputs": {
+        "logos-module-builder": [
+          "hurdling_cats_freenet_module",
+          "logos-module-builder"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798620621,
+        "narHash": "sha256-7zXF2TWed82HFrnbIiDRiVEJPuSQcsg+MOGPRxZ2+zg=",
+        "owner": "marclawclaw",
+        "repo": "freenet-logos-module",
+        "rev": "f2a2636daa168ccc40468e06bf0c4772564910ed",
+        "type": "github"
+      },
+      "original": {
+        "owner": "marclawclaw",
+        "repo": "freenet-logos-module",
+        "rev": "f2a2636daa168ccc40468e06bf0c4772564910ed",
+        "type": "github"
+      }
+    },
     "hurdling_cats_freenet_module": {
       "inputs": {
+        "freenet_node_module": "freenet_node_module",
         "logos-module-builder": [
           "logos-module-builder"
         ]

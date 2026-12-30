@@ -9,7 +9,7 @@
   "category": "chat",
   "description": "River, the chat of Freenet, for Hurdling Cats",
   "main": "hurdling_cats_freenet_module_plugin",
-  "dependencies": [],
+  "dependencies": [{ "name": "freenet_node_module", "version": "0.1.0" }],
   "codegen": { "rust": { "crate": "rust-lib" }, "lidl": "module.lidl" },
   "nix": {
     "packages": { "build": [], "runtime": [] },

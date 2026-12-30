@@ -28,6 +28,8 @@ Rectangle {
     readonly property bool ready: settings !== null && settings.open
     readonly property string node: ready ? clean(settings.node) : ""
     readonly property bool online: ready && settings.state.type === "online"
+    // The node that comes with Hurdling Cats, or null if the person chose another.
+    readonly property var ownNode: ready && settings.own_node ? settings.own_node : null
 
     // Text from the network: shown plain, on one line, and unable to reorder what is around it.
     function clean(text) {
@@ -207,16 +209,10 @@ Rectangle {
                     objectName: "noNode"
                     Layout.fillWidth: true
                     shown: root.ready && root.settings.state.type === "offline"
-                    title: "No Freenet node answers at " + root.node
-                    message: "Rooms are read and written through a Freenet node, a program that runs on this computer. "
-                             + "Install one from https://freenet.org and start it. This page then connects by itself."
-                    actions: [
-                        LogosLink {
-                            text: "freenet.org"
-                            href: "https://freenet.org"
-                            onActivated: url => Qt.openUrlExternally(url)
-                        }
-                    ]
+                    title: root.node === "" ? "Freenet can't connect" : "No Freenet node answers at " + root.node
+                    message: root.node !== "" ? "Start that node, or clear its address below and save, to use the one that comes with Hurdling Cats."
+                           : (root.ownNode && root.ownNode.problem ? root.clean(root.ownNode.problem) + "\n\n" : "")
+                             + "Hurdling Cats keeps trying."
                 }
 
                 Note {
@@ -246,8 +242,11 @@ Rectangle {
                         label: "State"
                         LogosText {
                             objectName: "state"
-                            text: !root.ready ? "" : root.online ? "Connected to your node"
-                                : root.settings.state.type === "connecting" ? "Connecting…" : "No connection"
+                            text: !root.ready ? ""
+                                : root.online ? (root.ownNode ? "Connected to Freenet" : "Connected to your node")
+                                : root.settings.state.type === "offline" ? "No connection"
+                                : root.ownNode && root.ownNode.state === "stopped" ? "Starts when Hurdling Cats shows your rooms"
+                                : "Connecting…"
                         }
                     }
                     LogosFormField {
@@ -263,13 +262,14 @@ Rectangle {
                         }
                     }
                     LogosFormField {
-                        label: "Address of your node"
-                        help: "Usually 127.0.0.1:7509. It has to be on this computer."
+                        label: "Another Freenet node"
+                        help: "Leave this empty to use the one that comes with Hurdling Cats. Another has to be on this "
+                              + "computer, such as 127.0.0.1:7509."
                         LogosTextField {
                             id: address
                             objectName: "node"
                             readonly property string known: root.node
-                            readonly property bool changed: text.trim() !== "" && text.trim() !== known
+                            readonly property bool changed: text.trim() !== known
                             onKnownChanged: text = known
                         }
                     }
@@ -297,7 +297,10 @@ Rectangle {
                 Note {
                     objectName: "limits"
                     visible: root.ready
-                    text: "An invitation lets in whoever uses it first, and whoever sees it can read the room with it. Send it "
+                    text: "Freenet has no servers: a program on this computer, the node, is part of the network while "
+                          + "Hurdling Cats shows your rooms. It passes on and keeps other people's data, in up to 5 GB, and "
+                          + "the computers it connects to see your IP address.\n\n"
+                          + "An invitation lets in whoever uses it first, and whoever sees it can read the room with it. Send it "
                           + "to one person, privately. It can't be taken back.\n\n"
                           + "Rooms you make are private: only their members can read them. Freenet still shows anyone how many "
                           + "members a room has and when they write. A public room can be read by anyone. The owner of a room "

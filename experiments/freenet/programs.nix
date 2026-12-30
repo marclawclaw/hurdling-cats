@@ -1,5 +1,5 @@
-# What the tests run Freenet with: `node`, the program freenet as it was released, and `riverctl`, River's own client.
-# Quick builds, as nothing here is about speed. Neither is ever shipped.
+# `riverctl`, River's own client, as the tests' other person. A quick build, as nothing here is about speed. It is never
+# shipped. The program freenet comes from protocols/freenet/adapter#freenet.
 { nixpkgs }:
 let
   pkgs = (builtins.getFlake nixpkgs).legacyPackages.${builtins.currentSystem};
@@ -12,18 +12,6 @@ let
     CARGO_PROFILE_RELEASE_DEBUG = "0";
   };
 in {
-  node = pkgs.rustPlatform.buildRustPackage (quick // {
-    pname = "freenet";
-    version = "1.0.0";
-    src = pkgs.fetchFromGitHub {
-      owner = "freenet";
-      repo = "freenet-core";
-      rev = "v1.0.0";
-      hash = "sha256-bPeYsGbKXSI7ZCOOUSv2MchdhOXanYsVKGk0h6cUcaw=";
-    };
-    cargoHash = "sha256-3TeaumWavosaMO3d1EWmUxNPzeGqe062ilvV92R2rgs=";
-    cargoBuildFlags = [ "-p" "freenet" "--bin" "freenet" ];
-  });
   riverctl = pkgs.rustPlatform.buildRustPackage (quick // rec {
     pname = "riverctl";
     version = "0.2.38";

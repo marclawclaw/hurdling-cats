@@ -1,12 +1,14 @@
 //! Freenet as a Logos module: `chat_provider` for the hub, and `settings.lidl` for the settings app.
 
+mod own_node;
+
 use hurdling_cats_interface::contract::{self, argument, Code, Error, Provider, Result};
 use hurdling_cats_freenet::{adapter::Adapter, node::Live, Events};
-use logos_rust_sdk::{current_caller, LogosCaller};
+use logos_rust_sdk::{current_caller, LogosCaller, Shutdown};
 use serde::Serialize;
 use std::{
     path::Path,
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/generated/provider_gen.rs"));
@@ -37,7 +39,7 @@ impl Events for Emit {
 }
 
 #[derive(Default)]
-struct Freenet(OnceLock<std::result::Result<Adapter<Live>, String>>);
+struct Freenet(Arc<own_node::Cell>);
 
 impl Freenet {
     fn answer<T: Serialize>(&self, callers: &[&str], f: impl FnOnce(&Adapter<Live>) -> Result<T>) -> String {
@@ -54,6 +56,11 @@ impl Freenet {
 impl HurdlingCatsFreenetModule for Freenet {
     fn on_context_ready(&self, ctx: &RustModuleContext) {
         let _ = self.0.set(Adapter::open(Path::new(&ctx.instance_persistence_path), Arc::new(Emit), Live));
+        own_node::look_after(Arc::downgrade(&self.0));
+    }
+
+    fn about_to_unload(&self) -> Shutdown {
+        own_node::let_go()
     }
 
     fn provider_info(&self) -> String {

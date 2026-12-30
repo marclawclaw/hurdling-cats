@@ -1,9 +1,16 @@
 {
   description = "Freenet for Hurdling Cats, and the stand-in for its settings app that tests call it through";
 
-  inputs.logos-module-builder.url = "github:logos-co/logos-module-builder/0.4.0";
+  inputs = {
+    logos-module-builder.url = "github:logos-co/logos-module-builder/0.4.0";
+    # The input's name is the dependency's name, which is how the builder finds it.
+    freenet_node_module = {
+      url = "github:marclawclaw/freenet-logos-module/f2a2636daa168ccc40468e06bf0c4772564910ed";
+      inputs.logos-module-builder.follows = "logos-module-builder";
+    };
+  };
 
-  outputs = inputs@{ logos-module-builder, ... }:
+  outputs = inputs@{ logos-module-builder, freenet_node_module, ... }:
     let
       nixpkgs = logos-module-builder.inputs.nixpkgs;
       # Only what is built, so that other changes to the repository don't rebuild it.
@@ -26,8 +33,16 @@
       '';
     in {
       packages = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ] (system:
-        let adapter = build system { src = source system; configFile = ./metadata.json; flakeInputs = inputs; }; in
+        let
+          adapter = build system { src = source system; configFile = ./metadata.json; flakeInputs = inputs; };
+          node = freenet_node_module.packages.${system};
+        in
         adapter // {
+          # What has to be installed beside the adapter.
+          freenet_node_module-lgx = node.lgx;
+          freenet_node_module-lgx-portable = node.lgx-portable;
+          # The program in it, for tests: bin/freenet.
+          freenet = nixpkgs.legacyPackages.${system}.runCommand "freenet" { } "mkdir -p $out/bin && tar -xzf ${node.freenet} -C $out/bin && chmod 755 $out/bin/freenet";
           test-ui-lgx = (build system {
             src = ./test-ui;
             configFile = ./test-ui/metadata.json;

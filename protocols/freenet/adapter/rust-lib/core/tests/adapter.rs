@@ -8,7 +8,7 @@ mod person;
 use fake::{AUTHOR, Fake, Public, noise, place};
 use freenet_migrate::pointer::{PointerFloor, PointerRecord, PointerResolver, pointer_signing_message};
 use hurdling_cats_freenet::{
-    adapter::ACCOUNT,
+    adapter::{ACCOUNT, OwnNode},
     interface::{conformance, contract::*, *},
     node::Node,
     room::{GENERATION, earlier},
@@ -461,4 +461,48 @@ fn quiet_rooms_stay_quiet() {
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(node.world().updates, before, "nothing is sent when nothing happens");
     assert_eq!((ann.told(), ben.told()), (vec![], vec![]));
+}
+
+#[test]
+fn our_own_node_runs_only_when_it_is_needed() {
+    let node = Fake::new();
+    let mut ann = Person::new(&node, "Ann");
+    assert!(!ann.needs_own_node(), "the person chose one");
+    ann.set_node("").unwrap();
+    assert!(!ann.needs_own_node(), "nobody uses Freenet yet");
+    ann.hub_reads();
+    assert!(ann.needs_own_node());
+
+    let state = |ann: &Person<Fake>| ann.accounts().unwrap()[0].state.clone();
+    let own = |peers| OwnNode { state: "running".into(), address: Some("127.0.0.1:41234".into()), peers: Some(peers), problem: None };
+    assert_eq!(state(&ann), AccountState::Connecting);
+    let why = Some("no gateway".to_string());
+    ann.own_node(OwnNode { state: "starting".into(), problem: why, ..Default::default() });
+    assert_eq!(state(&ann), AccountState::Offline("The Freenet node can't connect. no gateway".into()));
+    // It answers, but there is nobody to talk to.
+    ann.own_node(own(0));
+    assert_eq!(state(&ann), AccountState::Connecting);
+    ann.told();
+    // Who makes a room meanwhile gets it as soon as there is.
+    let room = std::thread::scope(|scope| {
+        let making = scope.spawn(|| ann.create_group(ACCOUNT, "Seeds"));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!making.is_finished());
+        ann.own_node(own(1));
+        making.join().unwrap().unwrap()
+    });
+    ann.online();
+    assert!(ann.told().contains(&"accounts".into()));
+    assert_eq!((ann.settings().node.as_str(), ann.settings().own_node), ("", Some(own(1))));
+    let key = ann.say(&room, "hello");
+    ann.sent(&room, &key, Sent::Accepted);
+
+    // With a room it runs from the start, before the hub asks.
+    ann.stop();
+    ann.start();
+    assert!(ann.needs_own_node());
+    ann.set_node("7509").unwrap();
+    assert!(!ann.needs_own_node());
+    ann.online();
+    assert_eq!((ann.settings().node.as_str(), ann.settings().own_node), ("127.0.0.1:7509", None));
 }

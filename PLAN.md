@@ -1,7 +1,7 @@
 # Hurdling Cats: plan
 
 A multi-protocol chat app for Basecamp. Status, 2026-12-28: the hub, the chat app and five adapters exist, on
-contract 0.4. Logos Chat works on `logos.dev`, Matrix on local servers, Freenet on nodes without a network; Discord and
+contract 0.4. Logos Chat works on `logos.dev`, Matrix on local servers, Freenet on nodes that only find each other; Discord and
 Signal have only met stand-ins for their servers. How the chat app behaves is in [ui/DESIGN.md](ui/DESIGN.md).
 
 ## Goal
@@ -25,7 +25,7 @@ Not goals:
       |  chat_provider: the shared contract                                | the adapter's own API
       +-- hurdling_cats_logos_module    ->  chat_module                 <--+
       +-- hurdling_cats_matrix_module   ->  matrix-rust-sdk             <--+
-      +-- hurdling_cats_freenet_module  ->  local Freenet node          <--+
+      +-- hurdling_cats_freenet_module  ->  freenet_node_module         <--+
 ```
 
 The rule that makes this work: **share only what reading and writing chats needs. Everything else
@@ -217,8 +217,8 @@ as the other person. Next, the real Freenet.
 - **Conversation ids** are the room owner's key: contract keys change when River updates its contract. We ship that
   contract, and stop writing when River's author has signed a newer one.
 - **A node says yes to messages that the contract drops.** So the adapter calls a message sent only once it is in the room.
-- **Needs a running Freenet node,** the user's own. A `freenet_node_module` that runs one can follow, as
-  `logos-bitcoin-node-module` does for Bitcoin.
+- **Needs a running Freenet node.** [`freenet_node_module`](https://github.com/marclawclaw/freenet-logos-module) runs one
+  while there are rooms or the hub reads them, and not before. A person can use another one of their own instead.
 - **Moving fast.** freenet-core reached 1.0.0 on 25 December, and River desktop is still pre-release. Each new room
   contract needs a release of ours.
 - **LGPL libraries.** The package goes out with their licences and its complete source, which `ci/release.sh` packs.

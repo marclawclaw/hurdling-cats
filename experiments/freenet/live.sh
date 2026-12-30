@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The Freenet adapter's tests against a real node, with riverctl as the other person. Needs the programs: HC_FREENET_NODE is
-# `freenet` 1.0 and HC_RIVERCTL is `riverctl` 0.2.38. Runs where only this computer can be reached, so no test can touch
+# `freenet` and HC_RIVERCTL is `riverctl` 0.2.38. Runs where only this computer can be reached, so no test can touch
 # Freenet itself.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
