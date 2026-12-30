@@ -10,13 +10,14 @@
   "description": "Merges the chats of the connected adapters for Hurdling Cats",
   "main": "hurdling_cats_module_plugin",
   "dependencies": [],
-  "optional_dependencies": ["hurdling_cats_matrix_module", "hurdling_cats_logos_module", "hurdling_cats_discord_module", "hurdling_cats_signal_module", "hurdling_cats_freenet_module"],
+  "optional_dependencies": ["hurdling_cats_matrix_module", "hurdling_cats_logos_module", "hurdling_cats_discord_module", "hurdling_cats_signal_module", "hurdling_cats_freenet_module", "hurdling_cats_ratspeak_module"],
   "dependency_overrides": {
     "hurdling_cats_matrix_module": { "file": "rust-lib/interface/chat_provider.lidl" },
     "hurdling_cats_logos_module": { "file": "rust-lib/interface/chat_provider.lidl" },
     "hurdling_cats_discord_module": { "file": "rust-lib/interface/chat_provider.lidl" },
     "hurdling_cats_signal_module": { "file": "rust-lib/interface/chat_provider.lidl" },
-    "hurdling_cats_freenet_module": { "file": "rust-lib/interface/chat_provider.lidl" }
+    "hurdling_cats_freenet_module": { "file": "rust-lib/interface/chat_provider.lidl" },
+    "hurdling_cats_ratspeak_module": { "file": "rust-lib/interface/chat_provider.lidl" }
   },
   "interface_dependencies": [
     { "name": "chat_provider", "file": "rust-lib/interface/chat_provider.lidl" }

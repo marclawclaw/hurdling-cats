@@ -2121,18 +2121,18 @@
         ]
       },
       "locked": {
-        "lastModified": 1798629308,
-        "narHash": "sha256-2hO2v1wLno8XJkv6H+R3m6pAib8yrDXT1oIPaNH2dy0=",
-        "ref": "refs/heads/claude/project-thread-phmfk2",
-        "rev": "9df8e87ba3f87d2cc57a365183fda23e218f8e25",
-        "revCount": 3,
-        "type": "git",
-        "url": "file:///home/user/ratspeak-logos-module"
+        "lastModified": 1798629870,
+        "narHash": "sha256-CuIqsz3I9zaIzTPhUzaSwmfGE4fXYzSjwLc0A7thJ9E=",
+        "owner": "marclawclaw",
+        "repo": "ratspeak-logos-module",
+        "rev": "393701695011cfb7736eae2892d608e2d8349300",
+        "type": "github"
       },
       "original": {
-        "rev": "9df8e87ba3f87d2cc57a365183fda23e218f8e25",
-        "type": "git",
-        "url": "file:///home/user/ratspeak-logos-module"
+        "owner": "marclawclaw",
+        "repo": "ratspeak-logos-module",
+        "rev": "393701695011cfb7736eae2892d608e2d8349300",
+        "type": "github"
       }
     },
     "root": {
