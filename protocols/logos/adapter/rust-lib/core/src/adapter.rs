@@ -116,6 +116,8 @@ struct State {
     offline_long: bool,
     reachable: bool,
     convs: HashMap<String, Conv>,
+    /// Left since chat_module was last asked for its list, which may still have them.
+    left: HashSet<String>,
     outbox: Vec<Outgoing>,
     names: HashMap<String, String>,
     busy: u32,
@@ -460,7 +462,8 @@ impl Inner {
             return;
         }
         let Ok(address) = self.chat.address() else { return };
-        let Ok(list) = self.chat.conversations() else { return };
+        self.lock().left.clear();
+        let Ok(mut list) = self.chat.conversations() else { return };
         if address.is_empty() {
             return;
         }
@@ -505,6 +508,7 @@ impl Inner {
         self.update(&touched, |s| {
             s.address = Some(address);
             s.names.extend(names);
+            list.retain(|c| !s.left.contains(&c.id));
             let listed: HashSet<&str> = list.iter().map(|c| c.id.as_str()).collect();
             s.convs.retain(|id, c| !c.listed || listed.contains(id.as_str()));
             s.outbox.retain(|o| s.convs.contains_key(&o.conversation));
@@ -542,6 +546,7 @@ impl Inner {
         self.chat.delete(conversation)?;
         self.update(&[conversation], |s| {
             s.convs.remove(conversation);
+            s.left.insert(conversation.into());
             s.outbox.retain(|o| o.conversation != conversation);
             if s.saved.read.remove(conversation).is_some() {
                 self.file.write(&s.saved);
@@ -658,6 +663,7 @@ impl Adapter {
                 convs: HashMap::new(),
                 outbox: Vec::new(),
                 names: HashMap::new(),
+                left: HashSet::new(),
                 busy: 0,
                 error: None,
                 hub_read: None,

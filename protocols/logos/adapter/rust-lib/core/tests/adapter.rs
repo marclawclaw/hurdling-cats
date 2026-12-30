@@ -34,6 +34,10 @@ struct Fake {
     deaf: AtomicU64,
     /// The network node has not started. chat_module loses what it is asked to send, and says it went well.
     starting: AtomicBool,
+    /// The next list takes until this is false again.
+    slow_list: AtomicBool,
+    /// It was read, and is not handed over yet.
+    listing: AtomicBool,
     offline: AtomicBool,
     /// Who was invited, by one call each.
     added: Mutex<Vec<Vec<String>>>,
@@ -111,13 +115,21 @@ impl Chat for Fake {
         }
     }
     fn conversations(&self) -> chat::Result<Vec<Convo>> {
-        Ok(self.held.lock().unwrap().convs.iter().map(|(c, _)| c.clone()).collect())
+        let list = self.held.lock().unwrap().convs.iter().map(|(c, _)| c.clone()).collect();
+        while self.slow_list.load(Ordering::Relaxed) {
+            self.listing.store(true, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(list)
     }
     fn messages(&self, id: &str) -> chat::Result<Vec<Message>> {
         Ok(self.held.lock().unwrap().convs.iter().find(|(c, _)| c.id == id).map(|c| c.1.clone()).unwrap_or_default())
     }
-    fn members(&self, _: &str) -> chat::Result<Vec<Member>> {
-        Ok(vec![Member { address: ME.into(), pending: false }, Member { address: EVE.into(), pending: true }])
+    fn members(&self, id: &str) -> chat::Result<Vec<Member>> {
+        let mut all = vec![Member { address: ME.into(), pending: false }, Member { address: EVE.into(), pending: true }];
+        // A new group has only us in it.
+        all.truncate(if id == "made" { 1 } else { 2 });
+        Ok(all)
     }
     fn create_direct(&self, address: &str) -> chat::Result<String> {
         let id = {
@@ -469,6 +481,23 @@ fn groups() {
         assert_eq!(find(&a, chat).invites, Invites::None);
         assert_eq!(invite(chat, &[CAT]).unwrap_err().code, Code::NotPossible);
     }
+}
+
+#[test]
+fn a_chat_that_was_left_does_not_come_back_with_an_older_list() {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir("left"));
+    fake.slow_list.store(true, Ordering::Relaxed);
+    a.changed(None);
+    until("the list was read", || fake.listing.load(Ordering::Relaxed));
+    a.leave(ME, "group").unwrap();
+    // Once this is there, that list was taken in.
+    fake.receive("direct", "after", fake.now());
+    fake.slow_list.store(false, Ordering::Relaxed);
+    until("taken in", || {
+        assert!(a.conversations(ME).unwrap().iter().all(|c| c.id != "group"));
+        !a.window(ME, "direct", None, 10).unwrap().messages.is_empty()
+    });
 }
 
 #[test]
