@@ -7,7 +7,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
-use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::mpsc::{self, channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -81,8 +81,12 @@ struct Session {
     members: Vec<chat::Member>,
     /// chat_module has listed it. Until then, its absence from the list means nothing.
     listed: bool,
+    /// Its messages are read for the counts in `info`.
     loaded: bool,
+    /// From `State::stamp`, so in the order in which they were first seen.
     created_ms: u64,
+    /// When a message from the other side was last seen to arrive, from `State::stamp`. 0 if none has.
+    heard: u64,
     /// When we started this one with somebody.
     opened: Option<Instant>,
 }
@@ -138,8 +142,9 @@ impl<'a> Talk<'a> {
 
     /// Where a message goes. If the other side restarted, only what they wrote since shows where they listen now.
     fn live(&self) -> Option<&'a Session> {
-        let heard = |c: &Session| c.messages.iter().filter(|m| !m.from_self).map(|m| m.timestamp_ms).max();
-        self.sessions.iter().copied().filter(|c| c.live()).max_by_key(|c| (heard(c), c.created_ms, c.info.last_activity_ms))
+        // By order of arrival first: the clock may have been set back in between.
+        let said = |c: &Session| c.messages.iter().filter(|m| !m.from_self).map(|m| m.timestamp_ms).max();
+        self.sessions.iter().copied().filter(|c| c.live()).max_by_key(|c| (c.heard, said(c), c.created_ms, c.info.last_activity_ms))
     }
 
     fn ended(&self) -> bool {
@@ -150,6 +155,8 @@ impl<'a> Talk<'a> {
 struct Row {
     message: Message,
     read: bool,
+    /// The session it is recorded in.
+    session: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -175,6 +182,13 @@ struct Outgoing {
     id: Option<String>,
 }
 
+impl Outgoing {
+    /// It has not been handed to chat_module.
+    fn waits(&self) -> bool {
+        self.state == Out::Queued && self.session.is_none()
+    }
+}
+
 struct State {
     saved: Saved,
     address: Option<String>,
@@ -187,6 +201,10 @@ struct State {
     sessions: HashMap<String, Session>,
     /// Left since chat_module was last asked for its list, which may still have them.
     left: HashSet<String>,
+    /// Those a session is being started with, or whose chat is being left. Messages to them wait.
+    claimed: HashSet<String>,
+    /// Ids that chats had before chat_module knew who they are with. A reader may still use them.
+    former: HashSet<String>,
     outbox: Vec<Outgoing>,
     names: HashMap<String, String>,
     busy: u32,
@@ -199,6 +217,7 @@ enum Job {
     Sync,
     /// Read one conversation again, whatever its counts say.
     Read(String),
+    /// Send the next message that waits in this chat.
     Send(String),
     Start(String),
     SetName(String),
@@ -212,13 +231,28 @@ struct Inner {
     file: File,
     waits: Waits,
     state: Mutex<State>,
-    /// Held while a session with somebody is looked for and made, so two askers get one, and while a chat is left.
-    opening: Mutex<()>,
+    jobs: mpsc::Sender<Job>,
+}
+
+/// Keeps others from starting a session with this person. Lets the messages to them go on when dropped.
+struct Claim<'a> {
+    inner: &'a Inner,
+    peer: String,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        let mut s = self.inner.lock();
+        s.claimed.remove(&self.peer);
+        // While locked, so that what is written next comes after these.
+        for o in s.outbox.iter().filter(|o| o.waits() && o.conversation == with(&self.peer)) {
+            let _ = self.inner.jobs.send(Job::Send(o.conversation.clone()));
+        }
+    }
 }
 
 pub struct Adapter {
     inner: Arc<Inner>,
-    jobs: std::sync::mpsc::Sender<Job>,
 }
 
 fn failed(fail: Fail) -> Error {
@@ -278,6 +312,16 @@ fn keys(messages: &[&chat::Message], outbox: &HashMap<&str, &str>) -> Vec<String
 }
 
 impl State {
+    /// A time for what happens now, later than all it gave before.
+    fn stamp(&self) -> u64 {
+        let last = self.sessions.values().map(|c| c.created_ms.max(c.heard)).max().unwrap_or_default();
+        now_ms().max(last + 1)
+    }
+
+    fn claim(&mut self, peer: &str) -> bool {
+        self.claimed.insert(peer.into())
+    }
+
     fn running(&self) -> bool {
         !matches!(self.delivery.delivery_state.as_str(), "" | "stopped")
     }
@@ -415,17 +459,19 @@ impl State {
         for (key, (_, c, m)) in keys.into_iter().zip(&said) {
             let read = m.timestamp_ms <= self.read(c);
             if begun.insert(&c.info.id) && c.cut_off() {
-                all.push(Row { message: self.notice(format!("cut-{}", c.info.id), CUT_OFF, m.timestamp_ms), read });
+                let read = all.last().is_some_and(|r| r.read);
+                all.push(Row { message: self.notice(format!("cut-{}", c.info.id), CUT_OFF, m.timestamp_ms), read, session: None });
             }
-            all.push(Row { message: self.message(key, m), read });
+            all.push(Row { message: self.message(key, m), read, session: Some(c.info.id.clone()) });
         }
         if let (None, Some(_), Some(last)) = (t.live(), t.peer(), all.last()) {
             let (at, read) = (last.message.timestamp_ms, last.read);
             // The UI remembers what was read by key, so another restart needs another one.
             let key = format!("restarted-{}", last.message.key);
-            all.push(Row { message: self.notice(key, RESTARTED, at), read });
+            all.push(Row { message: self.notice(key, RESTARTED, at), read, session: None });
         }
-        let read = t.sessions.iter().map(|c| self.read(c)).max().unwrap_or_default();
+        // Our own, so there is nothing to read in them.
+        let read = all.last().is_none_or(|r| r.read);
         for o in mine.iter().filter(|o| !known.contains(&o.key)) {
             let unrecorded = chat::Message { from_self: true, content: o.text.clone(), timestamp_ms: o.queued_ms, ..Default::default() };
             let mut m = self.message(o.key.clone(), &unrecorded);
@@ -434,7 +480,7 @@ impl State {
                 Out::Handed => Sent::HandedOff,
                 Out::Failed { retry } => Sent::Failed { retry },
             });
-            all.push(Row { message: m, read: o.queued_ms <= read });
+            all.push(Row { message: m, read, session: None });
         }
         all
     }
@@ -555,6 +601,7 @@ impl Inner {
         let out = change(&mut s);
         let after = see(&s);
         let account = s.address.clone().unwrap_or_default();
+        let former: Vec<(String, String)> = s.former.iter().filter_map(|was| Some((was.clone(), s.talk(was)?.id))).collect();
         drop(s);
         if before.0 != after.0 {
             self.events.accounts_changed();
@@ -566,6 +613,7 @@ impl Inner {
             let row = |rows: &[Conversation]| rows.iter().find(|c| c.id == *id).cloned();
             if b != a || row(&before.1) != row(&after.1) {
                 self.events.changed(&account, id);
+                former.iter().filter(|(_, now)| now == id).for_each(|(was, _)| self.events.changed(&account, was));
             }
         }
         if before.2 != after.2 {
@@ -615,9 +663,11 @@ impl Inner {
                 .collect()
         };
         let mut read = HashMap::new();
+        let mut unread = HashSet::new();
         for c in stale {
-            if let Ok(messages) = self.chat.messages(&c.id) {
-                read.insert(c.id, messages);
+            match self.chat.messages(&c.id) {
+                Ok(messages) => drop(read.insert(c.id, messages)),
+                Err(_) => drop(unread.insert(c.id)),
             }
         }
         let mut rosters = HashMap::new();
@@ -644,14 +694,20 @@ impl Inner {
             list.retain(|c| !s.left.contains(&c.id));
             let listed: HashSet<&str> = list.iter().map(|c| c.id.as_str()).collect();
             s.sessions.retain(|id, c| !c.listed || listed.contains(id.as_str()));
-            let now = now_ms();
+            let now = s.stamp();
             for c in &list {
+                if s.sessions.get(&c.id).is_some_and(|have| chat_id(&have.info) != chat_id(c)) {
+                    s.former.insert(c.id.clone());
+                }
                 let have = s.sessions.entry(c.id.clone()).or_insert_with(|| Session { created_ms: now, ..Session::default() });
                 have.listed = true;
-                // Counts are kept only with the messages they belong to, so a failed read is tried again.
                 let fresh = read.contains_key(&c.id);
                 match read.remove(&c.id) {
                     Some(messages) => {
+                        let theirs = |all: &[chat::Message]| all.iter().filter(|m| !m.from_self).count();
+                        if theirs(&messages) > theirs(&have.messages) {
+                            have.heard = now;
+                        }
                         have.messages = messages;
                         have.info = c.clone();
                         have.loaded = true;
@@ -659,7 +715,9 @@ impl Inner {
                     None => {
                         let (n, at) = (have.info.message_count, have.info.last_activity_ms);
                         have.info = c.clone();
+                        // Counts are kept only with the messages they belong to.
                         (have.info.message_count, have.info.last_activity_ms) = (n, at);
+                        have.loaded &= !unread.contains(&c.id);
                     }
                 }
                 if let Some(members) = rosters.remove(&c.id) {
@@ -669,6 +727,12 @@ impl Inner {
             }
             let mut outbox = std::mem::take(&mut s.outbox);
             outbox.retain_mut(|o| s.talk(&o.conversation).map(|t| o.conversation = t.id).is_some());
+            for o in outbox.iter_mut().filter(|o| o.unsure && o.state == Out::Queued) {
+                if o.session.as_ref().is_some_and(|id| !s.sessions.contains_key(id)) {
+                    // Its history is gone, so nothing can say whether sending it again would repeat it.
+                    o.state = Out::Failed { retry: false };
+                }
+            }
             s.outbox = outbox;
         });
     }
@@ -679,7 +743,15 @@ impl Inner {
 
     /// Deletes a chat with all its sessions. Those that are gone stay gone if one fails.
     fn delete(&self, conversation: &str) -> chat::Result<()> {
-        let _one = self.opening();
+        let _claim = {
+            let mut s = self.lock();
+            match s.talk(conversation).and_then(|t| t.peer().cloned()) {
+                Some(peer) if !s.claim(&peer) => {
+                    return Err(Fail::Refused("A message to them is still being sent. Try again in a minute.".into()));
+                }
+                peer => peer.map(|peer| Claim { inner: self, peer }),
+            }
+        };
         let ids = || -> Vec<String> {
             let s = self.lock();
             s.talk(conversation).map(|t| t.sessions.iter().map(|c| c.info.id.clone()).collect()).unwrap_or_default()
@@ -701,43 +773,48 @@ impl Inner {
         Ok(())
     }
 
-    fn opening(&self) -> MutexGuard<'_, ()> {
-        self.opening.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Starts a session with somebody, while `opening` is held.
+    /// Starts a session with somebody who is claimed.
     fn open(&self, peer: &str) -> Result<String> {
         self.lock().can_send()?;
         let id = self.chat.create_direct(peer).map_err(failed)?;
         self.update(&[&with(peer)], |s| {
             let info = chat::Conversation { id: id.clone(), peer: Some(peer.into()), ..Default::default() };
-            let c = s.sessions.entry(id.clone()).or_insert_with(|| Session { info, created_ms: now_ms(), ..Session::default() });
+            let created_ms = s.stamp();
+            let c = s.sessions.entry(id.clone()).or_insert_with(|| Session { info, created_ms, ..Session::default() });
             c.opened = Some(Instant::now());
         });
         Ok(id)
     }
 
-    /// Where this message goes as things are now. Nowhere if it isn't waiting any more.
-    fn route(&self, key: &str) -> Option<Route> {
-        let s = self.lock();
-        let o = s.outbox.iter().find(|o| o.key == key && o.state == Out::Queued)?;
-        let t = s.talk(&o.conversation)?;
-        Some(match (t.live(), t.peer()) {
-            (None, Some(peer)) => Route::Open(peer.clone()),
-            (live, _) => Route::Into(live.map_or_else(|| t.info().id.clone(), |c| c.info.id.clone())),
-        })
+    /// The next message that waits in this chat, and where it goes as things are now.
+    /// None too while it has to wait for a claim to end.
+    fn next(&self, chat: &str) -> Option<(String, Route)> {
+        let mut s = self.lock();
+        let t = s.talk(chat)?;
+        let key = s.outbox.iter().find(|o| o.waits() && (o.conversation == t.id || o.conversation == chat))?.key.clone();
+        let (peer, live) = (t.peer().cloned(), t.live().map(|c| c.info.id.clone()));
+        let own = t.info().id.clone();
+        match (live, peer) {
+            (_, Some(peer)) if s.claimed.contains(&peer) => None,
+            (None, Some(peer)) => {
+                s.claim(&peer);
+                Some((key, Route::Open(peer)))
+            }
+            (live, _) => Some((key, Route::Into(live.unwrap_or(own)))),
+        }
     }
 
-    /// The session for this message, made if there is none. An error if it could not be made.
-    fn session_for(&self, key: &str) -> Option<Result<String>> {
-        if let Route::Into(id) = self.route(key)? {
-            return Some(Ok(id));
+    /// Starts a session for the messages that wait for one with this person, who is claimed.
+    fn open_for_waiting(&self, peer: String) {
+        let claim = Claim { inner: self, peer };
+        if self.open(&claim.peer).is_err() {
+            // Nothing was handed over, so sending them again can't repeat them.
+            let id = with(&claim.peer);
+            self.update(&[&id], |s| {
+                let waiting = s.outbox.iter_mut().filter(|o| o.waits() && o.conversation == id);
+                waiting.for_each(|o| o.state = Out::Failed { retry: true });
+            });
         }
-        let _one = self.opening();
-        Some(match self.route(key)? {
-            Route::Into(id) => Ok(id),
-            Route::Open(peer) => self.open(&peer),
-        })
     }
 
     /// Runs what the settings app asked for, and shows how it went.
@@ -750,16 +827,16 @@ impl Inner {
         });
     }
 
-    fn send(&self, key: &str) {
-        let Some(session) = self.session_for(key) else { return };
-        let Ok(session) = session else {
-            // Nothing was handed over, so sending it again can't repeat it.
-            let Some(id) = self.lock().outbox.iter().find(|o| o.key == key).map(|o| o.conversation.clone()) else { return };
-            return self.update(&[&id], |s| {
-                if let Some(o) = s.outbox.iter_mut().find(|o| o.key == key) {
-                    o.state = Out::Failed { retry: true };
-                }
-            });
+    fn send(self: &Arc<Self>, chat: &str) {
+        let (key, session) = match self.next(chat) {
+            None => return,
+            Some((key, Route::Into(id))) => (key, id),
+            Some((_, Route::Open(peer))) => {
+                // Can take most of a minute, and nothing else should wait for it.
+                let inner = self.clone();
+                std::thread::spawn(move || inner.open_for_waiting(peer));
+                return;
+            }
         };
         let opened = self.lock().sessions.get(&session).and_then(|c| c.opened);
         // Here and not in a thread of its own, so that messages keep their order.
@@ -789,11 +866,11 @@ impl Inner {
         self.sync(Some(&session), false);
     }
 
-    fn run(&self, job: Job) {
+    fn run(self: &Arc<Self>, job: Job) {
         match job {
             Job::Sync => self.sync(None, false),
             Job::Read(id) => self.sync(Some(&id), false),
-            Job::Send(key) => self.send(&key),
+            Job::Send(chat) => self.send(&chat),
             Job::Start(preset) => self.asked(|| self.start(&preset)),
             Job::SetName(name) => self.asked(|| {
                 self.chat.set_display_name(&name).map_err(why)?;
@@ -840,6 +917,7 @@ impl Adapter {
     pub fn open(dir: &Path, chat: Arc<dyn Chat>, events: Arc<dyn Events>, waits: Waits) -> Adapter {
         let (file, saved) = File::open(dir);
         let preset = saved.preset.clone();
+        let (jobs, todo) = channel();
         let inner = Arc::new(Inner {
             chat,
             events,
@@ -856,13 +934,14 @@ impl Adapter {
                 outbox: Vec::new(),
                 names: HashMap::new(),
                 left: HashSet::new(),
+                claimed: HashSet::new(),
+                former: HashSet::new(),
                 busy: 0,
                 error: None,
                 hub_read: None,
             }),
-            opening: Mutex::new(()),
+            jobs,
         });
-        let (jobs, todo) = channel();
         let weak: Weak<Inner> = Arc::downgrade(&inner);
         std::thread::spawn(move || {
             // Start again what was started here before, unless someone else already has.
@@ -902,11 +981,11 @@ impl Adapter {
                 }
             }
         });
-        Adapter { inner, jobs }
+        Adapter { inner }
     }
 
     fn job(&self, job: Job) {
-        let _ = self.jobs.send(job);
+        let _ = self.inner.jobs.send(job);
     }
 
     /// chat_module reported something about this conversation, or about all of them.
@@ -1041,19 +1120,28 @@ impl Provider for Adapter {
         if again.is_some() {
             return Ok(again);
         }
-        let found = found?;
+        found?;
         let writable = || match &state {
             ConversationState::ReadOnly(why) | ConversationState::Ended(why) => Err(not_possible(why.clone())),
             _ => can_send.clone(),
         };
         match action {
-            Action::MarkRead { .. } => {
-                let at = found.map_or(0, |m| m.timestamp_ms);
+            Action::MarkRead { key } => {
                 self.inner.update(&[conversation], |s| {
-                    let sessions = s.talk(conversation).map(|t| t.sessions).unwrap_or_default();
-                    let behind: Vec<String> = sessions.iter().filter(|c| at > s.read(c)).map(|c| c.info.id.clone()).collect();
-                    if !behind.is_empty() {
-                        s.saved.read.extend(behind.into_iter().map(|id| (id, at)));
+                    let Some(t) = s.talk(conversation) else { return };
+                    let rows = s.timeline(&t);
+                    let Some(at) = rows.iter().position(|r| r.message.key == key) else { return };
+                    // Each session up to its last message above this one. Times can't be compared across
+                    // sessions: the clock may have been set back in between.
+                    let mut to: HashMap<String, u64> = HashMap::new();
+                    for r in rows.into_iter().take(at + 1) {
+                        if let Some(session) = r.session {
+                            to.insert(session, r.message.timestamp_ms);
+                        }
+                    }
+                    to.retain(|id, at| s.sessions.get(id).is_some_and(|c| *at > s.read(c)));
+                    if !to.is_empty() {
+                        s.saved.read.extend(to);
                         self.inner.file.write(&s.saved);
                     }
                 });
@@ -1088,7 +1176,7 @@ impl Provider for Adapter {
                     (key, true)
                 });
                 if new {
-                    self.job(Job::Send(key.clone()));
+                    self.job(Job::Send(conversation.into()));
                 }
                 Ok(Some(key))
             }
@@ -1103,7 +1191,7 @@ impl Provider for Adapter {
                     })
                 });
                 queued.ok_or_else(|| not_possible("that message did not fail"))?;
-                self.job(Job::Send(key));
+                self.job(Job::Send(conversation.into()));
                 Ok(None)
             }
             Action::Edit { .. } | Action::Delete { .. } | Action::React { .. } => {
@@ -1120,11 +1208,18 @@ impl Provider for Adapter {
             return Err(Error::new(Code::Invalid, "that is your own address"));
         }
         let id = with(&peer);
-        let _one = self.inner.opening();
-        if self.inner.lock().talk(&id).is_none() {
-            self.inner.open(&peer)?;
-            self.job(Job::Sync);
-        }
+        let _claim = {
+            let mut s = self.inner.lock();
+            if s.talk(&id).is_some() {
+                return Ok(id);
+            }
+            if !s.claim(&peer) {
+                return Err(not_possible("This chat is already being started. Try again in a minute."));
+            }
+            Claim { inner: &self.inner, peer: peer.clone() }
+        };
+        self.inner.open(&peer)?;
+        self.job(Job::Sync);
         Ok(id)
     }
 
@@ -1138,7 +1233,8 @@ impl Provider for Adapter {
         let id = self.inner.chat.create_group(name).map_err(failed)?;
         self.inner.update(&[&id], |s| {
             let info = chat::Conversation { id: id.clone(), group: true, name: Some(name.into()), ..Default::default() };
-            s.sessions.entry(id.clone()).or_insert_with(|| Session { info, created_ms: now_ms(), ..Session::default() });
+            let created_ms = s.stamp();
+            s.sessions.entry(id.clone()).or_insert_with(|| Session { info, created_ms, ..Session::default() });
         });
         self.job(Job::Sync);
         Ok(id)

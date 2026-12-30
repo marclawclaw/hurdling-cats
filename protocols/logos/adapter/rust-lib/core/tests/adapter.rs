@@ -46,6 +46,10 @@ struct Fake {
     offline: AtomicBool,
     /// Starting a chat gets no: 1 as an answer, 2 for lack of one, after it was started.
     unopened: AtomicU64,
+    /// Starting a chat takes until this is false again.
+    slow_open: AtomicBool,
+    /// The history of this conversation can't be read.
+    unreadable: Mutex<Option<String>>,
     /// One chat can't be deleted.
     undeletable: Mutex<Option<String>>,
     /// Who was invited, by one call each.
@@ -145,6 +149,9 @@ impl Chat for Fake {
         Ok(list)
     }
     fn messages(&self, id: &str) -> chat::Result<Vec<Message>> {
+        if self.unreadable.lock().unwrap().as_deref() == Some(id) {
+            return Err(Fail::Unreachable);
+        }
         Ok(self.held.lock().unwrap().convs.iter().find(|(c, _)| c.id == id).map(|c| c.1.clone()).unwrap_or_default())
     }
     fn members(&self, id: &str) -> chat::Result<Vec<Member>> {
@@ -154,6 +161,9 @@ impl Chat for Fake {
         Ok(all)
     }
     fn create_direct(&self, address: &str) -> chat::Result<String> {
+        while self.slow_open.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let unopened = self.unopened.swap(0, Ordering::Relaxed);
         if unopened == 1 {
             return Err(Fail::Refused("nobody has this address".into()));
@@ -801,4 +811,124 @@ fn a_chat_without_its_first_message_says_so() {
     until("listed", || a.conversations(ME).unwrap().iter().any(|c| c.id == "lost"));
     assert!(find(&a, "lost").preview.unwrap().contains("nothing arrived"));
     assert_eq!(find(&a, DIRECT).preview, None);
+}
+
+/// Chats with Bob and Cat that a restart ended, and a message to Bob whose chat is taking long to start.
+fn slow_start(name: &str) -> (Arc<Fake>, Adapter, String) {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir(name));
+    fake.receive("direct", "before", fake.now());
+    fake.restart();
+    a.changed(None);
+    until("ended", || shown(&a, DIRECT).contains(&"[restarted]".to_string()));
+    fake.slow_open.store(true, Ordering::Relaxed);
+    let key = a.act(ME, DIRECT, say("one", "r1")).unwrap().unwrap();
+    (fake, a, key)
+}
+
+#[test]
+fn a_chat_that_takes_long_to_start_holds_up_nothing_else() {
+    let (fake, a, one) = slow_start("slow");
+    let two = a.act(ME, DIRECT, say("two", "r2")).unwrap().unwrap();
+    fake.add("cat", Convo { peer: Some(CAT.into()), ..Default::default() });
+    a.changed(None);
+    until("listed", || !shown(&a, OLD).contains(&"[restarted]".to_string()));
+    let other = a.act(ME, OLD, say("hi", "r")).unwrap().unwrap();
+    until("sent to Cat", || sent(&a, OLD, &other) == Sent::HandedOff);
+    let asked = Instant::now();
+    a.leave(ME, OLD).unwrap();
+    assert_eq!(a.open_chat(ME, BOB).unwrap(), DIRECT);
+    assert!(a.leave(ME, DIRECT).unwrap_err().message.contains("still being sent"));
+    assert!(asked.elapsed() < Duration::from_secs(1));
+    assert_eq!((sent(&a, DIRECT, &one), sent(&a, DIRECT, &two)), (Sent::Queued, Sent::Queued));
+    fake.slow_open.store(false, Ordering::Relaxed);
+    until("sent to Bob", || sent(&a, DIRECT, &one) == Sent::HandedOff && sent(&a, DIRECT, &two) == Sent::HandedOff);
+    assert_eq!((shown(&a, DIRECT), fake.opened()), (vec!["before".into(), "one".into(), "two".into()], 1));
+    a.leave(ME, DIRECT).unwrap();
+}
+
+#[test]
+fn one_failed_start_settles_all_messages_that_wait_for_it() {
+    let (fake, a, one) = slow_start("settled");
+    let two = a.act(ME, DIRECT, say("two", "r2")).unwrap().unwrap();
+    fake.unopened.store(1, Ordering::Relaxed);
+    fake.slow_open.store(false, Ordering::Relaxed);
+    let failed = Sent::Failed { retry: true };
+    until("settled", || sent(&a, DIRECT, &one) == failed && sent(&a, DIRECT, &two) == failed);
+    assert_eq!(fake.opened(), 0);
+}
+
+#[test]
+fn a_history_that_could_not_be_read_is_read_again() {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir("unreadable"));
+    // Not gone, which only the history can say, and then chat_module restarts.
+    *fake.unreadable.lock().unwrap() = Some("direct".into());
+    fake.silent.store(1, Ordering::Relaxed);
+    let key = a.act(ME, DIRECT, say("hi", "r")).unwrap().unwrap();
+    until("handed over", || fake.sent_at.lock().unwrap().len() == 1);
+    fake.restart();
+    // Another change shows when that list was taken in.
+    fake.receive("group", "seen", fake.now());
+    a.changed(None);
+    until("taken in", || shown(&a, "group") == ["seen"]);
+    assert_eq!(sent(&a, DIRECT, &key), Sent::Queued);
+    // Nothing about it changes any more.
+    *fake.unreadable.lock().unwrap() = None;
+    a.changed(None);
+    until("settled", || sent(&a, DIRECT, &key) == Sent::Failed { retry: true });
+}
+
+#[test]
+fn a_message_that_nothing_can_tell_about_any_more_fails() {
+    let fake = fake();
+    fake.add("before", Convo { peer: Some(BOB.into()), history_only: true, ..Default::default() });
+    let (a, _) = open(&fake, &dir("untold"));
+    *fake.unreadable.lock().unwrap() = Some("direct".into());
+    fake.silent.store(2, Ordering::Relaxed);
+    let key = a.act(ME, DIRECT, say("hi", "r")).unwrap().unwrap();
+    until("sent", || fake.held.lock().unwrap().convs[0].1.len() == 1);
+    // Deleted by another app.
+    fake.delete("direct").unwrap();
+    a.changed(None);
+    until("settled", || sent(&a, DIRECT, &key) == Sent::Failed { retry: false });
+}
+
+#[test]
+fn a_reader_with_the_former_id_hears_of_changes() {
+    let fake = fake();
+    fake.add("theirs", Convo::default());
+    let (a, heard) = open(&fake, &dir("former"));
+    until("listed", || a.conversations(ME).unwrap().iter().any(|c| c.id == "theirs"));
+    fake.held.lock().unwrap().convs.iter_mut().find(|(c, _)| c.id == "theirs").unwrap().0.peer = Some(BOB.into());
+    a.changed(None);
+    until("one chat", || a.conversations(ME).unwrap().iter().all(|c| c.id != "theirs"));
+    heard.0.lock().unwrap().clear();
+    fake.receive("theirs", "it's me", fake.now());
+    a.changed(None);
+    until("told", || heard.0.lock().unwrap().contains(&"changed theirs".to_string()));
+}
+
+#[test]
+fn a_clock_that_was_set_back_changes_neither_where_answers_go_nor_what_was_read() {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir("clock"));
+    let at = fake.now() + 60_000;
+    fake.receive("direct", "one", at);
+    a.changed(None);
+    until("one", || shown(&a, DIRECT) == ["one"]);
+    // Bob restarted, and the clock now shows an earlier time.
+    fake.add("theirs", Convo { peer: Some(BOB.into()), ..Default::default() });
+    fake.receive("theirs", "two", at - 2000);
+    a.changed(None);
+    until("two", || shown(&a, DIRECT) == ["two", "one"]);
+    let one = a.window(ME, DIRECT, None, 10).unwrap().messages.pop().unwrap();
+    a.act(ME, DIRECT, Action::MarkRead { key: one.key }).unwrap();
+    assert_eq!(find(&a, DIRECT).unread, 0);
+    fake.receive("theirs", "three", at - 1000);
+    a.changed(None);
+    until("three", || shown(&a, DIRECT).len() == 3);
+    assert_eq!(find(&a, DIRECT).unread, 1);
+    a.act(ME, DIRECT, say("answer", "r")).unwrap();
+    until("sent", || fake.texts("theirs").contains(&"answer".to_string()));
 }
