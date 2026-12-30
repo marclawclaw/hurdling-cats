@@ -161,8 +161,15 @@ Item {
             if (before && before.state === "running" && a.state !== "running")
                 _epochs[a.module] = (_epochs[a.module] || 0) + 1
         })
+        // Signed out or unlinked: its chats are gone. An adapter that isn't running, or has just started, may only
+        // not know the account yet.
+        var before = selected && adapter(selected.module)
+        var known = before && before.state === "running" && account(selected)
         adapters = list
         adaptersLoaded = true
+        var now = known && adapter(selected.module)
+        if (now && now.state === "running" && !account(selected))
+            open(null)
         _reindex()
         _stepReconnect()
     }

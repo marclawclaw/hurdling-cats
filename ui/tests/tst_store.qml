@@ -65,6 +65,33 @@ TestCase {
         verify(bridge.called("window").every(c => c.args[2] <= 200))
     }
 
+    function adapterSays(state, accounts) {
+        const a = bridge.adapter("one", state)
+        bridge.adapterList = [Object.assign(a, { accounts: a.accounts.slice(0, accounts) }), bridge.adapter("two")]
+        bridge.event("adapters_changed")
+    }
+
+    function test_a_removed_account_takes_its_open_chat_along() {
+        bridge.fill("x", 3)
+        store.open(place(0))
+        adapterSays("running", 0)
+        compare(store.adapter("one").accounts.length, 0)
+        compare(store.selected, null)
+        compare(store.main.messages.length, 0)
+    }
+
+    // An adapter that starts again may not know its accounts yet.
+    function test_an_account_that_is_not_known_yet_keeps_its_open_chat() {
+        store.open(place(0))
+        adapterSays("not_running", 1)
+        adapterSays("not_running", 0)
+        adapterSays("running", 0)
+        compare(store.adapter("one").accounts.length, 0)
+        verify(store.selected)
+        adapterSays("running", 1)
+        verify(store.selected)
+    }
+
     function test_a_late_window_does_not_land_in_another_chat() {
         bridge.fill("x", 3)
         bridge.fill("y", 1)

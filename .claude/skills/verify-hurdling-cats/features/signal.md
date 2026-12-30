@@ -32,14 +32,13 @@ Preconditions:
 - **A group.** `app phone group "Weekend hike"`, `app say carol "Boots on!" "Weekend hike"`, `app click "row=Weekend hike"`, `app wait "text=Boots on!"`, `app click messageField`, `app type messageField "See you there"`, `app key Return`, `app wait sentState Sent`, `app heard bob "See you there"`, `app heard carol "See you there"`, `app shot group`.
 - **On the phone.** `app phone write bob "Written on my phone"`, `app click "row=Bob Tabby"`, `app wait "text=Written on my phone"`, `app shot phone`.
 - **Restart.** `app restart`, `app click sidebar.app.hurdling_cats_ui`, `app wait "row=Bob Tabby"`, `app click "row=Bob Tabby"`, `app wait "text=Written on my phone"`, `app say bob "Still there?"`, `app wait "text=Still there?"`, `app click messageField`, `app type messageField "Still here"`, `app key Return`, `app heard bob "Still here"`, `app shot again`.
-- **Unlink.** `app click sidebar.app.hurdling_cats_signal_ui`, `app click state hover`, `app scroll unlink`, `app click unlink`, `app scroll confirmUnlink`, `app shot unlink`, `app click confirmUnlink`, `app wait link`. The server forgot the device, and the chats are gone from the list here: `app phone linked 0`, `app shot unlinked`, `app click sidebar.app.hurdling_cats_ui`, `app gone "row=Bob Tabby"`, `app shot empty`.
+- **Unlink.** `app click sidebar.app.hurdling_cats_signal_ui`, `app click state hover`, `app scroll unlink`, `app click unlink`, `app scroll confirmUnlink`, `app shot unlink`, `app click confirmUnlink`, `app wait link`. The server forgot the device, and the chats are gone here, also the one that was open: `app phone linked 0`, `app shot unlinked`, `app click sidebar.app.hurdling_cats_ui`, `app gone "row=Bob Tabby"`, `app gone "text=Still here"`, `app wait "text=Select a chat"`, `app shot empty`.
 - **Proof.** End the video: `app cut`.
 
 ## Gotchas
 
 - The server is `@signalapp/mock-server`, which Signal Desktop's own tests use. It checks the encryption, the keys and the group credentials for real. It isn't Signal's server: rate limits, captchas, refusals of other clients and changes on the real side don't show here.
 - After `app restart` the settings app has to be opened from the bar again.
-- Known fault, seen 2026-12-30: a chat that was open while unlinking stays on screen with its messages, under "Couldn't read the messages. no such account".
 - "Delivered" is also what the app says when Bob has read it: the contract has nothing between.
 - Not driven: replies, edits, reactions, deletions, disappearing messages, starting a chat, a second device, a code that ran out, and an unlinking from the phone.
 - The adapter is a test build, which differs in the addresses, certificate and public keys of the servers. See `protocols/signal/test-server/`.
