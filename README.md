@@ -15,8 +15,9 @@ one list; Matrix spaces and Discord servers are in another. New groups can be ma
 | Discord | Written, tested only against a stand-in. As a bot, or **as yourself, which is against Discord's rules** and may cost you the account |
 | Signal | Written, tested only against a stand-in. See [its README](protocols/signal/README.md) first; AGPL-3.0 |
 
-- **Try it:** `./dogfood.sh` builds everything with Nix and starts it in a Basecamp of its own. Open
-  Hurdling Cats, press "Add account" and choose a protocol's settings app.
+- **Try it:** `./dogfood.sh --nightly` downloads the newest nightly build and starts it in a Basecamp of its own.
+  `./dogfood.sh` builds this checkout instead. Open Hurdling Cats, press "Add account" and choose a protocol's
+  settings app.
 - **How it works and what is planned:** [PLAN.md](PLAN.md)
 
 | | |
@@ -76,6 +77,17 @@ on Discord's page for a bot; for your own account, end the session under Setting
   `lgs basecamp launch alice` (or `bob`). **Each launch erases the profile**, logins too; to keep them, use
   `./dogfood.sh`. On Wayland, launch with `WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"` in front.
   lgs 0.5.0 officially supports Basecamp 0.3.0 only; we pin 0.4.2.
+
+## Nightly builds
+
+Each night, if `main` has changed and its CI passed, the Nightly workflow publishes a pre-release. To try a branch
+before it is merged, start that workflow by hand on the branch. The last seven of each kind are kept.
+
+- `./dogfood.sh --list` shows them, `--nightly` takes the newest and `--build <tag>` a certain one. x86-64 Linux only.
+- They bring everything but Basecamp, which is downloaded from Logos' release and checked against `ci/basecamp.sha256`.
+  A new Basecamp means changing that file together with the pins in `scaffold.toml`.
+- When the build changes, your data is first copied to `<profile>.backup`. Going back to old data can break
+  encrypted chats, because the other side has moved on. Use the copy only if the profile is lost otherwise.
 
 ## Releasing
 

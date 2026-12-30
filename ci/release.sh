@@ -4,6 +4,7 @@
 #   ci/release.sh check [tag]    that versions agree, with the tag if given, and nothing is test-only
 #   ci/release.sh build <dir>    builds the packages into dir, with licences, sources, SHA256SUMS and NOTES.md
 #   ci/release.sh legal <dir>    only the licences and sources
+#   ci/release.sh nightly <dir>  what `./dogfood.sh --nightly` installs: build, and all else that takes compiling
 #
 # An adapter is left out, with its settings app, if there is a file named NO_RELEASE anywhere in protocols/<name>/.
 set -euo pipefail
@@ -53,6 +54,15 @@ no_held_back() { # command
   return $bad
 }
 
+# The one package of a module for a released Basecamp. Development packages say linux-amd64-dev and need /nix/store.
+portable() { # directory, flake output
+  local package
+  package=$(nix build --accept-flake-config --no-link --print-out-paths "$(ours "$1" "$2-portable")" | tail -1)
+  package=$(find "$package" -name '*.lgx')
+  [[ -f $package && $(tar -tf "$package" | sed -n 's|^variants/\([^/]*\)/$|\1|p') == linux-amd64 ]] || return 1
+  echo "$package"
+}
+
 build() { # directory
   local out name dir version package manifest forbidden
   mkdir -p "$1"
@@ -62,15 +72,11 @@ build() { # directory
   # By name as well, whatever directory they came from. The second mock is made up by its flake.
   forbidden='^hurdling_cats_mock|_ui_backend$'
   while read -r name dir; do
-    package=$(nix build --accept-flake-config --no-link --print-out-paths "$(ours "$dir" lgx-portable)" | tail -1)
-    package=$(find "$package" -name '*.lgx')
-    [[ -f $package ]] || fail "$name: not one package"
+    package=$(portable "$dir" lgx) || fail "$name: not one package"
     manifest=$(tar -xOf "$package" manifest.json)
     jq -e --arg n "$name" --arg v "$version" '.name == $n and .version == $v and .category != "test"' <<<"$manifest" >/dev/null ||
       fail "$name: the package says $(jq -c '{name, version, category}' <<<"$manifest")"
     [[ ! $name =~ $forbidden ]] || fail "$name is test-only"
-    # What a released Basecamp installs. Development packages say linux-amd64-dev and need /nix/store.
-    [[ $(tar -tf "$package" | sed -n 's|^variants/\([^/]*\)/$|\1|p') == linux-amd64 ]] || fail "$name: not only linux-amd64"
     cp "$package" "$out/$name-$version.lgx"
     chmod 644 "$out/$name-$version.lgx"
   done < <(released)
@@ -79,6 +85,26 @@ build() { # directory
   # Once there is a key, sign here with `lgx sign`, before the checksums. See README.md.
   (cd "$out" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum | sed 's|\./||' >SHA256SUMS)
   notes "$version" >"$out/NOTES.md"
+}
+
+# The modules of others come along, unlike in a release: nobody publishes these versions for a released Basecamp.
+nightly() { # directory
+  local out name dir output package installer
+  build "$1"
+  out=$(cd "$1" && pwd)
+  mkdir "$out/dependencies"
+  while read -r name dir output; do
+    package=$(portable "$dir" "$output") || fail "$name: not one package"
+    cp "$package" "$out/dependencies/$name.lgx"
+  done < <(modules dependency)
+  cp -r "$(nix build --accept-flake-config --no-link --print-out-paths "$(ours protocols/logos/adapter dependency-licences)")" "$out/dependencies/licences"
+  installer=$(nix build --accept-flake-config --no-link --print-out-paths "github:logos-co/logos-package-manager/$(pinned lgpm)#cli-bundle-dir")
+  cp -rL "$installer" "$out/lgpm"
+  chmod -R u+w "$out/dependencies" "$out/lgpm"
+  git rev-parse HEAD >"$out/COMMIT"
+  # Read by dogfood.sh, so that a build brings the Basecamp it is for.
+  cp ci/basecamp.sha256 "$out/BASECAMP"
+  (cd "$out" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum | sed 's|\./||' >SHA256SUMS)
 }
 
 # What the licences of the code in the packages ask for: the notices of every crate, and for an adapter
@@ -167,6 +193,7 @@ END
 case ${1:-} in
   check) check "${2:-}" ;;
   build) check; build "${2:?a directory}" ;;
+  nightly) check; nightly "${2:?a directory}" ;;
   legal) mkdir -p "${2:?a directory}"; legal "$(cd "$2" && pwd)" ;;
   *) sed -n '2,/^set/s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
 esac

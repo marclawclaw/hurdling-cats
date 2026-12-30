@@ -34,6 +34,7 @@
         let
           adapter = build system { src = source system; configFile = ./metadata.json; flakeInputs = inputs; };
           chat = chat_module.packages.${system};
+          delivery = chat_module.inputs.logos-delivery-module;
         in
         adapter // {
           test-ui-lgx = (build system {
@@ -44,6 +45,24 @@
           # What has to be installed beside the adapter, at the revisions chat_module pins.
           chat_module-lgx = chat.lgx;
           inherit (chat) delivery_module-lgx rln_module-lgx rln_lez_module-lgx membership_allocation_client_module-lgx;
+          # The same for a released Basecamp. They are not re-exported, so they come from where chat_module gets them.
+          chat_module-lgx-portable = chat.lgx-portable;
+          delivery_module-lgx-portable = delivery.packages.${system}.lgx-portable;
+          rln_module-lgx-portable = delivery.inputs.rln_module.packages.${system}.lgx-portable;
+          rln_lez_module-lgx-portable = delivery.inputs.rln_lez_module.packages.${system}.lgx-portable;
+          membership_allocation_client_module-lgx-portable = delivery.inputs.membership_allocation_client_module.packages.${system}.lgx-portable;
+          dependency-licences = nixpkgs.legacyPackages.${system}.runCommand "dependency-licences" { } (''
+            mkdir $out
+          '' + nixpkgs.lib.concatStrings (nixpkgs.lib.mapAttrsToList (module: source: ''
+            for file in ${source}/LICENSE* ${source}/COPYING*; do
+              [ ! -f "$file" ] || cp "$file" $out/${module}-$(basename "$file").txt
+            done
+            echo "${module}: commit ${source.rev or "unknown"}" >> $out/SOURCES.txt
+          '') {
+            inherit chat_module;
+            delivery_module = delivery;
+            inherit (delivery.inputs) logos-delivery rln_module rln_lez_module membership_allocation_client_module;
+          }));
         });
     };
 }
