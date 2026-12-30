@@ -51,9 +51,10 @@ and Freenet.
 
 ## Before you use Logos Chat
 
-- **Every restart ends your chats.** After you or the other person restarts, start a new chat. Yours turn
-  read-only when you restart. If only the other person did, yours still looks open, but what you send in it
-  is lost without a warning.
+- **After you restart, write first.** Chats with one person go on, but what they write before your next message
+  is lost, and they aren't told. The chat says so until you write.
+- **If only the other person restarted, what you send is lost without a warning** until they write again.
+- **Every restart ends your groups.** They turn read-only. Ask a member to invite you again.
 - "Handed to the network" doesn't mean it arrived. Logos Chat doesn't report failed sends either.
 - Message history is stored by Logos Chat itself, under a key derived from the file's path. Treat it as
   unencrypted.

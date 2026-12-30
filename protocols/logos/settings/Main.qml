@@ -285,8 +285,9 @@ Rectangle {
                 Note {
                     objectName: "limits"
                     visible: root.ready
-                    text: "Every restart of Logos Chat ends your chats: start new ones to go on. If only the other person "
-                          + "restarted, your chat looks open, but what you send in it is lost.\n\n"
+                    text: "After a restart of Logos Chat, what others write to you is lost until you have written to them. If only "
+                          + "the other person restarted, what you send is lost until they write.\n\n"
+                          + "Every restart ends your groups. Ask a member to invite you again.\n\n"
                           + "Nobody is told whether you read their messages. Messages are kept on this computer without "
                           + "real encryption.\n\n"
                           + "If the Logos Chat app is installed in this profile, it shares this account and its chats."

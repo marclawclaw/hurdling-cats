@@ -160,9 +160,11 @@ list, media, and any of it across module boundaries.
 Wraps `chat_module` 0.4.1, the current release. The local clones are at 0.3.0, so refresh them first.
 Thin translation, but these behaviours shape it:
 
-- **Restarts end conversations.** The account and address survive, but each `init` is a new
-  installation and older conversations come back `history_only`. Map that to `read-only` and offer
-  "start again with this person".
+- **Restarts end conversations.** The account, address and history survive, but each `init` is a new
+  installation, and older conversations come back `history_only`. So a chat with one person is a series of them,
+  shown as one: writing after a restart starts the next. It isn't started before that, because the other person
+  would see an empty chat from nobody. Until then they can't reach us, and a notice in the chat says so. Groups
+  can't be taken up again from here. They end.
 - **`chat_module` is shared** with the stock Chat app if both are installed: same account, same
   conversations. The adapter must never call `shutdown`, because that ends the installation for both.
 - **Sends can be lost silently** ([#124](https://github.com/logos-co/logos-chat-module/issues/124),
@@ -257,7 +259,7 @@ Each one ends with something you can run.
 | **M0** | Spikes below | Each has a written answer, and this plan is updated |
 | **M1** | **Done.** Contract as LIDL, mock adapter, hub, conformance suite | The hub merges two mock accounts headlessly; killing one adapter leaves the other working |
 | **M2** | **Done.** UI on the mock adapter | List, thread, send and failed send work in Basecamp; the mock settings app connects its adapter through the confirmation; the other intents reach it |
-| **M3** | **Done**, with a headless second peer instead of a second Basecamp. Logos adapter and settings app | Two Basecamp profiles chat on `logos.dev`; a restart shows old chats as read-only |
+| **M3** | **Done**, with a headless second peer instead of a second Basecamp. Logos adapter and settings app | Two Basecamp profiles chat on `logos.dev`; a restart keeps chats with one person, and shows old groups as read-only |
 | **M4** | **Works on a local server; next, a real account.** Matrix adapter (sync, text, encryption) and settings app (login, verification by recovery key) | An encrypted room works both ways with Element, including after a restart |
 | **M5** | **Mostly done.** Matrix replies, edits, reactions, threads, spaces. Images and contract 1.0 are left | Every adapter passes conformance |
 | **M5b** | **Written;** Signal holds a conversation with its mock server. Discord and Signal adapters and settings apps | Each holds a conversation with the real service |
