@@ -69,7 +69,8 @@ FREENET = {"freenet": ("protocols/freenet/adapter", "lgx"), "freenet_ui": ("prot
 MORE = {"": {}, "logos": LOGOS | LOGOS_OURS, "freenet": FREENET}  # What can be asked for besides PACKAGES.
 NETWORK = "logos.dev"
 TOOLS = {"sway": "sway-unwrapped", "wtype": "wtype", "grim": "grim", "wf-recorder": "wf-recorder",
-         "ffmpeg": "ffmpeg-headless^bin", "tuwunel": "matrix-tuwunel", "emoji": "noto-fonts-color-emoji"}
+         "ffmpeg": "ffmpeg-headless^bin", "tuwunel": "matrix-tuwunel", "emoji": "noto-fonts-color-emoji",
+         "symbols": "unifont^out"}
 
 
 class Failed(Exception):
@@ -352,6 +353,7 @@ def start(what=""):
     fonts = Path(root, "home/.local/share/fonts")
     fonts.mkdir(parents=True)
     (fonts / "emoji").symlink_to(BUILDS / "emoji/share/fonts")
+    (fonts / "symbols").symlink_to(BUILDS / "symbols/share/fonts/opentype")
     save(run)
     log(run, f"start: {run['source']}")
     try:
