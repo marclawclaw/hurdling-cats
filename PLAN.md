@@ -1,8 +1,8 @@
 # Hurdling Cats: plan
 
 A multi-protocol chat app for Basecamp. Status, 2026-12-30: the hub, the chat app and six adapters exist, on
-contract 0.4. Logos Chat works on `logos.dev`, Matrix on local servers, Freenet on nodes that only find each other, Ratspeak between nodes on one computer; Discord and
-Signal have only met stand-ins for their servers. How the chat app behaves is in [ui/DESIGN.md](ui/DESIGN.md).
+contract 0.4. Logos Chat works on `logos.dev`, Matrix on local servers, Freenet on nodes that only find each other, Ratspeak between nodes on one computer,
+Signal with Signal's own mock server; Discord has only met a stand-in for its servers. How the chat app behaves is in [ui/DESIGN.md](ui/DESIGN.md).
 
 ## Goal
 
@@ -260,7 +260,7 @@ Each one ends with something you can run.
 | **M3** | **Done**, with a headless second peer instead of a second Basecamp. Logos adapter and settings app | Two Basecamp profiles chat on `logos.dev`; a restart shows old chats as read-only |
 | **M4** | **Works on a local server; next, a real account.** Matrix adapter (sync, text, encryption) and settings app (login, verification by recovery key) | An encrypted room works both ways with Element, including after a restart |
 | **M5** | **Mostly done.** Matrix replies, edits, reactions, threads, spaces. Images and contract 1.0 are left | Every adapter passes conformance |
-| **M5b** | **Written.** Discord and Signal adapters and settings apps | Each holds a conversation with the real service |
+| **M5b** | **Written;** Signal holds a conversation with its mock server. Discord and Signal adapters and settings apps | Each holds a conversation with the real service |
 | **M6** | **Pipeline done**, nothing released. Packaging and first release | A clean Basecamp installs it from a catalogue |
 | **M7** | **Written**, and tried with real nodes that have no network. Freenet adapter and settings app | A River room works with **no chat UI change**. That is the test of the design |
 | **M8** | **Written**, and tried with real nodes on one computer. Ratspeak adapter and settings app | A chat works with Ratspeak and Sideband over a real Reticulum network |
