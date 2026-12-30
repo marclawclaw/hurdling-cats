@@ -14,7 +14,7 @@ and Freenet.
 | Matrix | Works, on local test servers. Not tried yet with a real account |
 | Logos Chat | Works on `logos.dev` |
 | Discord | Written, tested only against a stand-in. **As a bot**, not as you: Discord cancels logins to a person's account |
-| Signal | Written, tested only against a stand-in. See [its README](protocols/signal/README.md) first; AGPL-3.0 |
+| Signal | Works with Signal's own mock server. Not tried yet with a real account. See [its README](protocols/signal/README.md) first; AGPL-3.0 |
 | Freenet (River) | Works with nodes that only find each other. Not tried yet on the real Freenet. See [its README](protocols/freenet/README.md) first |
 
 - **Try it:** `./dogfood.sh --nightly` downloads the newest nightly build and starts it in a Basecamp of its own.

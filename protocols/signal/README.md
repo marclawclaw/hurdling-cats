@@ -2,8 +2,10 @@
 
 An adapter that links to the Signal account on a phone, as Signal Desktop does, and its settings app.
 
-**It has never talked to Signal.** Its tests use a stand-in for the servers. What only the first real link
-can show is whether `core/src/network.rs` works: linking, receiving, sending, and what the errors look like.
+**It has never talked to the real Signal.** The whole app has linked, received and sent with
+[Signal's own mock server](https://github.com/signalapp/Mock-Signal-Server), the one Signal Desktop is tested with.
+That server lacks a few calls that presage makes, so `test-server/phone.mjs` answers those itself. What only the first
+real link can show is whether Signal's servers and a real phone agree, and what their errors look like.
 
 ## Notice: licence
 
@@ -64,4 +66,7 @@ Best with an account that you can afford to have trouble with. Signal doesn't su
   Needs `protoc` with its include files, and `cmake`.
 - `unshare -rn cargo test -- --ignored` there: the real network code, with no network, fails politely.
 - `adapter/try-in-logos.sh`: the packages in a Logos daemon, with no network.
+- The app against Signal's mock server, as a person uses it:
+  [the recipe](../../.claude/skills/verify-hurdling-cats/features/signal.md). It needs an adapter built for that server
+  (`nix build ./protocols/signal/adapter#test-server-lgx`), which can't reach Signal, as the usual one can't reach the mock.
 - `settings/tests/run.sh`: the settings app, and a decoder reads the QR code it draws.

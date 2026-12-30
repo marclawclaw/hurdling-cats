@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Runs Hurdling Cats in a Basecamp of its own, on a display of its own, and uses it as a person would.
 
-  app build [logos|freenet]     build what the working tree has (only files that git knows)
-  app start [logos|freenet]     start from an empty profile; ready when Hurdling Cats' button is there
+  app build [logos|freenet|signal]   build what the working tree has (only files that git knows)
+  app start [logos|freenet|signal]   start from an empty profile; ready when Hurdling Cats' button is there
                                 "logos" adds Logos Chat, and a person on its public network: the peer
                                 "freenet" adds Freenet, on a network of two nodes that nobody else is in: the
                                 app's own, and one with a person who uses River's riverctl: the peer
+                                "signal" adds Signal, with the mock server that Signal Desktop's tests use, our
+                                own phone, and bob and carol, whom alice knows there
   app doctor                    is this run worth driving? Changes nothing
   app film <feature>            start the video; the next screenshots belong to this feature
   app cut                       end the video, check it, and make a sheet of stills from it
   app click <handle> [right|hover]
+  app scroll <handle>           turn the mouse wheel down where the pointer is, until it is on screen
   app type <handle> <text>      only if that field has the keyboard, so click it first
   app key <keys>                such as Return, ctrl+f, alt+Down
   app wait <handle> [text] [s]  until it is on screen and contains the text, or lacks it if given as '!text';
@@ -37,7 +40,13 @@
   app peer join                 with Freenet: the peer takes the invitation that is on screen
   app peer room <name>          with Freenet: the peer makes a private room, whose invitation is {invitation}
                                 there, `peer say`, `heard` and `lacks` are about the peer's last room
-  app connect mock|matrix|logos|freenet  add this account by the shortest way through the UI, as a precondition
+  app phone scan                with Signal: alice's phone scans the QR code that is on the display, and links the app
+  app phone group <name>        it makes a group with bob and carol, which the app sees once somebody writes in it
+  app phone write <user> <text> alice writes to them on her phone, not in the app
+  app phone linked <n>          until the server knows so many linked devices of hers
+  app reads <user> <text>       with Signal: they open this message of alice's, and their app says so
+                                there, `say <user> <text> [group]`, `heard`, `told` and `untold` are about Signal's bob and carol
+  app connect mock|matrix|logos|freenet|signal  add this account by the shortest way through the UI, as a precondition
   app restart                   quit Basecamp with Ctrl+Q and start it again on the same profile
   app follow <feature>          run every `app ...` in features/<feature>.md in order, until one fails
   app stop                      end everything this run started. The evidence stays
@@ -66,7 +75,8 @@ LOGOS = {name: ("protocols/logos/adapter", f"{name}-lgx") for name in
          ("chat_module", "delivery_module", "rln_module", "rln_lez_module", "membership_allocation_client_module")}
 LOGOS_OURS = {"logos": ("protocols/logos/adapter", "lgx"), "logos_ui": ("protocols/logos/settings", "lgx")}
 FREENET = {"freenet_node_module": ("protocols/freenet/adapter", "freenet_node_module-lgx"), "freenet": ("protocols/freenet/adapter", "lgx"), "freenet_ui": ("protocols/freenet/settings", "lgx")}
-MORE = {"": {}, "logos": LOGOS | LOGOS_OURS, "freenet": FREENET}  # What can be asked for besides PACKAGES.
+SIGNAL = {"signal": ("protocols/signal/adapter", "test-server-lgx"), "signal_ui": ("protocols/signal/settings", "lgx")}
+MORE = {"": {}, "logos": LOGOS | LOGOS_OURS, "freenet": FREENET, "signal": SIGNAL}  # What can be asked for besides PACKAGES.
 NETWORK = "logos.dev"
 TOOLS = {"sway": "sway-unwrapped", "wtype": "wtype", "grim": "grim", "wf-recorder": "wf-recorder",
          "ffmpeg": "ffmpeg-headless^bin", "tuwunel": "matrix-tuwunel", "emoji": "noto-fonts-color-emoji",
@@ -114,6 +124,8 @@ def environment(run):
     """Nothing of the person's session gets in: no home, no display, no session bus (so no keyring)."""
     root = run["root"]
     keep = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "LC_ALL", "TERM", "USER", "LOGNAME", "NIX_SSL_CERT_FILE")}
+    if "signal" in run:
+        keep["HC_SIGNAL_TEST_SERVER"] = f"{root}/signal/server.json"
     return keep | {
         "HC_VERIFY_RUN": run["id"], "HOME": f"{root}/home", "TMPDIR": f"{root}/tmp", "XDG_RUNTIME_DIR": f"{root}/x",
         "DBUS_SESSION_BUS_ADDRESS": f"unix:path={root}/no-bus",
@@ -160,8 +172,9 @@ def end(run, only=None, patience=8):
     raise Failed(f"still running: {ours(run, only)}")
 
 
-def mouse(display):
-    """Plugs a mouse into the display and keeps it there: apps ignore clicks on a display without one. sway moves it."""
+def mouse(display, notches=0):
+    """Plugs a mouse into the display and keeps it there: apps ignore clicks on a display without one. sway moves it.
+    With `notches`, it only turns its wheel down so far, which sway can't."""
     s = socket.socket(socket.AF_UNIX)
     s.connect(display)
     def send(target, request, body):
@@ -176,6 +189,13 @@ def mouse(display):
                 text = struct.pack("=I", len(manager)) + manager.ljust(-(-len(manager) // 4) * 4, b"\0")
                 send(2, 0, message[:4] + text + struct.pack("=II", 1, 3))  # bind it as object 3
                 send(3, 0, struct.pack("=II", 0, 4))  # create_virtual_pointer
+                if notches:
+                    send(4, 5, struct.pack("=I", 0))  # axis_source: a wheel
+                    # With the same time as the last turn, Qt would ignore it.
+                    now = time.monotonic_ns() // 10**6 % 2**32
+                    send(4, 7, struct.pack("=IIii", now, 0, notches * 15 * 256, notches))  # axis_discrete, vertical
+                    send(4, 4, b"")  # frame
+                    return time.sleep(0.2)  # Unplugged at once, it might not count.
 
 
 # --- the inspector: finds and reads, never changes ------------------------------------------------
@@ -295,6 +315,8 @@ def build(what=""):
     refs |= {name: f"git+file://{REPO}?dir={d}#{out}" for name, (d, out) in (PACKAGES | MORE[what]).items()}
     if what == "logos":
         refs["logosctl"] = "github:logos-co/logos-logoscore-cli/0.4.0#ctl"
+    if what == "signal":
+        TOOLS.update({"nodejs": "nodejs", "zbar": "zbar^out"})
     nixpkgs = lib("echo $nixpkgs")
     refs |= {name: f"{nixpkgs}#{attribute}" for name, attribute in TOOLS.items()}
     programs = ["--impure", "--argstr", "nixpkgs", nixpkgs, "--file", str(REPO / "experiments/freenet/programs.nix")]
@@ -309,6 +331,8 @@ def build(what=""):
     bad = [name for name, job in jobs.items() if job.wait()]
     if bad:
         raise Failed("not built: " + ", ".join(f"{b} (see {BUILDS / b}.log)" for b in bad))
+    if what == "signal":
+        phone_build()
     (BUILDS / "source.txt").write_text(source())
     if what:
         (BUILDS / f"source-{what}.txt").write_text(source())
@@ -369,6 +393,8 @@ def start(what=""):
               TUWUNEL_DB_POOL_WORKERS="8", TUWUNEL_DB_POOL_MAX_WORKERS="64")  # Else it takes a thousand threads.
         if what == "freenet":
             node_start(run, node_port)
+        if what == "signal":
+            phone_start(run)
         for name in PACKAGES | MORE[what]:
             package, = (BUILDS / name).glob("*.lgx")
             sh(exe("lgpm"), "--modules-dir", f"{root}/profile/modules", "--ui-plugins-dir", f"{root}/profile/plugins",
@@ -408,12 +434,12 @@ def doctor(run):
         bad += not good
         print(("ok   " if good else "BAD  ") + what + (f": {detail}" if detail else ""))
     procs = ours(run)
-    for name, pattern in ({"sway": "/sway ", "basecamp": "LogosBasecamp", "homeserver": "tuwunel "} | ({"node": "/freenet network "} if "node" in run else {})).items():
+    for name, pattern in ({"sway": "/sway ", "basecamp": "LogosBasecamp", "homeserver": "tuwunel "} | ({"node": "/freenet network "} if "node" in run else {}) | ({"phone": "phone.mjs"} if "signal" in run else {})).items():
         n = [p for p, c in procs if re.search(pattern, c)]
         check(f"{name} runs", bool(n), f"pid {n[0]}" if n else f"see {run['evidence']}")
     check("built from this working tree", run["source"] == source(), run["source"])
     # The port must be listened on by a process of this run, not by someone else's Basecamp.
-    inodes = {l.split()[9] for t in ("tcp", "tcp6") for l in Path("/proc/net", t).read_text().splitlines()[1:] if l.split()[1].endswith(f":{run['port']:04X}") and l.split()[3] == "0A"}
+    inodes = {l.split()[9] for t in ("tcp", "tcp6") if Path("/proc/net", t).exists() for l in Path("/proc/net", t).read_text().splitlines()[1:] if l.split()[1].endswith(f":{run['port']:04X}") and l.split()[3] == "0A"}
     holders = [p for p, _ in procs for f in Path(f"/proc/{p}/fd").glob("*") if any(f"socket:[{i}]" == link(f) for i in inodes)]
     check("the inspector's port is ours", bool(holders), str(run["port"]))
     try:
@@ -459,6 +485,15 @@ def click(run, handle, how="left"):
         # In one message: on a busy machine two would drift apart, and be a long press.
         swaymsg(run, f"seat - cursor press {button}; seat - cursor release {button}")
         time.sleep(0.2)
+
+
+def scroll(run, handle):
+    def turn():
+        if not find(run, handle):
+            mouse(f"{run['root']}/x/{run['display']}", 2)
+        return find(run, handle)
+    until(f"scrolling down doesn't bring {handle}", turn, 20)
+    time.sleep(0.5)  # It may still be moving.
 
 
 def key(run, keys):
@@ -543,12 +578,19 @@ def join(run, user, name):
     save(run)
 
 
-def say(run, user, text):
+def say(run, user, text, group=None):
+    if "signal" in run:
+        return ask_phone(run, "say", who=user, text=text, group=group)
     path = f"/_matrix/client/v3/rooms/{urllib.parse.quote(run['room'])}/send/m.room.message/{time.time_ns()}"
     matrix(run, user, "PUT", path, {"msgtype": "m.text", "body": text})
 
 
 def heard(run, user, text):
+    if "signal" in run:
+        count = until(f"{user} didn't get {text!r} from alice", lambda: ask_phone(run, "heard", who=user, text=text), 20)
+        if count > 1:
+            raise Failed(f"{user} got it {count} times")
+        return "once"
     path = f"/_matrix/client/v3/rooms/{urllib.parse.quote(run['room'])}/messages?dir=b&limit=50"
     def test():
         return [e["event_id"] for e in matrix(run, user, "GET", path)["chunk"] if e["sender"] == "@alice:localhost" and e["content"].get("body") == text]
@@ -560,6 +602,8 @@ def heard(run, user, text):
 
 def has_read(run, user, text):
     """Whether alice's read receipt in the last room made is at this message or a later one."""
+    if "signal" in run:
+        return ask_phone(run, "told", who=user, text=text)
     path = f"/_matrix/client/v3/rooms/{urllib.parse.quote(run['room'])}/messages?dir=f&limit=100"
     events = [(e["event_id"], e["content"].get("body")) for e in matrix(run, user, "GET", path)["chunk"]]
     at = [n for n, (_, body) in enumerate(events) if body == text]
@@ -662,6 +706,62 @@ def pia(run, what, text=""):
     save(run)
 
 
+# --- Signal: the mock server that Signal Desktop's own tests use, alice's phone, and people she knows ------
+
+PHONE = REPO / "protocols/signal/test-server"
+
+
+def phone_build():
+    """The server and what it needs, as package-lock.json pins them."""
+    place = BUILDS / "signal-server"
+    place.mkdir(exist_ok=True)
+    for name in ("phone.mjs", "package.json", "package-lock.json"):
+        shutil.copy(PHONE / name, place)
+    path = f"{BUILDS / 'nodejs/bin'}:{os.environ['PATH']}"
+    with open(BUILDS / "signal-server.log", "w") as out:
+        if subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=place, env=os.environ | {"PATH": path}, stdout=out, stderr=out).returncode:
+            raise Failed(f"not built: signal-server (see {BUILDS / 'signal-server.log'})")
+
+
+def phone_start(run):
+    home = Path(run["root"], "signal")
+    home.mkdir()
+    spawn(run, "phone", [str(BUILDS / "nodejs/bin/node"), str(BUILDS / "signal-server/phone.mjs"), str(home)], DEBUG="mock:*")
+    ready = home / "ready.json"
+    run["signal"] = json.loads(until("Signal's mock server doesn't start; see phone.log", lambda: ready.exists() and ready.read_text(), 30))["control"]
+    save(run)
+
+
+def ask_phone(run, do, **options):
+    if "signal" not in run:
+        raise Failed("this run has no Signal. Start it with: app start signal")
+    request = urllib.request.Request(run["signal"], data=json.dumps({"do": do} | options).encode())
+    with urllib.request.urlopen(request, timeout=60) as r:
+        reply = json.loads(r.read())
+    if "error" in reply:
+        raise Failed(reply["error"])
+    return reply["ok"]
+
+
+def phone(run, what, *args):
+    if what == "scan":
+        # What the phone's camera would see: the display, not what the app says the code is.
+        seen = Path(run["root"], "camera.png")
+        def code():
+            tool(run, "grim", str(seen))
+            read = subprocess.run([str(BUILDS / "zbar/bin/zbarimg"), "--quiet", "--raw", str(seen)], capture_output=True, text=True)
+            return read.stdout.strip()
+        ask_phone(run, "scan", url=until("no QR code can be read from the display", code, 20))
+    elif what == "group":
+        ask_phone(run, "group", name=args[0])
+    elif what == "write":
+        ask_phone(run, "phone", to=args[0], text=args[1])
+    elif what == "linked":
+        until(f"alice doesn't have {args[0]} linked devices", lambda: ask_phone(run, "devices") == int(args[0]), 20)
+    else:
+        raise Failed("scan, group, write or linked")
+
+
 def peer(run, what, text=""):
     if "node" in run:
         return pia(run, what, text)
@@ -721,6 +821,11 @@ def connect(run, which):
     if which == "logos":
         one(run, "start", 20)
         click(run, "start")
+    if which == "signal":
+        one(run, "link", 20)
+        click(run, "link")
+        one(run, "qr", 20)
+        phone(run, "scan")
     if which == "freenet":
         one(run, "allow", 20)
         click(run, "allow")
@@ -784,7 +889,7 @@ def main():
     command, args = sys.argv[1], sys.argv[2:]
     if command in ("build", "start"):
         if len(args) > 1 or "".join(args) not in MORE:
-            raise Failed(f"app {command} [logos|freenet]")
+            raise Failed(f"app {command} [logos|freenet|signal]")
         return globals()[command](*args)
     if command == "mouse":
         return mouse(*args)
@@ -799,6 +904,7 @@ def main():
         elif command == "film": film(run, *args)
         elif command == "cut": cut(run)
         elif command == "click": click(run, *args)
+        elif command == "scroll": scroll(run, *args)
         elif command == "type":
             typing(run, *args)
         elif command == "key": key(run, *args)
@@ -810,6 +916,8 @@ def main():
         elif command == "connect": connect(run, *args)
         elif command == "follow": return follow(run, *args)
         elif command == "peer": peer(run, *args)
+        elif command == "phone": phone(run, *args)
+        elif command == "reads": ask_phone(run, "receipt", who=args[0], text=args[1], type="Read")
         elif command == "room": room(run, *args)
         elif command == "join": join(run, *args)
         elif command == "say": say(run, *args)
