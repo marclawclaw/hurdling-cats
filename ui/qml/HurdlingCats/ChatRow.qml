@@ -9,14 +9,29 @@ Item {
     id: root
 
     required property var row
+    readonly property var look: ({
+        failed: { icon: "warning", color: Theme.palette.error },
+        draft: { icon: "edit", color: Theme.palette.info },
+        invited: { icon: "mail", color: Theme.palette.accentOrange },
+        ended: { icon: "archive", color: Theme.palette.textTertiary }
+    })[row.mark] || null
 
     implicitHeight: Theme.touch ? 52 : 44
 
-    ColumnLayout {
+    Avatar {
+        id: avatar
+        objectName: "rowAvatar"
         anchors.left: parent.left
+        anchors.leftMargin: Theme.spacing.medium
+        anchors.verticalCenter: parent.verticalCenter
+        face: root.row.face
+    }
+
+    ColumnLayout {
+        anchors.left: avatar.right
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
-        anchors.leftMargin: Theme.spacing.medium
+        anchors.leftMargin: 10
         anchors.rightMargin: Theme.spacing.medium
         spacing: 1
 
@@ -66,12 +81,21 @@ Item {
             Layout.fillWidth: true
             Layout.preferredHeight: 18
             spacing: 6
+            Loader {
+                active: !!root.look
+                visible: active
+                sourceComponent: Glyph {
+                    objectName: "rowMark"
+                    name: root.look ? root.look.icon : ""
+                    color: root.look ? root.look.color : "transparent"
+                }
+            }
             LogosText {
                 objectName: "rowLine"
                 Layout.fillWidth: true
                 text: root.row.line
                 elide: Text.ElideRight
-                color: root.row.failed ? Theme.palette.error : Theme.palette.textSecondary
+                color: root.row.mark === "failed" ? Theme.palette.error : Theme.palette.textSecondary
                 font.pixelSize: Theme.typography.secondaryText
             }
             CountBadge { objectName: "rowBadge"; badge: root.row.badge }

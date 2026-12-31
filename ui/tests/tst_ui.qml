@@ -1,7 +1,10 @@
 import QtQuick
 import QtTest
 
+import Logos.Theme
+
 import "../qml"
+import "../qml/HurdlingCats"
 
 TestCase {
     id: test
@@ -381,6 +384,74 @@ TestCase {
         tryVerify(() => all("threadEntry").length === 1)
         mouseClick(one("threadEntry"))
         compare(app.store.thread.place.conversation, "t")
+    }
+
+    // --- looks ---
+
+    function test_colours_can_be_read() {
+        const light = c => [c.r, c.g, c.b].map(v => v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4))
+                                          .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0)
+        const contrast = (a, b) => (Math.max(light(a), light(b)) + 0.05) / (Math.min(light(a), light(b)) + 0.05)
+        const grounds = [Theme.palette.background, Theme.palette.backgroundSecondary, Theme.palette.surface]
+        compare(contrast(Theme.colors.white, Theme.colors.black), 21)
+        compare(Tints.all.length, 8)
+        for (let i = -1; i < 8; ++i) {
+            // Your own name is only ever on the first.
+            for (const ground of i < 0 ? grounds.slice(0, 1) : grounds)
+                verify(contrast(Tints.of(i), ground) >= 4.5, i + " on " + ground)
+            const fill = Tints.fill(i)
+            compare(fill.a, 1, "the same on every ground")
+            verify(contrast(Tints.of(i), fill) >= 4.5, "letter " + i)
+        }
+    }
+
+    function talk() {
+        const bob = bridge.message("m1", "hi", false)
+        const more = Object.assign(bridge.message("m2", "", false), { body: { type: "deleted" } })
+        const mine = Object.assign(bridge.message("m3", "yes", true), { sent: { type: "delivered" } })
+        bridge.history = { x: [bob, more, mine] }
+        bridge.chatList[0].conversation.peer = "@them"
+        bridge.memberList = [{ address: "@them", name: "Robert", me: false }]
+        bridge.event("conversations_changed")
+        open(0)
+    }
+
+    function test_a_person_has_one_colour_in_every_place() {
+        talk()
+        app.store.showPanel("details")
+        tryVerify(() => all("member").length === 1)
+        const shown = all("senderAvatar", one("message:m1"))[0]
+        const face = shown.color
+        compare(all("sender", one("message:m1"))[0].color, Tints.of(shown.face.tint))
+        compare(one("headerAvatar").color, face)
+        compare(one("memberAvatar").color, face)
+        compare(all("rowAvatar", child("chatList").itemAtIndex(0))[0].color, face)
+        verify(!Qt.colorEqual(all("senderAvatar", one("message:m3"))[0].color, face))
+    }
+
+    function test_messages_line_up_beside_the_avatars() {
+        talk()
+        const left = name => all(name).filter(t => t.visible).map(t => Math.round(t.mapToItem(one("messageList"), 0, 0).x))
+        const margin = one("composer").x
+        compare(all("senderAvatar").length, 2)
+        compare(left("senderAvatar"), [margin, margin])
+        const at = left("text")[0]
+        verify(at >= margin + 28)
+        for (const x of left("text").concat(left("sender"), left("bodyIcon"), left("sentIcon")))
+            compare(x, at)
+        const day = one("dayLine")
+        verify(Math.abs(day.mapToItem(app, day.width / 2, 0).x
+                        - one("messageList").mapToItem(app, one("messageList").width / 2, 0).x) <= 1)
+        app.width = 640
+        tryVerify(() => one("messageList").width < 420)
+        tryVerify(() => all("senderAvatar").length === 0)
+        tryVerify(() => left("text").concat(left("sender"), left("bodyIcon")).every(x => x === one("composer").x))
+    }
+
+    function test_the_open_chat_is_marked_in_the_list() {
+        open(1)
+        const marked = () => all("openBar").filter(b => b.visible).map(b => b.parent.row.title)
+        tryVerify(() => JSON.stringify(marked()) === '["Chat y"]')
     }
 
     // --- widths ---

@@ -50,6 +50,7 @@ ColumnLayout {
             sourceComponent: MessageRow {
                 store: root.store
                 timeline: root.store.main
+                gutter: replies.gutter
                 row: ({ type: "message", key: "parent", last: "", day: "", isNew: false, first: true, newestMine: false,
                         message: root.store.threadParent })
             }
@@ -63,7 +64,7 @@ ColumnLayout {
     StatusLine {
         Layout.fillWidth: true
         visible: root.store.thread.error !== ""
-        textColor: Theme.palette.error
+        severity: "error"
         text: "Couldn't read the replies. " + Logic.clean(root.store.thread.error)
         action: "Try again"
         onActivated: root.store.thread.refresh()

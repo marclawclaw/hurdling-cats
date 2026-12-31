@@ -176,7 +176,7 @@ ListView {
         readonly property var who: Logic.person(modelData, root.module, root.store.names)
         objectName: "member"
         width: ListView.view.width
-        height: lines.implicitHeight + Theme.spacing.medium
+        height: Math.max(lines.implicitHeight, avatar.size) + Theme.spacing.medium
 
         Rectangle { anchors.fill: parent; color: Theme.palette.overlayLight; visible: over.hovered && !member.modelData.me }
         HoverHandler { id: over }
@@ -190,6 +190,13 @@ ListView {
             anchors.fill: parent
             anchors.leftMargin: Theme.spacing.large
             anchors.rightMargin: Theme.spacing.small
+            spacing: Theme.spacing.small
+            Avatar {
+                id: avatar
+                objectName: "memberAvatar"
+                face: Logic.personFace(member.modelData, root.module, root.store.names)
+                size: 28
+            }
             Column {
                 id: lines
                 Layout.fillWidth: true

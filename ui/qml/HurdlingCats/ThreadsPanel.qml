@@ -22,6 +22,8 @@ ListView {
         id: entry
         required property var modelData
         readonly property bool unread: modelData.thread.unread > 0
+        readonly property string module: root.store.selected ? root.store.selected.module : ""
+        readonly property var face: Logic.personFace(modelData.sender, module, root.store.names)
         objectName: "threadEntry"
         width: ListView.view.width
         implicitHeight: lines.implicitHeight + Theme.spacing.medium * 2
@@ -42,12 +44,16 @@ ListView {
                 anchors.leftMargin: Theme.spacing.large
                 anchors.rightMargin: Theme.spacing.large
                 spacing: 3
-                LogosText {
-                    Layout.fillWidth: true
-                    elide: Text.ElideRight
-                    color: Theme.palette.textSecondary
-                    font.pixelSize: Theme.typography.secondaryText
-                    text: root.store.selected ? Logic.person(entry.modelData.sender, root.store.selected.module, root.store.names).name : ""
+                RowLayout {
+                    spacing: 6
+                    Avatar { face: entry.face; size: 20 }
+                    LogosText {
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        color: Tints.of(entry.face.tint)
+                        font.pixelSize: Theme.typography.secondaryText
+                        text: Logic.person(entry.modelData.sender, entry.module, root.store.names).name
+                    }
                 }
                 LogosText {
                     Layout.fillWidth: true
@@ -73,10 +79,19 @@ ListView {
         }
     }
 
-    LogosText {
+    Column {
         anchors.centerIn: parent
         visible: root.count === 0
-        text: "No threads"
-        color: Theme.palette.textSecondary
+        spacing: Theme.spacing.small
+        Glyph {
+            anchors.horizontalCenter: parent.horizontalCenter
+            name: "thread"
+            size: 24
+            color: Theme.palette.textSecondary
+        }
+        LogosText {
+            text: "No threads"
+            color: Theme.palette.textSecondary
+        }
     }
 }

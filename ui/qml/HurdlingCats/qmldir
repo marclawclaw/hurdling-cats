@@ -1,5 +1,8 @@
 module HurdlingCats
 singleton Icons 1.0 Icons.qml
+singleton Tints 1.0 Tints.qml
+Glyph 1.0 Glyph.qml
+Avatar 1.0 Avatar.qml
 Store 1.0 Store.qml
 Timeline 1.0 Timeline.qml
 Sidebar 1.0 Sidebar.qml

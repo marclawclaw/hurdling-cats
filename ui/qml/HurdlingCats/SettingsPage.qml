@@ -43,6 +43,15 @@ ColumnLayout {
         ["Esc", "Close, clear or go back"]
     ]
 
+    // Before the words for a state, which say the same.
+    component Lamp: Rectangle {
+        property bool on: false
+        implicitWidth: 8
+        implicitHeight: 8
+        radius: 4
+        color: on ? Theme.palette.success : Theme.palette.warning
+    }
+
     spacing: 0
 
     LogosPageBar {
@@ -127,6 +136,7 @@ ColumnLayout {
                                             text: Logic.clean(card.modelData.info.protocol)
                                             font.weight: Theme.typography.weightBold
                                         }
+                                        Lamp { on: card.running }
                                         LogosText {
                                             text: card.running ? "Running" : card.modelData.state === "not_running" ? "Isn't running" : "Needs an update"
                                             color: card.running ? Theme.palette.success : Theme.palette.warning
@@ -176,13 +186,18 @@ ColumnLayout {
                                                 textColor: Theme.palette.textSecondary
                                                 textItem.wrapMode: TextEdit.WrapAnywhere
                                             }
-                                            LogosText {
-                                                objectName: "accountState"
-                                                Layout.fillWidth: true
-                                                wrapMode: Text.Wrap
-                                                font.pixelSize: Theme.typography.secondaryText
-                                                color: account.modelData.state.type === "online" ? Theme.palette.textSecondary : Theme.palette.warning
-                                                text: root.accountState(account.modelData.state)
+                                            RowLayout {
+                                                readonly property bool online: account.modelData.state.type === "online"
+                                                spacing: 6
+                                                Lamp { on: parent.online; Layout.alignment: Qt.AlignTop; Layout.topMargin: 4 }
+                                                LogosText {
+                                                    objectName: "accountState"
+                                                    Layout.fillWidth: true
+                                                    wrapMode: Text.Wrap
+                                                    font.pixelSize: Theme.typography.secondaryText
+                                                    color: parent.online ? Theme.palette.textSecondary : Theme.palette.warning
+                                                    text: root.accountState(account.modelData.state)
+                                                }
                                             }
                                         }
                                     }

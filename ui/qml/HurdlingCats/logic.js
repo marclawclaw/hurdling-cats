@@ -83,14 +83,24 @@ function names(people) {
     return out
 }
 
-function title(listed) {
+// "" for a chat that has no name of any kind.
+function called(listed) {
     var c = listed.conversation
     return named(listed.mark && listed.mark.name) || named(c.name) || (c.peer ? short(c.peer) : "")
+}
+
+function title(listed) {
+    var c = listed.conversation
+    return called(listed)
            || (c.kind === "direct" ? "Unnamed chat" : c.kind === "group" ? "Unnamed group" : "Unnamed channel")
 }
 
+function spaceCalled(listed) {
+    return named(listed.mark && listed.mark.name) || named(listed.space.name)
+}
+
 function spaceTitle(listed) {
-    return named(listed.mark && listed.mark.name) || named(listed.space.name) || "Unnamed space"
+    return spaceCalled(listed) || "Unnamed space"
 }
 
 // What to call a sender or member. `address` is what to show beside a name that they chose themselves,
@@ -104,6 +114,50 @@ function person(sender, module, names) {
     if (own.replace(BLANK, "").toLowerCase() === "you")
         own = ""
     return { name: given || own || short(sender.address), address: !given && own ? short(sender.address) : "" }
+}
+
+// --- faces ---
+
+var TINTS = 8
+
+// Punctuation, accents and symbols, which stand for nobody. QML's regular expressions don't know \p{L}.
+var SIGN = /[\u0000-/:-@[-`{-\u00a9\u00ab-\u00b4\u00b6-\u00b9\u00bb-\u00bf\u00d7\u00f7\u02c2-\u036f\u0591-\u05c7\u0600-\u061f\u2000-\u2bff\u2e00-\u2e7f\u2ff0-\u303f\u3099-\u309c\ud800-\uf8ff\ufe00-\ufe6f\uff00-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65\uffe0-\uffff]/
+
+// The first letter or digit of a name, as a capital, or "".
+function initial(name) {
+    // Array.from would split those of two units.
+    var first = [...clean(name).replace(BLANK, "").normalize("NFC")].find(function (c) {
+        var n = c.codePointAt(0)
+        // Past the first plane are emoji too, and symbols like them.
+        return n > 0xffff ? n < 0x1f000 || n >= 0x20000 && n < 0xe0000 : !SIGN.test(c)
+    })
+    // Some letters have two as their capital.
+    return first ? String.fromCodePoint(first.toUpperCase().codePointAt(0)) : ""
+}
+
+// What an avatar shows: {letter, tint, shape}. `seed` is who or what it is, never a name that they chose,
+// so that nobody gets the look of another by taking their name. `tint` is an index into Tints.
+function face(seed, name, shape) {
+    var h = 0
+    for (var i = 0; i < seed.length; ++i)
+        h = (h * 31 + seed.charCodeAt(i)) % 1000003
+    return { letter: initial(name), tint: h % TINTS, shape: shape }
+}
+
+function personFace(sender, module, names) {
+    var f = face(nameKey(module, sender.address), person(sender, module, names).name, "person")
+    return sender.me ? Object.assign(f, { tint: -1 }) : f
+}
+
+// A direct chat has the look of the person in it.
+function chatFace(listed) {
+    var c = listed.conversation
+    var direct = c.kind === "direct"
+    return face(direct && c.peer ? nameKey(listed.place.module, c.peer) : key(listed.place), called(listed), direct ? "person" : "place")
+}
+
+function spaceFace(listed) {
+    return face(spaceKey(listed), spaceCalled(listed), "place")
 }
 
 function accountName(account) {
@@ -237,6 +291,7 @@ function inChats(x, l) {
 }
 
 // `o` is {selected, drafts, failed}: a key, and maps from keys to a text and to true.
+// `mark` is the state that `line` tells: failed, draft, invited, ended or "".
 function chatRow(x, l, o) {
     var c = l.conversation, k = key(l.place)
     var b = badge(l, l.mark.muted)
@@ -244,12 +299,13 @@ function chatRow(x, l, o) {
     var preview = x.previews ? clean(c.preview) : ""
     var draft = k !== o.selected && o.drafts[k] ? clean(o.drafts[k].text).trim() : ""
     var says = isInvited(l) ? preview || "Invited you" : isEnded(l) ? "Ended" : preview
+    var mark = o.failed[k] ? "failed" : draft ? "draft" : isInvited(l) ? "invited" : isEnded(l) ? "ended" : ""
     return {
-        type: "chat", key: "chat:" + k, chat: k, title: title(l), extra: "",
+        type: "chat", key: "chat:" + k, chat: k, title: title(l), extra: "", face: chatFace(l),
         time: c.activity_ms ? time(c.activity_ms, x.now) : "", pinned: l.mark.pinned, muted: l.mark.muted,
-        line: o.failed[k] ? "Not sent" : draft ? "Draft: " + draft.slice(0, 120)
-                          : [protocol, says.slice(0, 120)].filter(Boolean).join(" · "),
-        failed: !!o.failed[k], bold: b.bold, badge: b
+        line: mark === "failed" ? "Not sent" : mark === "draft" ? "Draft: " + draft.slice(0, 120)
+                                : [protocol, says.slice(0, 120)].filter(Boolean).join(" · "),
+        mark: mark, bold: b.bold, badge: b
     }
 }
 
@@ -320,6 +376,7 @@ function channelRow(l, space, level, muted, grey) {
     var b = badge(l, muted)
     var k = key(l.place)
     return { type: "channel", key: "channel:" + spaceKey(space) + k, chat: k, title: title(l), level: level,
+             icon: { channel: "channel", direct: "person" }[l.conversation.kind] || "group",
              bold: b.bold, badge: b, muted: muted, grey: !!grey }
 }
 
@@ -377,7 +434,7 @@ function spaceRows(x, o) {
         if (o.filter.unread && !any)
             return
         rows.push({
-            type: "space", key: "space:" + k, id: k, title: spaceTitle(s), open: open, bold: bold, muted: s.mark.muted,
+            type: "space", key: "space:" + k, id: k, title: spaceTitle(s), face: spaceFace(s), open: open, bold: bold, muted: s.mark.muted,
             pinned: s.mark.pinned,
             extra: same[s.module + spaceTitle(s)] > 1 ? accountOf(x.adapters, { module: s.module, account: s.account })
                                                       : protocolLabel(x.adapters, s.module, s.account, s.protocol),
@@ -423,7 +480,7 @@ function searchRows(x, o, query) {
     x.spaces.forEach(function (s) {
         var r = rank([spaceTitle(s), s.space.name], [s.protocol])
         if (r >= 0)
-            found.spaces.push({ rank: r, row: { type: "found", key: "found:" + spaceKey(s), id: spaceKey(s), title: spaceTitle(s),
+            found.spaces.push({ rank: r, row: { type: "found", key: "found:" + spaceKey(s), id: spaceKey(s), title: spaceTitle(s), face: spaceFace(s),
                                                 extra: protocolLabel(x.adapters, s.module, s.account, s.protocol) } })
     })
     var rows = []
@@ -519,18 +576,19 @@ function arrange(messages, o) {
     return rows
 }
 
-// What to say of how far a message of ours went: {text, error, info, retry}. Most need nothing said.
+// What to say of how far a message of ours went: {text, icon, error, info, retry}. Most need nothing said.
+// `icon`, here and below, is a name in Icons. Two checks are only for a message that is known to have arrived.
 function sentLabel(sent, newest) {
-    var say = function (text, more) { return Object.assign({ text: text, error: false, info: false, retry: false }, more) }
+    var say = function (text, icon, more) { return Object.assign({ text: text, icon: icon, error: false, info: false, retry: false }, more) }
     switch (sent ? sent.type : "") {
-    case "": return say("")
-    case "queued": return say("Sending…")
-    case "failed": return say("Not sent", { error: true, retry: !!(sent.value && sent.value.retry) })
-    case "handed_off": return newest ? say("Sent, arrival not confirmed", { info: true }) : say("")
-    case "accepted": return say(newest ? "Sent" : "")
-    case "delivered": return say(newest ? "Delivered" : "")
+    case "": return say("", "")
+    case "queued": return say("Sending…", "clock")
+    case "failed": return say("Not sent", "warning", { error: true, retry: !!(sent.value && sent.value.retry) })
+    case "handed_off": return newest ? say("Sent, arrival not confirmed", "check", { info: true }) : say("", "")
+    case "accepted": return newest ? say("Sent", "check") : say("", "")
+    case "delivered": return newest ? say("Delivered", "checks") : say("", "")
     }
-    return say("Unknown send state")
+    return say("Unknown send state", "info")
 }
 
 // What a body says when it is not text.
@@ -545,6 +603,10 @@ function bodyNote(body) {
     case "unsupported": return "Can't be shown here: " + clean(body.value)
     }
     return "A kind of message this version doesn't know"
+}
+
+function bodyIcon(body) {
+    return { media: "clip", deleted: "trash", locked: "lock" }[body.type] || "info"
 }
 
 function preview(body) {
