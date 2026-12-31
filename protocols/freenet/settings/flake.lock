@@ -8,17 +8,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1798623708,
-        "narHash": "sha256-1wSwDj/Q2/5nm02Bdp7tyL5OueA97tE+DKq0mdYk5bU=",
+        "lastModified": 1798715257,
+        "narHash": "sha256-rizTPKkhreNKpua8lQE7GXyUYDk1H+u+PbATsc0GyeI=",
         "owner": "marclawclaw",
         "repo": "freenet-logos-module",
-        "rev": "7524dea256e55aa7508fde7d921523ee760c843f",
+        "rev": "1a0e15abb56e708f0886898cf7c45b38c8888a42",
         "type": "github"
       },
       "original": {
         "owner": "marclawclaw",
         "repo": "freenet-logos-module",
-        "rev": "7524dea256e55aa7508fde7d921523ee760c843f",
+        "rev": "1a0e15abb56e708f0886898cf7c45b38c8888a42",
         "type": "github"
       }
     },

@@ -1,6 +1,6 @@
 {
   "name": "hurdling_cats_matrix_module",
-  "display_name": "Hurdling Cats: Matrix",
+  "display_name": "φ Hurdling Cats: Matrix",
   "version": "0.0.1",
   "type": "core",
   "interface": "cdylib",

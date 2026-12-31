@@ -5,7 +5,7 @@
     logos-module-builder.url = "github:logos-co/logos-module-builder/0.4.0";
     # The input's name is the dependency's name, which is how the builder finds it.
     freenet_node_module = {
-      url = "github:marclawclaw/freenet-logos-module/7524dea256e55aa7508fde7d921523ee760c843f";
+      url = "github:marclawclaw/freenet-logos-module/1a0e15abb56e708f0886898cf7c45b38c8888a42";
       inputs.logos-module-builder.follows = "logos-module-builder";
     };
   };

@@ -1,6 +1,6 @@
 {
   "name": "hurdling_cats_signal_ui",
-  "display_name": "Signal Settings",
+  "display_name": "φ Signal Settings",
   "version": "0.0.1",
   "type": "ui_qml",
   "category": "chat",

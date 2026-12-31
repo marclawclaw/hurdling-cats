@@ -22,7 +22,7 @@ Best with an account that you can afford to have trouble with. Signal doesn't su
 1. `nix build ./protocols/signal/adapter#lgx -o signal-adapter` and
    `nix build ./protocols/signal/settings#lgx -o signal-settings`, then install both files in a Basecamp that has
    Hurdling Cats, such as the one of `./dogfood.sh`.
-2. Open "Signal Settings", name the device and press "Show QR code".
+2. Open "φ Signal Settings", name the device and press "Show QR code".
 3. On the phone: Signal > Settings > Linked devices, link a new device, scan the code. If the phone offers to
    transfer the message history, choose not to: the adapter can't take it.
 4. When the settings app shows your number, press "Add to Hurdling Cats".

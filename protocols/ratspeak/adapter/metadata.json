@@ -1,6 +1,6 @@
 {
   "name": "hurdling_cats_ratspeak_module",
-  "display_name": "Hurdling Cats: Ratspeak",
+  "display_name": "φ Hurdling Cats: Ratspeak",
   "version": "0.0.1",
   "type": "core",
   "interface": "cdylib",
