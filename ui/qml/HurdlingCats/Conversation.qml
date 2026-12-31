@@ -51,7 +51,7 @@ Item {
     LogosStateView {
         anchors.fill: parent
         visible: !root.store.selected
-        iconSource: ""
+        iconSource: Icons.chat
         title: "Select a chat"
         message: Theme.hasKeyboard ? "Ctrl+F to search" : ""
     }
@@ -76,10 +76,18 @@ Item {
                 Layout.fillWidth: true
                 implicitHeight: 42
 
+                Loader {
+                    id: avatar
+                    anchors.verticalCenter: parent.verticalCenter
+                    active: !!root.titled
+                    sourceComponent: Avatar { objectName: "headerAvatar"; face: Logic.chatFace(root.titled) }
+                }
+
                 LogosAbstractButton {
                     id: titleButton
                     objectName: "titleButton"
-                    width: Math.min(titleText.implicitWidth, parent.width)
+                    x: second.x
+                    width: Math.min(titleText.implicitWidth, second.width)
                     height: 22
                     Accessible.name: root.name + ", details"
                     onClicked: root.store.showPanel("details")
@@ -102,7 +110,8 @@ Item {
                 // Who can read this chat comes first, so that it stays in sight. The rest shows while it fits.
                 Item {
                     id: second
-                    anchors.left: parent.left
+                    anchors.left: avatar.right
+                    anchors.leftMargin: avatar.active ? 10 : 0
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     height: 20
@@ -234,7 +243,7 @@ Item {
             objectName: "stoppedNotice"
             Layout.fillWidth: true
             visible: !!root.adapter && !root.running
-            textColor: Theme.palette.warning
+            severity: "warning"
             text: !root.adapter ? "" : Logic.clean(root.adapter.info.protocol)
                   + (root.adapter.state === "incompatible" ? " needs an update, or Hurdling Cats does." : " isn't running.")
             action: root.adapter && root.adapter.state === "not_running" ? (root.store.reconnect ? "Reconnecting…" : "Reconnect") : ""
@@ -249,7 +258,7 @@ Item {
             objectName: "accountLine"
             Layout.fillWidth: true
             visible: root.running && (connecting ? late : root.accountState === "offline" || root.accountState === "attention")
-            textColor: connecting ? Theme.palette.textSecondary : Theme.palette.warning
+            severity: connecting ? "info" : "warning"
             text: !root.account ? "" : connecting ? "Connecting…"
                   : root.accountState === "offline" ? "Offline: " + Logic.clean(root.account.state.value).replace(/\.$/, "") + ". You can read; sending may fail."
                   : Logic.clean(root.account.state.value || "")
@@ -272,7 +281,7 @@ Item {
             objectName: "lostReply"
             Layout.fillWidth: true
             visible: root.store.lostReplies.length > 0
-            textColor: Theme.palette.error
+            severity: "error"
             text: "A reply in a thread was not sent"
             action: "Open"
             onActivated: root.store.openLost(root.store.lostReplies[0])

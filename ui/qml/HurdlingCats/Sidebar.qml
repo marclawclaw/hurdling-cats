@@ -278,11 +278,12 @@ Item {
                 required property string json
                 readonly property var row: JSON.parse(json)
                 readonly property bool heading: row.type === "heading"
+                readonly property bool open: !!row.chat && row.chat === root.store.selectedKey
 
                 objectName: key
                 width: ListView.view.width
                 height: content.height
-                color: row.chat && row.chat === root.store.selectedKey ? Theme.palette.surface
+                color: open ? Theme.palette.surface
                      : hover.hovered && !heading ? Theme.palette.overlayLight : "transparent"
                 border.width: list.activeFocus && list.currentIndex === index ? Theme.size.focusWidth : 0
                 border.color: Theme.palette.focus
@@ -290,6 +291,13 @@ Item {
                 Accessible.role: Accessible.ListItem
                 Accessible.name: row.title
 
+                Rectangle {
+                    objectName: "openBar"
+                    visible: line.open
+                    width: 3
+                    height: parent.height
+                    color: Theme.palette.accentOrange
+                }
                 Loader {
                     id: content
                     width: parent.width
@@ -326,7 +334,7 @@ Item {
                 anchors.fill: parent
                 anchors.bottomMargin: parent.height * 0.3
                 visible: list.count === 0 && root.store.loaded
-                iconSource: ""
+                iconSource: root.searching ? Icons.search : root.store.filter.unread ? Icons.check : root.spaces ? Icons.group : Icons.chat
                 kind: addresses && root.accounts.some(function (a) { return a.connecting }) ? LogosStateView.Loading
                                                                                             : LogosStateView.Empty
                 title: root.searching ? "No match for " + Logic.clean(root.store.query.trim())

@@ -6,7 +6,8 @@ contract and the hub" and marked **[C1]** to **[H3]** where used.
 ## Principles
 1. **People and places first, protocols second.** Titles are names. The protocol is small text, never a grouping.
 2. **Say a thing once.** Address, account, send state and protocol appear where they help a decision, not on every row.
-3. **Orange means "for you".** Orange counts are direct messages and mentions. Everything else is white or grey.
+3. **Orange means "for you".** Orange counts are direct messages and mentions. Orange also marks you, what is open and what can be pressed. Other colours say
+   who somebody is or what state something is in, and nothing else is coloured. See "Colour and glyphs".
 4. **Never lose anything quietly.** Failed sends, ended chats, offline accounts and unreadable messages stay in sight until dealt with.
 5. **Nothing depends on which protocol it is.** The UI reads `kind`, `state`, `can`, `security`, `info`. Words that only one protocol needs come from its
    adapter or live in its settings app.
@@ -89,6 +90,26 @@ If two rows in a list have the same title, both get the short address, or the ac
 **Naming** is one step: a direct chat with no local name has a "Name this person" link in its header, which opens `RenameDialog`. Names belong to the person,
 so they survive a new chat and show in groups too.
 
+## Colour and glyphs
+**Avatars** tell people and places apart at a glance: a circle for a person, a rounded square for a group, channel or space, with the first letter or digit of
+the shown name, or a glyph if it has none. `Logic.face` picks one of the 8 muted colours of `Tints` from who it is, module and address (for a place, its key),
+never from the name. So a person has one colour in the list, header, messages, members and threads, and nobody gets it by taking their name. Two people can share
+a colour, so it proves nothing: the address beside the name does. You are orange. No tint can be taken for orange, red or yellow, and each has a contrast of 4.5 or
+more on every ground. The fill is opaque, a fifth tint, so that holds for the letter too.
+
+**States** have a glyph beside their words, never colour alone:
+
+| State | Glyph |
+|---|---|
+| Not sent; draft; invited; ended (line 2 of a row) | warning, red; pencil, blue; envelope, orange; archive box, grey |
+| Sending; sent, or arrival not confirmed; delivered | clock; one check; two checks, green |
+| Attachment; deleted; can't be read; other things not shown | paperclip; bin; lock; info |
+| A line under the header (`StatusLine`) | `severity`: info, blue; warning, yellow; error, red. The ground has a faint tint of it |
+| An app or account in Settings | a dot, green if it runs or is online, else yellow |
+
+Two checks are only for `delivered`. `security` has no glyph: it is the adapter's own text, and a lock could be wrong. No bubbles, gradients or animation, and no
+colour or icon for a protocol.
+
 ## Sidebar
 **Top bar:** `LogosTabBar` with two `LogosTabButton`, then `+` and `⋯` (`LogosIconButton`, flat). No app title: Basecamp's tab says it. `+` opens New chat.
 `⋯` is a `LogosMenu`: "Unread only" (check mark when on), one entry per account if there are several ("Only fry · Matrix"), "Settings", "Keyboard shortcuts".
@@ -99,17 +120,17 @@ With a filter on, a line sits under the search: "Unread only" and a `LogosLink` 
 come first. Enter opens the first, Down moves into the results, Esc clears. If the text could be an address (no spaces, 8 or more characters) and nothing
 matches, the only row is "Start a chat with <text>…".
 
-**Chat row**, 44 high (touch: 52), two lines, no avatars, no chips:
+**Chat row**, 44 high (touch: 52): an avatar (32), then two lines, no chips. The open one has an orange bar (3) on the left, as in Basecamp's sidebar.
 - Line 1: title (14, bold when unread), pin glyph if pinned, mute glyph if muted, time (11, grey).
 - Line 2 (12, grey), then the badge at the right. The first that applies: "Not sent" in red, if a send failed here; "Draft: …"; "Invited you" or the adapter's
-  preview; "Ended"; the preview.
+  preview; "Ended"; the preview. All but the last have a glyph before them.
 - The last three start with the protocol: `Matrix · see you there`. It is left out when only one adapter is connected. With two accounts on one protocol it is
   `Matrix (work) · …`, using the account's name or short address.
 
-**Space row**, 32 high: chevron, name (bold when something in it is unread), protocol, badge. **Section row**, 28 high: chevron, name. **Channel row**, 28
-high: name and badge only. Open or closed state is remembered **[H3]**; new spaces start closed. A closed space or section still shows its channels with
-mentions, and the open channel. Sections without a name have no row. `Joinable` channels are left out; the space's last row is "4 more to join", which shows
-them in grey, and opening one offers "Join".
+**Space row**, 32 high: chevron, avatar (20), name (bold when something in it is unread), protocol, badge. **Section row**, 28 high: chevron, name.
+**Channel row**, 28 high: `#` (or the glyph of a group), name and badge only, with the same bar if open. Open or closed state is remembered **[H3]**; new spaces
+start closed. A closed space or section still shows its channels with mentions, and the open channel. Sections without a name have no row. `Joinable` channels
+are left out; the space's last row is "4 more to join", which shows them in grey, and opening one offers "Join".
 
 **Hundreds of channels:** one flat `ListView` over a `ListModel` built from the tree, so only visible rows exist. Reuse `Logic.sync`. Read the list from the
 hub at most every 300 ms, however many events arrive.
@@ -122,13 +143,17 @@ Rename for me…, Copy address (direct), Details, Leave… . A space has: Pin, M
 app, or reconnects.
 
 ## Conversation
-**Header:** `LogosPageBar` with a two-line `leading`, actions Details (`LogosIcons.info`) and `⋯` (the row menu). Line 2 is, in this order and cut at the end:
+**Header:** `LogosPageBar` with an avatar (32) and two lines in `leading`, actions Details (`LogosIcons.info`) and `⋯` (the row menu). Line 2 is, in
+this order and cut at the end:
 security, short address with a copy button (direct), "Name this person", protocol, account if there are several. Tapping the title opens Details. Security is
 first so that it survives narrow widths.
 
 **Messages** run left, without bubbles, newest at the bottom.
-- Consecutive messages from one sender within 5 minutes are a group. Only the first shows name and time; the others show their time on hover.
-- "You" is orange, with no background behind your messages. A line between days says "Today", "Yesterday", "Mon 21 December".
+- Consecutive messages from one sender within 5 minutes are a group. Only the first shows avatar (28), name and time; the others show their time on hover.
+- Avatars have a gutter of their own, so that everything said lines up. Day lines, "New", notices and folds use the full width. Where the messages have less than
+  420, there is neither avatar nor gutter.
+- The name is in the sender's colour. "You" is orange, with no background behind your messages. A thin grey rule between days says "Today", "Yesterday",
+  "Mon 21 December".
 - Two or more notices in a row (joins, renames) fold into "5 events", which opens on a tap.
 - `Locked`: "Encrypted. This device can't read it." Several in a row fold into "12 messages this device can't read", with the link "Open Matrix settings"
   (from `info.protocol`).
@@ -293,10 +318,12 @@ All in the local clone and in what Basecamp 0.4.2 ships:
   `LogosSearchBar`, `LogosListRow` (Details, Settings), `LogosSwitch`, `LogosMenu`, `LogosMenuItem`, `LogosMenuSeparator`, `LogosIconButton`, `LogosButton`,
   `LogosLink`, `LogosDialog`, `LogosWarningDialog` (leave, delete), `LogosNotice`, `LogosToast`, `LogosStateView`, `LogosSpinner`, `LogosInfoButton`,
   `LogosToolTip`, `LogosCopyableText`, `LogosCopyButton`, `LogosTextArea`, `LogosTextField`, `LogosComboBox`, `LogosScrollBar`.
-- Ours, in `qml/HurdlingCats/`: `ChatRow`, `TreeRow`, `CountBadge`, `Timeline`, `MessageRow`, `Composer`, `DetailsPanel`, `ThreadPanel`, `AccountPicker`. `Chip` goes.
+- Ours, in `qml/HurdlingCats/`: `Avatar`, `Glyph`, `Tints`, `ChatRow`, `TreeRow`, `CountBadge`, `StatusLine`, `Timeline`, `MessageRow`, `Composer`,
+  `DetailsPanel`, `ThreadPanel`, `AccountPicker`. `Chip` goes.
   `LogosListRow` is too tall (52 to 64) for the sidebar.
 - `LogosIcons` has info, more, search, copy, close, back, arrows, check, warning, trash and refresh. Ship our own SVGs for plus, pin, mute, reply, thread,
-  react and arrow-down in `qml/icons/`.
+  react, arrow-down, send, chat, channel, person, group, pencil, envelope, archive, clock, two checks, paperclip and lock in `qml/icons/`: 20 by 20, white, strokes
+  of 1.5. `Icons` names them, with those of `LogosIcons` that a `Glyph` shows.
 
 ## What the settings apps contain
 Same order in each, on one `LogosFormLayout` page with headings, so that the second one feels known. The chat app never shows any of this.

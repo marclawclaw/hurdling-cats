@@ -19,7 +19,7 @@ Item {
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: Theme.spacing.small + (root.row.level || 0) * 16 + (root.opens || root.heading ? 0 : root.row.level ? 20 : 4)
+        anchors.leftMargin: Theme.spacing.small + (root.row.level || 0) * 16 + (root.opens || root.heading || root.row.level ? 0 : 4)
         anchors.rightMargin: Theme.spacing.medium
         spacing: 4
 
@@ -31,6 +31,17 @@ Item {
             color: Theme.palette.textSecondary
             brightness: 1
             rotation: root.row.open ? 90 : 0
+        }
+        Loader {
+            active: !!root.row.icon
+            visible: active
+            sourceComponent: Glyph { name: root.row.icon; size: 16; color: Theme.palette.textTertiary }
+        }
+        Loader {
+            active: !!root.row.face
+            visible: active
+            Layout.rightMargin: 4
+            sourceComponent: Avatar { face: root.row.face; size: 20 }
         }
         LogosText {
             objectName: "rowTitle"
