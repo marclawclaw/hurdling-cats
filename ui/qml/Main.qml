@@ -157,7 +157,7 @@ Rectangle {
         objectName: "firstRun"
         anchors.fill: parent
         visible: root.ready && !root.usable && !root.showSettings
-        iconSource: ""
+        iconSource: Icons.chat
         title: "Your chats, in one list"
         message: "Add an account to begin. You sign in in the protocol's own settings app, then come back here."
         rightActions: [

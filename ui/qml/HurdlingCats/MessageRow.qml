@@ -17,6 +17,8 @@ Item {
     property var menus: null
     required property var row
     property int margin: Theme.spacing.large
+    // Left of what a message says, for the sender's avatar. 0 leaves the avatar out.
+    property int gutter: 0
     // The keyboard is on this row.
     property bool focused: false
 
@@ -25,6 +27,8 @@ Item {
     readonly property bool notice: body.type === "notice"
     readonly property var who: message && timeline.place ? Logic.person(message.sender, timeline.place.module, store.names)
                                                          : ({ name: "", address: "" })
+    readonly property var face: message && timeline.place && row.first && !notice
+                                ? Logic.personFace(message.sender, timeline.place.module, store.names) : null
     readonly property var sent: message ? Logic.sentLabel(message.sent, row.newestMine) : null
     property bool foldOpen: false
 
@@ -70,6 +74,13 @@ Item {
         onLongPressed: root.menus.show(root.message, root, point.position)
     }
 
+    Loader {
+        active: !!root.face && root.gutter > 0
+        x: root.margin
+        y: column.y + sender.y + 2
+        sourceComponent: Avatar { objectName: "senderAvatar"; face: root.face; size: 28 }
+    }
+
     ColumnLayout {
         id: column
         anchors.left: parent.left
@@ -89,30 +100,38 @@ Item {
             Layout.bottomMargin: 6
             sourceComponent: ColumnLayout {
                 spacing: 6
-                LogosText {
-                    objectName: "dayLine"
-                    visible: root.row.day !== ""
-                    Layout.fillWidth: true
-                    Layout.topMargin: 6
-                    horizontalAlignment: Text.AlignHCenter
-                    text: root.row.day
-                    color: Theme.palette.textSecondary
-                    font.pixelSize: 11
-                    font.weight: Theme.typography.weightMedium
-                }
-                RowLayout {
-                    objectName: "newLine"
-                    visible: root.row.isNew
+                component Ruled: RowLayout {
+                    id: ruled
+                    default property alias words: words.data
+                    property color color
                     Layout.fillWidth: true
                     spacing: Theme.spacing.small
-                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.palette.accentOrange }
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: ruled.color }
+                    Item { id: words; implicitWidth: children[0].implicitWidth; implicitHeight: children[0].implicitHeight }
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: ruled.color }
+                }
+                Ruled {
+                    visible: root.row.day !== ""
+                    Layout.topMargin: 6
+                    color: Theme.palette.borderSubtle
+                    LogosText {
+                        objectName: "dayLine"
+                        text: root.row.day
+                        color: Theme.palette.textSecondary
+                        font.pixelSize: 11
+                        font.weight: Theme.typography.weightMedium
+                    }
+                }
+                Ruled {
+                    objectName: "newLine"
+                    visible: root.row.isNew
+                    color: Theme.palette.accentOrange
                     LogosText {
                         text: "New"
                         color: Theme.palette.accentOrange
                         font.pixelSize: 11
                         font.weight: Theme.typography.weightBold
                     }
-                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.palette.accentOrange }
                 }
             }
         }
@@ -140,6 +159,11 @@ Item {
                     Layout.fillWidth: true
                     spacing: Theme.spacing.small
                     Item { Layout.fillWidth: true }
+                    Loader {
+                        active: root.row.type === "locked"
+                        visible: active
+                        sourceComponent: Glyph { name: Logic.bodyIcon({ type: "locked" }); color: Theme.palette.textSecondary }
+                    }
                     LogosText {
                         objectName: "foldText"
                         visible: root.row.type === "locked"
@@ -182,8 +206,10 @@ Item {
 
         // People pick their own names, so the address is beside those.
         RowLayout {
+            id: sender
             visible: !!root.row.first && !root.notice
             Layout.fillWidth: true
+            Layout.leftMargin: root.gutter
             spacing: Theme.spacing.small
             LogosText {
                 objectName: "sender"
@@ -193,7 +219,7 @@ Item {
                 text: root.who.name
                 elide: Text.ElideRight
                 font.weight: Theme.typography.weightBold
-                color: root.message && root.message.sender.me ? Theme.palette.accentOrange : Theme.palette.text
+                color: root.face ? Tints.of(root.face.tint) : Theme.palette.text
             }
             LogosText {
                 objectName: "senderAddress"
@@ -225,6 +251,7 @@ Item {
             active: !!root.message && !!root.message.reply_to
             visible: active
             Layout.fillWidth: true
+            Layout.leftMargin: root.gutter
             Layout.maximumWidth: 560
             sourceComponent: Rectangle {
                 objectName: "quote"
@@ -269,6 +296,7 @@ Item {
             objectName: "text"
             visible: root.body.type === "text"
             Layout.fillWidth: true
+            Layout.leftMargin: root.gutter
             text: visible ? Logic.cut(root.body.value.plain) : ""
             textFormat: TextEdit.PlainText
             wrapMode: TextEdit.Wrap
@@ -282,19 +310,36 @@ Item {
             font.pixelSize: Theme.typography.primaryText
         }
 
-        LogosText {
-            objectName: "bodyNote"
-            visible: !!root.message && !root.notice && root.body.type !== "text"
+        Loader {
+            active: !!root.message && !root.notice && root.body.type !== "text"
+            visible: active
             Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            font.italic: true
-            color: Theme.palette.textSecondary
-            text: visible ? Logic.cut(Logic.bodyNote(root.body)) : ""
+            Layout.leftMargin: root.gutter
+            sourceComponent: RowLayout {
+                spacing: 6
+                Glyph {
+                    objectName: "bodyIcon"
+                    Layout.alignment: Qt.AlignTop
+                    Layout.topMargin: 2
+                    name: Logic.bodyIcon(root.body)
+                    size: 14
+                    color: Theme.palette.textSecondary
+                }
+                LogosText {
+                    objectName: "bodyNote"
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    font.italic: true
+                    color: Theme.palette.textSecondary
+                    text: Logic.cut(Logic.bodyNote(root.body))
+                }
+            }
         }
 
         Flow {
             visible: !!root.message && root.message.reactions.length > 0
             Layout.fillWidth: true
+            Layout.leftMargin: root.gutter
             spacing: Theme.spacing.tiny
             Repeater {
                 model: root.message ? root.message.reactions : []
@@ -326,6 +371,7 @@ Item {
         Loader {
             active: !!root.menus && !!root.message && !!root.message.thread
             visible: active
+            Layout.leftMargin: root.gutter
             sourceComponent: RowLayout {
                 id: threadRow
                 readonly property var thread: root.message ? root.message.thread : null
@@ -359,6 +405,7 @@ Item {
             readonly property bool queued: !!root.message && !!root.message.sent && root.message.sent.type === "queued"
             readonly property string says: !root.sent || queued && !late ? "" : root.sent.text
             visible: !!root.message && !root.notice && (root.message.edited || says !== "")
+            Layout.leftMargin: root.gutter
             spacing: Theme.spacing.small
             Timer { running: stateLine.queued && !stateLine.late; interval: 2000; onTriggered: stateLine.late = true }
             LogosText {
@@ -367,7 +414,18 @@ Item {
                 color: Theme.palette.textTertiary
                 font.pixelSize: 11
             }
+            Loader {
+                active: stateLine.says !== ""
+                visible: active
+                Layout.rightMargin: -4
+                sourceComponent: Glyph {
+                    objectName: "sentIcon"
+                    name: root.sent ? root.sent.icon : ""
+                    color: name === "checks" ? Theme.palette.success : sentState.color
+                }
+            }
             LogosText {
+                id: sentState
                 objectName: "sentState"
                 visible: text !== ""
                 text: stateLine.says

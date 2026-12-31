@@ -13,6 +13,8 @@ Item {
     required property var store
     required property var timeline
     property int margin: Theme.spacing.large
+    // Room for avatars, where the messages can spare it.
+    readonly property int gutter: width < 420 ? 0 : 28 + 10
     // What to say with no messages, and a chat to link to before the first one: {text, open}.
     property string emptyText: "No messages yet"
     property string startText: "Start of the chat"
@@ -206,6 +208,7 @@ Item {
             menus: rowMenus
             row: JSON.parse(json)
             margin: root.margin
+            gutter: root.gutter
             focused: list.activeFocus && list.currentIndex === index
             onQuoteClicked: function (key) { if (list.indexOf(key) >= 0) list.aimAt(key) }
         }
@@ -222,8 +225,8 @@ Item {
                     readonly property bool failed: modelData.state === "failed"
                     property bool late: false
                     objectName: "pending"
-                    x: root.margin
-                    width: list.width - 2 * root.margin
+                    x: root.margin + root.gutter
+                    width: list.width - 2 * root.margin - root.gutter
                     spacing: 3
                     Timer { running: true; interval: 2000; onTriggered: pending.late = true }
                     LogosText {
@@ -233,18 +236,28 @@ Item {
                         wrapMode: Text.Wrap
                         color: Theme.palette.textSecondary
                     }
-                    LogosText {
-                        objectName: "pendingState"
-                        Layout.fillWidth: true
-                        visible: text !== ""
-                        wrapMode: Text.Wrap
-                        font.pixelSize: 11
-                        color: pending.failed ? Theme.palette.error : Theme.palette.textTertiary
-                        text: pending.failed
-                              ? pending.modelData.note + (root.store.mayDuplicate(pending.modelData)
-                                    ? " The protocol restarted since, so sending again may repeat it." : "")
-                              : pending.modelData.state === "waiting" ? "No answer yet, trying again…"
-                              : pending.late ? "Sending…" : ""
+                    RowLayout {
+                        visible: pendingState.text !== ""
+                        spacing: 4
+                        Glyph {
+                            Layout.alignment: Qt.AlignTop
+                            Layout.topMargin: 1
+                            name: pending.failed ? "warning" : "clock"
+                            color: pendingState.color
+                        }
+                        LogosText {
+                            id: pendingState
+                            objectName: "pendingState"
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 11
+                            color: pending.failed ? Theme.palette.error : Theme.palette.textTertiary
+                            text: pending.failed
+                                  ? pending.modelData.note + (root.store.mayDuplicate(pending.modelData)
+                                        ? " The protocol restarted since, so sending again may repeat it." : "")
+                                  : pending.modelData.state === "waiting" ? "No answer yet, trying again…"
+                                  : pending.late ? "Sending…" : ""
+                        }
                     }
                     RowLayout {
                         visible: pending.failed
@@ -318,7 +331,16 @@ Item {
         anchors.centerIn: parent
         width: parent.width
         visible: list.count === 0 && root.timeline.pending.length === 0 && root.timeline.loaded
+        spacing: Theme.spacing.small
+        Glyph {
+            visible: noMessages.visible && noMessages.text !== ""
+            Layout.alignment: Qt.AlignHCenter
+            name: "chat"
+            size: 24
+            color: Theme.palette.textSecondary
+        }
         LogosText {
+            id: noMessages
             objectName: "noMessages"
             visible: root.timeline.older !== "gone"
             Layout.fillWidth: true

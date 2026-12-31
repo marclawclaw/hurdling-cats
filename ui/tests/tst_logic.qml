@@ -132,6 +132,54 @@ TestCase {
         compare(types(old({}), { failed: failed }), ["chat"])
     }
 
+    function test_a_person_looks_the_same_everywhere() {
+        const names = Logic.names([{ module: "m", address: "@bob", name: "Zed" }])
+        const tint = (address, name) => Logic.personFace({ address: address, name: name, me: false }, "m", names).tint
+        compare(tint("@bob", "Robert"), tint("@bob", null))
+        compare(Logic.chatFace(chat("x", { name: "Robert", peer: "@bob" })).tint, tint("@bob", "Robert"))
+        compare(Logic.chatFace(chat("after a restart", { peer: "@bob" }, { name: "Zed" })), Logic.personFace({ address: "@bob" }, "m", names))
+        // Somebody else who takes the name keeps their own colour.
+        const others = "abcdefgh".split("").map(c => tint("@" + c, "Robert"))
+        verify(others.some(t => t !== tint("@bob", "Robert")))
+        compare(others, "abcdefgh".split("").map(c => tint("@" + c, null)))
+        compare(Logic.personFace({ address: "@me", me: true }, "m", names).tint, -1)
+    }
+
+    function test_places_and_people_have_their_own_shapes() {
+        const face = more => Logic.chatFace(chat("x", more))
+        compare(["direct", "group", "channel"].map(k => face({ kind: k }).shape), ["person", "place", "place"])
+        compare(face({ kind: "group", name: "Cats" }).tint, face({ kind: "group", name: "Dogs" }).tint)
+        // What we say for want of a name is not one.
+        compare(["", "  "].map(n => face({ kind: "group", name: n }).letter), ["", ""])
+        compare(Logic.spaceFace(space("zoo", [])).letter, "Z")
+        const used = new Set()
+        for (let i = 0; i < 100; ++i)
+            used.add(Logic.chatFace(chat("g" + i, { kind: "group" })).tint)
+        compare([...used].sort(), [0, 1, 2, 3, 4, 5, 6, 7])
+    }
+
+    function test_the_letter_of_a_name_data() {
+        return [["@bob", "B"], ["", ""], ["👩‍🚀", ""], ["Émile", "É"], ["E\u0301mile", "É"], ["#general", "G"], ["+61 400", "6"], ["🚀 crew", "C"],
+                ["李雷", "李"], ["𠮷野", "𠮷"], ["ßeta", "S"], ["\u3164x", "X"], ["\u202e[x]", "X"], ["…—!", ""], ["\ud83d", ""]]
+            .map((d, i) => ({ tag: i + " " + d[0], name: d[0], letter: d[1] }))
+    }
+
+    function test_the_letter_of_a_name(d) {
+        compare(Logic.face("seed", d.name, "person").letter, d.letter)
+    }
+
+    function test_a_row_marks_what_its_line_tells() {
+        const ended = { state: { type: "ended", value: "" } }, invited = { state: { type: "invited" } }
+        const k = Logic.key(chat("x").place)
+        const on = v => { const o = {}; o[k] = v; return o }
+        const row = (more, o) => { const r = Logic.chatRows(made([chat("x", more)]), options(o))[0]; return [r.mark, r.line] }
+        compare(row({}), ["", "hey"])
+        compare(row(ended), ["ended", "Ended"])
+        compare(row(invited), ["invited", "hey"])
+        compare(row(ended, { drafts: on({ text: "yo" }) }), ["draft", "Draft: yo"])
+        compare(row(invited, { drafts: on({ text: "yo" }), failed: on(true) }), ["failed", "Not sent"])
+    }
+
     // --- badges ---
 
     function test_badges_data() {
@@ -351,6 +399,15 @@ TestCase {
         compare(says("failed", false), "Not sent")
         verify(Logic.sentLabel({ type: "failed", value: { retry: true } }, false).retry)
         compare(Logic.sentLabel(null, true).text, "")
+    }
+
+    function test_only_a_message_that_arrived_looks_so() {
+        const icon = type => Logic.sentLabel({ type: type }, true).icon
+        compare(icon("accepted"), icon("handed_off"))
+        for (const type of ["accepted", "handed_off", "queued", "failed", "new to us"]) {
+            verify(icon(type) !== "", type)
+            verify(icon(type) !== icon("delivered"), type)
+        }
     }
 
     function test_troubles() {
