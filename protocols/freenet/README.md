@@ -23,7 +23,7 @@ made, supported or endorsed by the Freenet project.
 1. Start `./dogfood.sh`, which has all that is needed. For another Basecamp that has Hurdling Cats, build
    `freenet_node_module-lgx` and `lgx` of `./protocols/freenet/adapter` and `lgx` of `./protocols/freenet/settings` with
    `nix build`, and install the three files in this order.
-2. Open "Freenet Settings", choose your name in rooms and press "Add to Hurdling Cats". The node starts then. "State" says
+2. Open "φ Freenet Settings", choose your name in rooms and press "Add to Hurdling Cats". The node starts then. "State" says
    "Connected to Freenet" once it has found others.
 3. Make a room under "New chat" with "Make a group instead", and give one person an invitation from the room's details.
    They can open it in River. Or paste an invitation that you got under "New chat".

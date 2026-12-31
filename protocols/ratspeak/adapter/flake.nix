@@ -5,7 +5,7 @@
     logos-module-builder.url = "github:logos-co/logos-module-builder/0.4.0";
     # The input's name is the dependency's name, which is how the builder finds it.
     ratspeak_node_module = {
-      url = "github:marclawclaw/ratspeak-logos-module/393701695011cfb7736eae2892d608e2d8349300";
+      url = "github:marclawclaw/ratspeak-logos-module/2cb39f6784623bbde711c2b2dfe48d845caee962";
       inputs.logos-module-builder.follows = "logos-module-builder";
     };
   };

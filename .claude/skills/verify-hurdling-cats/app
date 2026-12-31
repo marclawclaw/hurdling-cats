@@ -363,7 +363,7 @@ def source():
 def basecamp(run):
     spawn(run, "basecamp", [exe("LogosBasecamp"), "--user-dir", f"{run['root']}/profile"],
           QML_INSPECTOR_PORT=str(run["port"]), QT_QPA_PLATFORM="wayland", LOGOS_NO_SCHEME_REGISTER="1")
-    until("Basecamp doesn't show Hurdling Cats; see basecamp.log", lambda: find(run, "text=Hurdling Cats"), 90)
+    until("Basecamp doesn't show Hurdling Cats; see basecamp.log", lambda: find(run, "text=φ Hurdling Cats"), 90)
 
 
 def start(what=""):
@@ -459,7 +459,7 @@ def doctor(run):
     holders = [p for p, _ in procs for f in Path(f"/proc/{p}/fd").glob("*") if any(f"socket:[{i}]" == link(f) for i in inodes)]
     check("the inspector's port is ours", bool(holders), str(run["port"]))
     try:
-        check("Basecamp shows Hurdling Cats", bool(find(run, "text=Hurdling Cats")))
+        check("Basecamp shows Hurdling Cats", bool(find(run, "text=φ Hurdling Cats")))
     except OSError as e:
         check("the inspector answers", False, str(e))
     try:

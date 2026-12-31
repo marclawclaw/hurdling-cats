@@ -2139,17 +2139,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1798629870,
-        "narHash": "sha256-CuIqsz3I9zaIzTPhUzaSwmfGE4fXYzSjwLc0A7thJ9E=",
+        "lastModified": 1798694204,
+        "narHash": "sha256-zVNNGwTu/S8WLl3VHAMX2WX7JljObaw9O5fB96CUWZg=",
         "owner": "marclawclaw",
         "repo": "ratspeak-logos-module",
-        "rev": "393701695011cfb7736eae2892d608e2d8349300",
+        "rev": "2cb39f6784623bbde711c2b2dfe48d845caee962",
         "type": "github"
       },
       "original": {
         "owner": "marclawclaw",
         "repo": "ratspeak-logos-module",
-        "rev": "393701695011cfb7736eae2892d608e2d8349300",
+        "rev": "2cb39f6784623bbde711c2b2dfe48d845caee962",
         "type": "github"
       }
     },

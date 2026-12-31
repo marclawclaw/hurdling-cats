@@ -1,6 +1,6 @@
 {
   "name": "hurdling_cats_signal_module",
-  "display_name": "Hurdling Cats: Signal",
+  "display_name": "φ Hurdling Cats: Signal",
   "version": "0.0.1",
   "type": "core",
   "interface": "cdylib",

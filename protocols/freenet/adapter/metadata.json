@@ -1,6 +1,6 @@
 {
   "name": "hurdling_cats_freenet_module",
-  "display_name": "Hurdling Cats: Freenet",
+  "display_name": "φ Hurdling Cats: Freenet",
   "version": "0.0.1",
   "type": "core",
   "interface": "cdylib",

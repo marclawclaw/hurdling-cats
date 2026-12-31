@@ -17,7 +17,7 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
 | Ratspeak | Works between nodes on one computer. Not tried yet on a real Reticulum network. See [its README](protocols/ratspeak/README.md) first; its node is for non-commercial use only |
 
 - **Try it:** `./dogfood.sh --nightly` downloads the newest nightly build and starts it in a Basecamp of its own.
-  `./dogfood.sh` builds this checkout instead. Open Hurdling Cats, press "Add account" and choose a protocol's
+  `./dogfood.sh` builds this checkout instead. Open φ Hurdling Cats, press "Add account" and choose a protocol's
   settings app.
 - **How it works and what is planned:** [PLAN.md](PLAN.md)
 

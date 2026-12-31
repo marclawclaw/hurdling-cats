@@ -20,7 +20,7 @@ and its README says why. This is not made, supported or endorsed by the Ratspeak
 
 1. Build `ratspeak_node_module-lgx` and `lgx` of `./protocols/ratspeak/adapter` and `lgx` of `./protocols/ratspeak/settings`
    with `nix build`, and install the three files in this order in a Basecamp that has Hurdling Cats.
-2. Open "Ratspeak Settings", choose your name and save. The node starts then and makes your address, in a few seconds.
+2. Open "φ Ratspeak Settings", choose your name and save. The node starts then and makes your address, in a few seconds.
 3. Add a connection, `host:port` of a Reticulum server for TCP that you and the other person can both reach. We suggest none,
    since whoever runs it sees your IP address. Or turn on the local network, if you share one.
 4. Press "Add to Hurdling Cats". Paste somebody's address under "New chat", or give them yours.
