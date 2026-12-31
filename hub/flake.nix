@@ -20,7 +20,8 @@
           configFile = ./.. + "/${path}/metadata.json";
           inherit flakeInputs;
         }).packages.${system};
-      packages = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ] (system:
+      # Reading another system here would mean building for it. The catalogue reads them all.
+      packages = nixpkgs.lib.genAttrs [ "x86_64-linux" ] (system:
         let hub = module system "hub" inputs; in
         hub // {
           test-ui-lgx = (module system "hub/test-ui" (inputs // { hurdling_cats_module.packages.${system} = hub; })).lgx;
