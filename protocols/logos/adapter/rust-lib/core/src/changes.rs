@@ -42,3 +42,25 @@ pub fn failed(what: &What, called: impl Fn(&str) -> String) -> String {
     };
     format!("{done}. Another change may have come first. Try again.")
 }
+
+/// Whether chat_module calls this change `change`, and it is about `address` if it is about somebody.
+pub fn is(what: &What, change: &str, about: &str) -> bool {
+    match what {
+        What::Change(Change::Rename { .. }) => change == "metadata",
+        What::Change(Change::SetInviters { .. }) => change == "invite_policy",
+        What::Change(Change::SetRole { address, .. }) => change == "role" && address == about,
+        _ => false,
+    }
+}
+
+/// What to say when chat_module reports that it gave a change up. `who` is whom it is about.
+pub fn given_up(change: &str, who: &str, why: &str) -> String {
+    let done = match change {
+        "metadata" => "This group wasn't renamed".into(),
+        "invite_policy" => "Who can invite people wasn't changed".into(),
+        "role" => format!("Whether {who} is an admin wasn't changed"),
+        "invite" => format!("{who} wasn't added"),
+        _ => "A change to this group wasn't made".into(),
+    };
+    format!("{done}: {why}.")
+}

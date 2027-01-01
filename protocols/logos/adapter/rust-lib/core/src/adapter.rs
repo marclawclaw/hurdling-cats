@@ -557,7 +557,7 @@ pub struct Adapter {
 fn failed(fail: Fail) -> Error {
     match fail {
         Fail::Refused(why) => Error::new(Code::Failed, why),
-        Fail::Unreachable => Error::new(Code::Unavailable, "chat_module did not answer"),
+        Fail::Unreachable => Error::new(Code::Unavailable, "Logos Chat did not answer"),
     }
 }
 
@@ -699,7 +699,7 @@ impl State {
         let detail = &self.delivery.detail;
         let offline = |or: &str| AccountState::Offline(if detail.is_empty() { or.into() } else { detail.clone() });
         if !self.reachable {
-            return AccountState::Offline("chat_module is not answering".into());
+            return AccountState::Offline("Logos Chat is not answering".into());
         }
         if let Some(why) = self.hide_problem() {
             return AccountState::Attention(why);
@@ -1741,7 +1741,7 @@ fn members(s: &State, t: &Talk) -> Vec<Member> {
             _ => false,
         });
         if m.pending {
-            shown.name = Some(format!("{}(joining, takes about two minutes)", shown.name.map(|n| n + " ").unwrap_or_default()));
+            shown.name = Some(format!("{} (joining, takes about two minutes)", shown.name.unwrap_or_else(|| short(&m.address))));
         } else if runs && !changes {
             shown.can = vec![MemberCan::SetRole, MemberCan::Remove];
         }
@@ -1850,6 +1850,18 @@ impl Adapter {
     /// chat_module reported something about this message.
     pub fn message_changed(&self, conversation: &str, id: &str) {
         self.inner.lock().reported(conversation, id);
+        self.changed(Some(conversation));
+    }
+
+    /// chat_module gave up on a change to a group, or on an invite.
+    pub fn change_failed(&self, conversation: &str, change: &str, address: &str, why: &str) {
+        let at = self.inner.lock().sessions.get(conversation).map(|c| At::of(&c.info));
+        self.inner.update(&at.iter().collect::<Vec<_>>(), |s| {
+            s.changes.retain(|p| p.session != conversation || !changes::is(&p.what, change, address));
+            let who = s.name(address).unwrap_or_else(|| short(address));
+            let key = format!("unchanged-{}", s.number());
+            s.tell(conversation.into(), key, changes::given_up(change, &who, why));
+        });
         self.changed(Some(conversation));
     }
 

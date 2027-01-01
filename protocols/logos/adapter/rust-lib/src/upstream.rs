@@ -8,7 +8,7 @@
 use crate::modules;
 use hurdling_cats_interface::contract::{Change, Inviters, Role};
 use hurdling_cats_logos::chat::{self, Chat, Fail, Out, Progress, Result};
-use hurdling_cats_logos::Adapter;
+use hurdling_cats_logos::{plain, Adapter};
 use logos_rust_sdk::{EventData, EventSubscription, LogosError, SubStatus};
 use serde_json::Value;
 use std::sync::mpsc::sync_channel;
@@ -36,12 +36,12 @@ fn ask<T: Send + 'static>(timeout: Duration, call: impl FnOnce(&Client, Callback
 fn verdict(mut envelope: Value) -> Result<Value> {
     match envelope["success"].as_bool() {
         Some(true) => Ok(envelope["value"].take()),
-        _ => Err(Fail::Refused(envelope["error"].as_str().unwrap_or("chat_module gave no reason").into())),
+        _ => Err(Fail::Refused(plain(envelope["error"].as_str().unwrap_or("Logos Chat gave no reason")))),
     }
 }
 
 fn id(value: Value) -> Result<String> {
-    value.as_str().filter(|s| !s.is_empty()).map(String::from).ok_or_else(|| Fail::Refused("chat_module gave no id".into()))
+    value.as_str().filter(|s| !s.is_empty()).map(String::from).ok_or_else(|| Fail::Refused("Logos Chat gave no reason".into()))
 }
 
 fn non_empty(s: Option<String>) -> Option<String> {
@@ -83,7 +83,7 @@ impl Chat for Module {
 
     fn status(&self) -> Result<chat::Status> {
         let s = ask(QUICK, |c, f| c.status_async_with_timeout(QUICK, f))?;
-        Ok(chat::Status { delivery_state: s.delivery_state, detail: s.detail, anonymity: s.anonymity })
+        Ok(chat::Status { delivery_state: s.delivery_state, detail: plain(&s.detail), anonymity: s.anonymity })
     }
 
     fn accounts(&self) -> Result<Vec<chat::Account>> {
@@ -95,7 +95,7 @@ impl Chat for Module {
                 name: Some(a.display_name).filter(|n| !n.is_empty()),
                 primary: a.primary,
                 temporary: a.temporary,
-                error: non_empty(a.error),
+                error: non_empty(a.error).map(|e| plain(&e)),
             })
             .collect())
     }
@@ -286,12 +286,18 @@ pub fn follow(adapter: Weak<OnceLock<Adapter>>) {
             a.renamed(address, name);
         }
     };
+    let unchanged: Tell = |a, e| {
+        if let (Some(conversation), Some(change), Some(address)) = (e.get_str(0), e.get_str(1), e.get_str(2)) {
+            a.change_failed(conversation, change, address, &plain(e.get_str(3).unwrap_or_default()));
+        }
+    };
     for (events, tell) in [
         (chat.on_message_received(), one),
         (chat.on_typed_message_received(), one),
         (chat.on_message_status_changed(), message),
         (chat.on_reactions_changed(), message),
         (chat.on_members_changed(), one),
+        (chat.on_group_change_failed(), unchanged),
         (chat.on_conversation_updated(), one),
         (chat.on_conversation_created(), all),
         (chat.on_conversation_deleted(), all),

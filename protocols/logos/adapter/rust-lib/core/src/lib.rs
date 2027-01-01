@@ -7,7 +7,9 @@
 mod adapter;
 mod changes;
 pub mod chat;
+mod errors;
 mod pieces;
 mod saved;
 
 pub use adapter::{Adapter, Events, Hiding, Identity, Settings, Waits, PRESETS};
+pub use errors::plain;

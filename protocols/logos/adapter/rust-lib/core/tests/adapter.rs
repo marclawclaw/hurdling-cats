@@ -853,7 +853,7 @@ fn groups() {
     let fake = fake();
     let (a, _) = open(&fake, &dir("groups"));
     until("roster", || a.members(ME, "group").unwrap().len() == 2);
-    assert!(a.members(ME, "group").unwrap()[1].name.as_deref().unwrap().contains("joining"));
+    assert!(a.members(ME, "group").unwrap()[1].name.as_deref().unwrap().ends_with("(joining, takes about two minutes)"));
 
     let made = a.create_group(ME, " Dogs ").unwrap();
     let group = find(&a, &made);
@@ -1205,7 +1205,13 @@ fn replies_name_what_they_answer() {
     a.changed(None);
     until("asked", || shown(&a, DIRECT).len() == 1);
     assert_eq!(message(&a, DIRECT, "m-q").can, [Can::Reply, Can::React]);
-    let reply = |text: &str, to: &str| Action::Send { text: text.into(), reply_to: Some(to.into()), request: text.into(), run: conformance::run_of(&a, ME), image: None };
+    let reply = |text: &str, to: &str| Action::Send {
+        text: text.into(),
+        reply_to: Some(to.into()),
+        request: text.into(),
+        run: conformance::run_of(&a, ME),
+        image: None,
+    };
     fake.hang.store(true, Ordering::Relaxed);
     let one = a.act(ME, DIRECT, reply("answer", "m-q")).unwrap().unwrap();
     // To one that has no id yet.
@@ -1236,7 +1242,20 @@ fn an_answer_to_a_message_that_failed_waits_for_it() {
     fake.hang.store(true, Ordering::Relaxed);
     fake.refuse.store(true, Ordering::Relaxed);
     let one = a.act(ME, DIRECT, say(&a, "one", "r1")).unwrap().unwrap();
-    let two = a.act(ME, DIRECT, Action::Send { text: "two".into(), reply_to: Some(one.clone()), request: "r2".into(), run: conformance::run_of(&a, ME), image: None }).unwrap().unwrap();
+    let two = a
+        .act(
+            ME,
+            DIRECT,
+            Action::Send {
+                text: "two".into(),
+                reply_to: Some(one.clone()),
+                request: "r2".into(),
+                run: conformance::run_of(&a, ME),
+                image: None,
+            },
+        )
+        .unwrap()
+        .unwrap();
     fake.hang.store(false, Ordering::Relaxed);
     let failed = Sent::Failed { retry: true };
     until("failed", || sent(&a, DIRECT, &one) == failed && sent(&a, DIRECT, &two) == failed);
@@ -1351,6 +1370,20 @@ fn a_change_that_never_comes_is_said_to_have_failed() {
 }
 
 #[test]
+fn a_change_that_the_module_gives_up_is_said_at_once() {
+    let (_, a, _, id) = our_group("given-up");
+    a.manage(ME, &id, Change::Rename { name: "Cats".into() }).unwrap();
+    a.manage(ME, &id, Change::SetRole { address: BOB.into(), role: Role::Admin }).unwrap();
+    a.change_failed(&id, "metadata", "", "only an admin of this group can do that");
+    a.change_failed(&id, "invite", CAT, "somebody else changed the group at the same time; invite them again");
+    assert_eq!(find(&a, &id).changing, [Change::SetRole { address: BOB.into(), role: Role::Admin }]);
+    let messages = a.window(ME, &id, None, 10).unwrap().messages;
+    let said = |start: &str| messages.iter().any(|m| matches!(&m.body, Body::Notice(text) if text.starts_with(start)));
+    assert!(said("This group wasn't renamed: only an admin"), "{messages:?}");
+    assert!(said("cccccccc…cccccc wasn't added: somebody else changed") || said("Cat wasn't added"), "{messages:?}");
+}
+
+#[test]
 fn a_group_that_we_left_or_were_put_out_of_stays_to_be_read() {
     let (fake, a, _, id) = our_group("left-group");
     fake.receive(&id, "hello", fake.now());
@@ -1386,7 +1419,13 @@ fn nothing_but_text_goes_to_an_app_that_reads_only_that() {
     until("heard", || shown(&a, DIRECT) == ["hello"]);
     let heard = a.window(ME, DIRECT, None, 10).unwrap().messages.remove(0);
     assert!(heard.can.is_empty());
-    let answer = Action::Send { text: "hi".into(), reply_to: Some(heard.key.clone()), request: "r".into(), run: conformance::run_of(&a, ME), image: None };
+    let answer = Action::Send {
+        text: "hi".into(),
+        reply_to: Some(heard.key.clone()),
+        request: "r".into(),
+        run: conformance::run_of(&a, ME),
+        image: None,
+    };
     assert_eq!(a.act(ME, DIRECT, answer).unwrap_err().code, Code::NotPossible);
     let react = Action::React { key: heard.key, emoji: "x".into(), on: true };
     assert_eq!(a.act(ME, DIRECT, react).unwrap_err().code, Code::NotPossible);
@@ -1770,7 +1809,9 @@ fn pictures_are_answered_and_reacted_to() {
     until("taken back", || fake.all_typed("direct")[2].reactions.is_empty() && pictures(&a, DIRECT)[0].reactions.is_empty());
 
     let answer = |a: &Adapter, to: &str, what: Action| match what {
-        Action::Send { text, request, run, image, .. } => a.act(ME, DIRECT, Action::Send { text, request, run, image, reply_to: Some(to.into()) }),
+        Action::Send { text, request, run, image, .. } => {
+            a.act(ME, DIRECT, Action::Send { text, request, run, image, reply_to: Some(to.into()) })
+        }
         _ => unreachable!(),
     };
     let text = answer(&a, &theirs.key, say(&a, "nice", "r1")).unwrap().unwrap();
