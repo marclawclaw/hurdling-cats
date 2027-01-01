@@ -287,10 +287,11 @@ Rectangle {
                     visible: root.ready
                     text: "After a restart of Logos Chat, what others write to you is lost until you have written to them. If only "
                           + "the other person restarted, what you send is lost until they write.\n\n"
-                          + "Every restart ends your groups. Ask a member to invite you again.\n\n"
+                          + "Groups only work with people who use Hurdling Cats, not yet with Logos' own Chat app. Every restart "
+                          + "ends your groups. Ask a member to invite you again.\n\n"
                           + "Nobody is told whether you read their messages. Messages are kept on this computer without "
                           + "real encryption.\n\n"
-                          + "If the Logos Chat app is installed in this profile, it shares this account and its chats."
+                          + "This account is separate from the one in Logos' own Chat app."
                 }
                 RowLayout {
                     visible: root.ready && root.settings.ended > 0
