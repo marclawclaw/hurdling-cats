@@ -34,8 +34,10 @@
   app heard <user> <text>       until they got this text from alice there: asks the homeserver, not the app
   app told <user> <text>        until their homeserver says that alice has read this message of theirs
   app untold <user> <text>      it doesn't say so now
-  app photo <name> <width> <height>   a picture of a cat at dusk, in the home directory. As name.jpg it is as a phone
+  app photo <name> <width> <height>   a picture of a cat at dusk, in Pictures at home. As name.jpg it is as a phone
                                 writes one: turned on its side, with a note of that, of the phone and of the place
+                                With 0 0 it is a file that is no picture
+  app pick <name>               choose that picture in the dialog for files that is open, by typing its path
   app picture <user> <name> [text] [group]   with Matrix or Signal: they send that picture, with a text or without
   app pictured <user> [text]    until they got one picture from alice, with this text. Puts it with the evidence, and
                                 fails if it says anything of a camera or a place
@@ -621,8 +623,26 @@ def heard(run, user, text):
     return got[0]
 
 
+def pictures(run):
+    return Path(run["root"], "home/Pictures")
+
+
+def pick(run, name):
+    """The dialog is Qt's own, in a window that the inspector doesn't see."""
+    windows = lambda: json.loads(sh(str(BUILDS / "sway/bin/swaymsg"), "-t", "get_tree", env=environment(run)))
+    until("no dialog for files is open", lambda: "Choose a picture" in json.dumps(windows()), 10)
+    time.sleep(0.5)
+    key(run, "ctrl+l")
+    tool(run, "wtype", "-d", "25", "--", str(pictures(run) / name))
+    key(run, "Return")
+    until("the dialog stays open", lambda: "Choose a picture" not in json.dumps(windows()), 10)
+
+
 def photo(run, name, width, height):
-    width, height, path = int(width), int(height), Path(run["root"], "home", name)
+    width, height, path = int(width), int(height), pictures(run) / name
+    path.parent.mkdir(exist_ok=True)
+    if not width:
+        return path.write_text("No picture at all")
     cat, of_phone = REPO / "ui/icons/hurdling_cats_ui.png", path.suffix == ".jpg"
     sky = f"gradients=s={width}x{height}:c0=0x16324f:c1=0xf4b27a:nb_colors=2:x0=0:y0=0:x1=0:y1={height}:seed=1"
     draw = f"[0]noise=alls=14:all_seed=1[sky];[1]scale={min(width, height) * 2 // 3}:-1[cat];[sky][cat]overlay=(W-w)/2:H-h*0.85"
@@ -648,7 +668,7 @@ def media(run, user, path, body=None, kind=None):
 
 
 def picture(run, user, name, text="", group=None):
-    path = Path(run["root"], "home", name)
+    path = pictures(run) / name
     width, height = map(int, path.with_suffix(".size").read_text().split())
     if "signal" in run:
         return ask_phone(run, "picture", who=user, file=str(path), text=text or None, group=group, width=width, height=height)
@@ -1135,6 +1155,7 @@ def main():
             if has_read(run, *args):
                 raise Failed("alice's read receipt is there")
         elif command == "photo": photo(run, *args)
+        elif command == "pick": pick(run, *args)
         elif command == "picture": picture(run, *args)
         elif command == "pictured": result = pictured(run, *args)
         elif command == "heard": result = heard(run, *args)

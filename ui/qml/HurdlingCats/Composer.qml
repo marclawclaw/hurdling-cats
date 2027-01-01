@@ -1,3 +1,4 @@
+import QtCore
 import QtQuick
 import QtQuick.Dialogs
 import QtQuick.Layouts
@@ -224,6 +225,7 @@ ColumnLayout {
             id: attachedName
             objectName: "attachedName"
             Layout.fillWidth: true
+            Layout.maximumWidth: implicitWidth + 1
             elide: Text.ElideMiddle
             color: Theme.palette.textSecondary
             font.pixelSize: Theme.typography.secondaryText
@@ -238,11 +240,13 @@ ColumnLayout {
             Accessible.name: "Remove the picture"
             onClicked: root.detach()
         }
+        Item { Layout.fillWidth: true }
     }
 
     FileDialog {
         id: picker
         title: "Choose a picture"
+        currentFolder: StandardPaths.writableLocation(StandardPaths.PicturesLocation)
         nameFilters: ["Pictures (*.jpg *.jpeg *.png *.gif *.webp *.JPG *.JPEG *.PNG *.GIF *.WEBP)"]
         onAccepted: root.attach(Logic.path(selectedFile))
     }

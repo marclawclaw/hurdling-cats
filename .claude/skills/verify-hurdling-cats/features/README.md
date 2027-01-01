@@ -47,6 +47,8 @@ Leave out how it is built. Never weaken a journey to make it pass: a journey tha
 
 - [Connect an account](./connect-account.md): first page, "Add account", the question, refusing it, signing in to Matrix, two protocols in one list.
 - [Read and send messages](./read-and-send.md): invitation, reading, sending, replying, a new encrypted chat, sending again.
+- [Pictures](./pictures.md): receiving, enlarging, picking and sending, in Matrix.
+- [Pictures in Signal](./signal-pictures.md): receiving and sending, with a friend and in a group.
 - [Unread chats](./unread.md): when the mark comes and goes, being away, marking by hand, what the other side is told.
 - [Spaces and threads](./spaces-and-threads.md): the Spaces tab, a channel, a thread and an answer in it.
 - [After a restart](./restart.md): chats, history and sending after quitting, and bringing back an account that isn't running.
