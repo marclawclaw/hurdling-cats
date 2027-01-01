@@ -79,6 +79,11 @@ QtObject {
         case "set_ui_state":
             uiState = args[0]
             return { ok: null }
+        case "open_chat": return { ok: { module: args[0], account: args[1], conversation: "with " + args[2] } }
+        case "create_group": return { ok: { module: args[0], account: args[1], conversation: "group " + args[2] } }
+        case "invite_link": return { ok: { link: "https://p.example/#" + (++nextKey) + "x".repeat(480), note: "Lets one person in" } }
+        case "inspect_adapter":
+            return infos[args[0]] ? { ok: infos[args[0]] } : { error: { code: "unavailable", message: "gone" } }
         case "manage": {
             var managed = JSON.parse(args[0]), change = JSON.parse(args[1])
             var about = function (m) { return m.address === change.address }
@@ -100,11 +105,6 @@ QtObject {
                     c.state = { type: "ended", value: "You left this group." }
             })
             return { ok: null }
-        case "open_chat": return { ok: { module: args[0], account: args[1], conversation: "with " + args[2] } }
-        case "create_group": return { ok: { module: args[0], account: args[1], conversation: "group " + args[2] } }
-        case "invite_link": return { ok: { link: "https://p.example/#" + (++nextKey) + "x".repeat(480), note: "Lets one person in" } }
-        case "inspect_adapter":
-            return infos[args[0]] ? { ok: infos[args[0]] } : { error: { code: "unavailable", message: "gone" } }
         case "window": {
             var all = history[place.conversation] || []
             var end = all.length
