@@ -220,6 +220,23 @@ TestCase {
         compare(sends()[1].image.data, bridge.cat)
     }
 
+    function test_a_picture_that_was_not_kept_says_so() {
+        app.store.setDraft(JSON.stringify(Object.values(bridge.chatList[0].place)), { text: "my cat", replyTo: null, lost: "cat.png" })
+        open(0)
+        verify(one("attached").visible)
+        compare(one("attachedName").text, "cat.png wasn't kept. Attach it again to send it.")
+        one("composer").attach("/home/me/cat.png")
+        compare([one("attachedName").text, one("messageField").text], ["cat.png", "my cat"])
+        mouseClick(one("detach"))
+        verify(!one("attached").visible)
+        const place = bridge.chatList[0].place
+        app.store.outbox = { [JSON.stringify(Object.values(place))]: [
+            { request: "r", place: place, text: "", replyTo: null, chat: app.store.selectedKey, parent: null, lost: "cat.png",
+              state: "failed", note: "Not sent: no", attempts: 0, due: 0, key: null, epoch: -1 }] }
+        tryVerify(() => all("pendingState").some(t => t.text.indexOf("Not sent: no. cat.png wasn't kept.") === 0))
+        verify(!one("sendAgain").visible && one("discard").visible)
+    }
+
     function test_an_account_that_sends_no_pictures_offers_none() {
         open(0)
         verify(one("attachButton").visible)
@@ -247,6 +264,48 @@ TestCase {
         compare(field().text, "for y")
     }
 
+    // As after a restart, while the keyring keeps the hub waiting.
+    function keptLater(text) {
+        const k = JSON.stringify(["one", "a", "x"])
+        bridge.kept = JSON.stringify({ drafts: { [k]: { text: text, replyTo: null, chat: k } }, outbox: [] })
+        bridge.failures = { kept: "unavailable" }
+        app = createTemporaryObject(apps, test, { bridge: bridge, width: test.width, height: test.height })
+        app.store.retryDelay = 20
+        waitForRendering(app)
+        open(0)
+    }
+
+    function test_a_kept_draft_is_in_the_field() {
+        keptLater("from before")
+        compare(one("messageField").text, "")
+        bridge.failures = {}
+        tryCompare(one("messageField"), "text", "from before", 4000)
+    }
+
+    function test_a_kept_draft_does_not_replace_what_is_being_typed() {
+        keptLater("from before")
+        one("messageField").text = "typed since"
+        bridge.failures = {}
+        tryCompare(app.store, "keptIn", "keyring", 4000)
+        compare(one("messageField").text, "typed since")
+    }
+
+    function test_settings_say_how_drafts_are_kept_data() {
+        return [{ tag: "keyring", keyIn: "keyring", failures: {}, says: /^Kept .* encrypted$/ },
+                { tag: "file", keyIn: "file", failures: {}, says: /^Kept .* without real encryption/ },
+                { tag: "opening", failures: { kept: "unavailable" }, says: /^Not kept yet/ },
+                { tag: "locked", failures: { kept: "failed" }, says: /^Lost when you quit: no$/ }]
+    }
+
+    function test_settings_say_how_drafts_are_kept(data) {
+        bridge.keyIn = data.keyIn || ""
+        bridge.failures = data.failures
+        app = createTemporaryObject(apps, test, { bridge: bridge, width: test.width, height: test.height })
+        app.openSettings(1)
+        tryVerify(() => one("keptRow").visible)
+        verify(data.says.test(one("keptRow").subtitle), one("keptRow").subtitle)
+    }
+
     function test_a_stopped_adapter_leaves_the_open_chat_named() {
         open(0)
         const security = one("security").text
@@ -261,7 +320,105 @@ TestCase {
     function test_search_filters_the_list() {
         one("search").text = "chat y"
         waitForRendering(app)
-        shows(["Chats", "Chat y"])
+        shows(["Chats", "Chat y", "Messages"])
+    }
+
+    // --- searching messages ---
+
+    // Types it, and waits until the search is done.
+    function search(text) {
+        app.store.search.delay = 0
+        one("search").text = text
+        tryCompare(app.store.search, "phase", "done")
+        waitForRendering(app)
+    }
+
+    function lines() {
+        return all("rowLine").sort((a, b) => a.mapToItem(app, 0, 0).y - b.mapToItem(app, 0, 0).y).map(t => t.text)
+    }
+
+    function test_a_found_message_says_where_and_by_whom() {
+        const hostile = "<img src='https://evil.example/x'> the cat sat"
+        bridge.history = { x: [bridge.message("m1", "A Cat", true)], y: [bridge.message("m2", hostile, false)] }
+        bridge.peopleList = [{ module: "one", address: "@them", name: "Zoe <b>" }]
+        bridge.event("conversations_changed")
+        search("cat")
+        shows(["Messages", "Chat x", "Chat y"])
+        compare(lines(), ["You: A <b>Cat</b>", "Zoe &lt;b&gt;: …the <b>cat</b> sat"])
+        compare(one("searchNote").text, "Searched the newest 500 messages of 2 chats")
+        // The picture in it, which starts earlier, is text too.
+        search("evil")
+        compare(lines(), ["Zoe &lt;b&gt;: …src='https://<b>evil</b>.example/x'&gt; the cat sat"])
+    }
+
+    function test_no_match_is_said_only_once_it_is_known() {
+        bridge.fill("x", 3)
+        one("search").text = "zebra"
+        waitForRendering(app)
+        verify(!one("emptyList").visible)
+        compare(one("searchNote").text, "Searching…")
+        search("zebras")
+        tryVerify(() => one("emptyList").visible)
+        compare(one("emptyList").title, "No match for zebras")
+        compare(one("emptyList").message, "Searched the newest 500 messages of 2 chats")
+        // With a chat of that name there is a list, which says it at its end.
+        search("chat")
+        compare(one("searchNote").text, "No match in the newest 500 messages of 2 chats")
+    }
+
+    function test_a_found_message_opens_in_its_chat() {
+        bridge.fill("x", 450)
+        bridge.fill("y", 3)
+        search("text 77")
+        shows(["Messages", "Chat x", "Chat x", "Chat x", "1 more in Chat x"])
+        mouseClick(all("moreFound:" + JSON.stringify(["one", "a", "x"]))[0])
+        waitForRendering(app)
+        mouseClick(all("hit:" + JSON.stringify(["one", "a", "x"]) + "x77")[0])
+        const list = one("messageList")
+        const top = () => all("message:x77")[0].mapToItem(list, 0, 0).y
+        tryVerify(() => all("message:x77").length === 1 && Math.abs(top() - list.height / 4) < 3)
+        compare(app.store.main.marked, "x77")
+        tryCompare(app.store.main, "marked", "", 3000)
+        verify(Math.abs(top() - list.height / 4) < 3, "it stays there")
+        // The next one is a click away.
+        compare(one("search").text, "text 77")
+        verify(!one("farNew").visible)
+    }
+
+    function test_more_found_in_a_chat_are_shown_by_keyboard_in_a_narrow_window() {
+        app.width = 420
+        bridge.fill("x", 20)
+        keyClick(Qt.Key_F, Qt.ControlModifier)
+        search("text 1")
+        shows(["Messages", "Chat x", "Chat x", "Chat x", "8 more in Chat x"])
+        compare(lines(), ["@them: <b>text</b> <b>1</b>9", "@them: <b>text</b> <b>1</b>8", "@them: <b>text</b> <b>1</b>7"])
+        const list = one("chatList")
+        keyClick(Qt.Key_Down)
+        tryVerify(() => list.activeFocus)
+        for (let i = 0; i < 3; ++i)
+            keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => list.count === 14)
+        // Past the last one is only what the search says of itself.
+        for (let i = 0; i < 20; ++i)
+            keyClick(Qt.Key_Down)
+        compare(list.currentIndex, 12)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => one("messageList").visible)
+        compare(app.store.main.marked, "x1")
+        // Another search starts with few again.
+        search("text")
+        compare(list.count, 6)
+    }
+
+    function test_enter_opens_a_found_message_before_it_starts_a_chat() {
+        bridge.history = { x: [bridge.message("m1", "my umbrella", false)] }
+        keyClick(Qt.Key_F, Qt.ControlModifier)
+        search("umbrella")
+        shows(["Messages", "Chat x", "Start a chat with umbrella…"])
+        keyClick(Qt.Key_Return)
+        compare(app.store.selected.conversation, "x")
+        verify(!app.dialogOpen)
     }
 
     function test_a_narrow_window_shows_one_pane() {
@@ -460,7 +617,7 @@ TestCase {
     function test_a_space_found_by_search_opens_in_its_tab() {
         spaces()
         one("search").text = "space c"
-        shows(["Channels", "general", "nix", "lobby", "Spaces", "Space cats"])
+        shows(["Channels", "general", "nix", "lobby", "Spaces", "Space cats", "Messages"])
         click("Space cats")
         compare(one("search").text, "")
         compare(app.store.ui.tab, "spaces")
@@ -1084,17 +1241,139 @@ TestCase {
         keyClick(Qt.Key_N, Qt.ControlModifier)
         tryVerify(() => app.dialogOpen)
         verify(!child("ownAddress").visible)
+        verify(!child("newChatCode").visible)
         keyClick(Qt.Key_Escape)
         tryVerify(() => !app.dialogOpen)
         keyClick(Qt.Key_Comma, Qt.ControlModifier)
         tryVerify(() => all("accountState").length === 1)
         verify(!one("accountAddress").visible)
+        verify(!one("accountCode").visible)
         keyClick(Qt.Key_Escape)
         bridge.chatList = []
         bridge.event("conversations_changed")
         tryVerify(() => one("emptyList").visible)
         verify(one("emptyList").message.indexOf("address") < 0)
-        compare(all("emptyAddress").length, 0)
+        compare(all("emptyAddress").length + all("emptyCode").length, 0)
+    }
+
+    // The groups of an address as a dialog shows it.
+    function inBlocks(name) {
+        return all("block", child(name)).map(b => b.text)
+    }
+
+    function keysAreAddresses() {
+        bridge.adapterList[0].info.address_is_key = true
+        bridge.event("adapters_changed")
+    }
+
+    function test_an_address_is_shown_as_a_code_wherever_it_is_given_out() {
+        const address = "0123456789abcdef".repeat(4)
+        bridge.adapterList[0].accounts[0].address = address
+        keysAreAddresses()
+        const look = (name) => {
+            const link = child(name) || one(name)
+            tryVerify(() => link.visible)
+            mouseClick(link)
+            tryVerify(() => child("myCode").visible)
+            // Exactly that, as what reads it takes it all.
+            compare(child("myCode").text, address)
+            verify(child("myCode").fits)
+            compare(inBlocks("codeAddress").join(""), address)
+            compare(inBlocks("codeAddress").length, 16)
+            compare(child("copyCode").value, address)
+            mouseClick(child("codeClose"))
+            tryVerify(() => !child("myCode").visible)
+        }
+        keyClick(Qt.Key_N, Qt.ControlModifier)
+        tryVerify(() => child("addressField").visible)
+        child("addressField").text = "@bob"
+        look("newChatCode")
+        compare(child("addressField").text, "@bob")
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !app.dialogOpen)
+        keyClick(Qt.Key_Comma, Qt.ControlModifier)
+        tryVerify(() => all("accountCode").length === 1)
+        look("accountCode")
+        keyClick(Qt.Key_Escape)
+        bridge.chatList = []
+        bridge.event("conversations_changed")
+        tryVerify(() => one("emptyList").visible)
+        look("emptyCode")
+    }
+
+    function test_a_person_is_verified_and_that_is_taken_back() {
+        talk()
+        const mallory = Object.assign(bridge.message("m4", "me too", false), { sender: { address: "@eve", name: "Robert", me: false } })
+        bridge.chatList = bridge.chatList.concat([bridge.chat("one", "z")])
+        bridge.chatList[2].conversation.peer = "@eve"
+        for (const c of bridge.chatList)
+            c.conversation.name = "Robert"
+        bridge.history.x.push(mallory)
+        bridge.memberList.push(mallory.sender)
+        keysAreAddresses()
+        keyClick(Qt.Key_I, Qt.ControlModifier)
+        tryVerify(() => all("member").length === 2)
+        // The mark of each thing with that name, in order.
+        const marks = () => [one("headerVerified").visible, one("detailsVerified").visible, all("memberVerified").map(m => m.visible),
+                             ["m1", "m3", "m4"].map(k => all("senderVerified", one("message:" + k))[0].visible),
+                             [0, 1, 2].map(i => all("rowVerified", child("chatList").itemAtIndex(i))[0].visible)]
+        const none = [false, false, [false, false], [false, false, false], [false, false, false]]
+        compare(marks(), none)
+
+        mouseClick(one("detailsVerify"))
+        tryVerify(() => child("verifyYes").visible)
+        compare(inBlocks("verifyAddress"), ["@the", "m"])
+        compare(inBlocks("verifyOwn"), ["@me"])
+        // A stray key is not an answer.
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Space)
+        compare(bridge.called("verify_person").length, 0)
+        if (!child("verifyYes").visible) {
+            mouseClick(one("detailsVerify"))
+            tryVerify(() => child("verifyYes").visible)
+        }
+        mouseClick(child("verifyYes"))
+        tryVerify(() => !app.dialogOpen)
+        compare(bridge.called("verify_person").map(c => c.args), [["one", "@them", true]])
+        // Nobody else gets it with the same name.
+        compare(marks(), [true, true, [true, false], [true, false, false], [true, false, false]])
+        compare(one("chatTitle").text, "Robert")
+
+        mouseClick(one("detailsVerify"))
+        compare(bridge.called("verify_person").pop().args, ["one", "@them", false])
+        compare(marks(), none)
+    }
+
+    function test_a_member_is_verified_from_their_menu() {
+        talk()
+        keysAreAddresses()
+        app.store.showPanel("details")
+        tryVerify(() => all("member").length === 1)
+        const menu = child("memberMenu")
+        const entry = child("verifyMember")
+        mouseClick(one("memberMore"))
+        tryVerify(() => menu.opened)
+        waitForRendering(entry)
+        mouseClick(entry)
+        tryVerify(() => child("verifyYes").visible)
+        mouseClick(child("verifyYes"))
+        tryVerify(() => one("memberVerified").visible)
+        mouseClick(one("memberMore"))
+        tryVerify(() => menu.opened)
+        compare(entry.text, "Remove the Verified mark")
+        waitForRendering(entry)
+        mouseClick(entry)
+        tryVerify(() => !one("memberVerified").visible)
+    }
+
+    function test_verifying_is_only_offered_where_it_proves_something() {
+        talk()
+        app.store.showPanel("details")
+        tryVerify(() => all("member").length === 1)
+        verify(!one("detailsVerify").visible)
+        mouseClick(one("memberMore"))
+        tryVerify(() => child("memberMenu").opened)
+        verify(!child("verifyMember").visible)
     }
 
     function test_a_pasted_invitation_goes_out_whole() {

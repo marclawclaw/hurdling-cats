@@ -131,6 +131,11 @@ Item {
             for (var up = 1; i < 0 && visible && count && up < height; up += 8)
                 i = indexAt(root.margin, contentY + height - up)
             root.timeline.newestShown = i < 0 ? "" : JSON.parse(model.get(i).json).last
+            var top = -1
+            for (var down = 1; i >= 0 && top < 0 && down < height; down += 8)
+                top = indexAt(root.margin, contentY + down)
+            var oldest = top < 0 ? null : JSON.parse(model.get(top).json)
+            root.timeline.oldestShown = !oldest ? "" : oldest.messages ? oldest.messages[0].key : oldest.key
         }
         function move(by) {
             var i = Math.max(-1, Math.min(count - 1, currentIndex + by))
@@ -168,6 +173,7 @@ Item {
                 Qt.callLater(list.settle)
             }
             function onFirstNewFound() { list.aimAt(root.timeline.newFrom) }
+            function onReached(key) { list.aimAt(key) }
             function onSending() { root.toBottom() }
             // The rows may be the same ones with a newer last message.
             function onMessagesChanged() { Qt.callLater(list.settle) }
@@ -180,7 +186,7 @@ Item {
             var m = row && row.type === "message" && row.message.body.type !== "notice" ? row.message : null
             var may = function (what) { return !!m && m.can.indexOf(what) >= 0 }
             var text = !!m && m.body.type === "text"
-            var words = m ? Logic.words(m.body) : ""
+            var words = m ? Logic.said(m.body) : ""
             if (event.modifiers & ~(Qt.KeypadModifier | Qt.ShiftModifier))
                 return
             switch (event.key) {
@@ -272,7 +278,7 @@ Item {
                             font.pixelSize: 11
                             color: pending.failed ? Theme.palette.error : Theme.palette.textTertiary
                             text: pending.failed
-                                  ? pending.modelData.note + (root.store.mayDuplicate(pending.modelData)
+                                  ? pending.modelData.note + Logic.lostNote(pending.modelData) + (root.store.mayDuplicate(pending.modelData)
                                         ? " The protocol restarted since, so sending again may repeat it." : "")
                                   : pending.modelData.state === "waiting" ? "No answer yet, trying again…"
                                   : pending.late ? "Sending…" : ""
@@ -283,6 +289,7 @@ Item {
                         spacing: Theme.spacing.medium
                         LogosLink {
                             objectName: "sendAgain"
+                            visible: pending.modelData.text !== "" || !!pending.modelData.image
                             text: "Send again"
                             onActivated: root.store.sendAgain(pending.modelData)
                         }
@@ -390,7 +397,7 @@ Item {
 
     Rectangle {
         objectName: "farNew"
-        visible: root.timeline.farNew > 0 || root.timeline.seeking
+        visible: root.timeline.farNew > 0 || root.timeline.seeking || root.timeline.target !== ""
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
         anchors.topMargin: Theme.spacing.small
@@ -411,8 +418,8 @@ Item {
             }
             LogosLink {
                 objectName: "goToFirst"
-                enabled: !root.timeline.seeking
-                text: root.timeline.seeking ? "Loading…" : "Go to first"
+                enabled: !root.timeline.seeking && root.timeline.target === ""
+                text: enabled ? "Go to first" : "Loading…"
                 onActivated: root.timeline.goToFirst()
             }
         }

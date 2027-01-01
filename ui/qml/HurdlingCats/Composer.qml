@@ -30,6 +30,8 @@ ColumnLayout {
     property string editing: ""
     // What the hub made of a picked file, as it is sent, or null.
     property var image: null
+    // The name of a picture that was in the draft when the app closed, which only keeps the words.
+    property string lost: ""
     // The name of a file that the hub is reading, or "".
     property string reading: ""
     property int _reads: 0
@@ -103,6 +105,7 @@ ColumnLayout {
             if (r.ok === undefined)
                 return store.noticed("Couldn't attach it: " + Logic.clean(r.error.message))
             image = r.ok
+            lost = ""
             _save()
             focusField()
         })
@@ -112,6 +115,7 @@ ColumnLayout {
         _reads++
         reading = ""
         image = null
+        lost = ""
         _save()
         focusField()
     }
@@ -129,6 +133,7 @@ ColumnLayout {
             var picture = image
             replyTo = null
             image = null
+            lost = ""
             field.text = ""
             store.send(timeline, value, to, picture)
         }
@@ -149,10 +154,8 @@ ColumnLayout {
             store.edits[_editKey(editing)] = field.text
             return
         }
-        if (field.text === "" && !replyTo && !image)
-            delete store.drafts[shownKey]
-        else
-            store.drafts[shownKey] = { text: field.text, replyTo: replyTo, image: image }
+        store.setDraft(shownKey, field.text === "" && !replyTo && !image && lost === "" ? null
+                                 : { text: field.text, replyTo: replyTo, image: image, lost: lost })
     }
 
     function _load() {
@@ -160,6 +163,7 @@ ColumnLayout {
         // Setting the text saves, so take the rest first.
         replyTo = draft ? draft.replyTo : null
         image = draft && draft.image || null
+        lost = draft && draft.lost || ""
         field.text = draft ? draft.text : ""
         field.cursorPosition = field.length
     }
@@ -172,6 +176,7 @@ ColumnLayout {
         field.text = ""
         replyTo = null
         image = null
+        lost = ""
         shownKey = timeline.key
         _load()
     }
@@ -182,6 +187,15 @@ ColumnLayout {
     Connections {
         target: root.timeline
         function onKeyChanged() { root._switch() }
+    }
+
+    Connections {
+        target: root.store
+        // What is being typed stays.
+        function onDraftsLoaded() {
+            if (root.editing === "" && field.text === "" && !root.replyTo && !root.image)
+                root._load()
+        }
     }
 
     RowLayout {
@@ -209,7 +223,7 @@ ColumnLayout {
 
     RowLayout {
         objectName: "attached"
-        visible: root.editing === "" && (!!root.image || root.reading !== "")
+        visible: root.editing === "" && (!!root.image || root.reading !== "" || root.lost !== "")
         Layout.fillWidth: true
         Layout.bottomMargin: Theme.spacing.tiny
         spacing: Theme.spacing.small
@@ -229,7 +243,8 @@ ColumnLayout {
             elide: Text.ElideMiddle
             color: Theme.palette.textSecondary
             font.pixelSize: Theme.typography.secondaryText
-            text: root.reading !== "" ? "Reading " + root.reading + "…" : root.image ? Logic.clean(root.image.name) : ""
+            text: root.reading !== "" ? "Reading " + root.reading + "…" : root.image ? Logic.clean(root.image.name)
+                : root.lost !== "" ? Logic.clean(root.lost) + " wasn't kept. Attach it again to send it." : ""
         }
         LogosIconButton {
             objectName: "detach"

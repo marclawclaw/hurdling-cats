@@ -56,7 +56,8 @@ Item {
         anchors.leftMargin: Theme.spacing.tiny
         anchors.rightMargin: Theme.spacing.tiny
         radius: Theme.spacing.radiusSmall
-        color: hover.hovered && root.menus && !root.notice || root.menus && root.menus.openKey === root.row.key
+        color: root.timeline.marked === root.row.key ? Theme.palette.surfaceInteractiveHover
+               : hover.hovered && root.menus && !root.notice || root.menus && root.menus.openKey === root.row.key
                ? Theme.palette.overlayLight : "transparent"
         border.width: root.focused ? Theme.size.focusWidth : 0
         border.color: Theme.palette.focus
@@ -221,6 +222,11 @@ Item {
                 font.weight: Theme.typography.weightBold
                 color: root.face ? Tints.of(root.face.tint) : Theme.palette.text
             }
+            VerifiedMark {
+                objectName: "senderVerified"
+                visible: !!root.message && !!root.timeline.place && !root.message.sender.me
+                         && root.store.isVerified(root.timeline.place.module, root.message.sender.address)
+            }
             LogosText {
                 objectName: "senderAddress"
                 visible: text !== ""
@@ -309,10 +315,10 @@ Item {
         // Formatted text is shown as its plain form. Nothing from the network is rich text or a link.
         TextEdit {
             objectName: "text"
-            visible: Logic.words(root.body) !== ""
+            visible: Logic.said(root.body) !== ""
             Layout.fillWidth: true
             Layout.leftMargin: root.gutter
-            text: Logic.cut(Logic.words(root.body))
+            text: Logic.cut(Logic.said(root.body))
             textFormat: TextEdit.PlainText
             wrapMode: TextEdit.Wrap
             readOnly: true

@@ -2,7 +2,7 @@
 
 mod ipc;
 
-use hurdling_cats_hub::{Event, Hub, Pace};
+use hurdling_cats_hub::{Event, Hub, Pace, SystemKeyring};
 use hurdling_cats_interface::contract::{self, argument, Code, Error, Result};
 use hurdling_cats_interface::hub::Place;
 use logos_rust_sdk::{current_caller, LogosCaller};
@@ -47,8 +47,11 @@ pub trait HurdlingCatsModule: Send + Sync + 'static {
     fn set_space_mark(&self, module: String, account: String, space: String, mark: String) -> String;
     fn people(&self) -> String;
     fn name_person(&self, module: String, address: String, name: String) -> String;
+    fn verify_person(&self, module: String, address: String, on: bool) -> String;
     fn ui_state(&self) -> String;
     fn set_ui_state(&self, state: String) -> String;
+    fn kept(&self) -> String;
+    fn set_kept(&self, text: String) -> String;
     fn on_context_ready(&self, _ctx: &RustModuleContext) {}
 }
 
@@ -92,7 +95,7 @@ impl HurdlingCatsModule for Module {
     fn on_context_ready(&self, ctx: &RustModuleContext) {
         if !ctx.instance_persistence_path.is_empty() {
             let dir = Path::new(&ctx.instance_persistence_path);
-            self.0.get_or_init(|| Hub::start(dir, Box::new(ipc::Modules), Pace::default(), Box::new(emit)));
+            self.0.get_or_init(|| Hub::start(dir, Box::new(ipc::Modules), Box::new(SystemKeyring), Pace::default(), Box::new(emit)));
         }
     }
 
@@ -185,12 +188,24 @@ impl HurdlingCatsModule for Module {
         self.answer(|h| h.name_person(&module, &address, &name))
     }
 
+    fn verify_person(&self, module: String, address: String, on: bool) -> String {
+        self.answer(|h| h.verify_person(&module, &address, on))
+    }
+
     fn ui_state(&self) -> String {
         self.answer(|h| Ok(h.ui_state()))
     }
 
     fn set_ui_state(&self, state: String) -> String {
         self.answer(|h| h.set_ui_state(state))
+    }
+
+    fn kept(&self) -> String {
+        self.answer(|h| h.kept())
+    }
+
+    fn set_kept(&self, text: String) -> String {
+        self.answer(|h| h.set_kept(text))
     }
 }
 

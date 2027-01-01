@@ -1048,6 +1048,7 @@ impl Provider for Adapter {
             protocol: "Logos Chat".into(),
             settings_app: "hurdling_cats_logos_ui".into(),
             address_hint: "64 letters and digits, 0-9 and a-f".into(),
+            address_is_key: true,
         })
     }
 

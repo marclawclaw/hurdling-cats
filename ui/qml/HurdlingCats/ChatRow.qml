@@ -4,7 +4,10 @@ import QtQuick.Layouts
 import Logos.Theme
 import Logos.Controls
 
-// A chat in the list: who and when, then one line of what matters most now.
+import "logic.js" as Logic
+
+// A chat in the list: who and when, then one line of what matters most now. Or a message that was found in it, where
+// that line has `pieces`, with what was found in bold.
 Item {
     id: root
 
@@ -13,7 +16,8 @@ Item {
         failed: { icon: "warning", color: Theme.palette.error },
         draft: { icon: "edit", color: Theme.palette.info },
         invited: { icon: "mail", color: Theme.palette.accentOrange },
-        ended: { icon: "archive", color: Theme.palette.textTertiary }
+        ended: { icon: "archive", color: Theme.palette.textTertiary },
+        file: { icon: "clip", color: Theme.palette.textTertiary }
     })[row.mark] || null
 
     implicitHeight: Theme.touch ? 52 : 44
@@ -46,6 +50,7 @@ Item {
                 elide: Text.ElideRight
                 font.weight: root.row.bold ? Theme.typography.weightBold : Theme.typography.weightRegular
             }
+            VerifiedMark { objectName: "rowVerified"; visible: !!root.row.verified }
             LogosText {
                 objectName: "rowExtra"
                 visible: text !== ""
@@ -93,7 +98,8 @@ Item {
             LogosText {
                 objectName: "rowLine"
                 Layout.fillWidth: true
-                text: root.row.line
+                text: root.row.pieces ? Logic.marked(root.row.pieces) : root.row.line
+                textFormat: root.row.pieces ? Text.StyledText : Text.PlainText
                 elide: Text.ElideRight
                 color: root.row.mark === "failed" ? Theme.palette.error : Theme.palette.textSecondary
                 font.pixelSize: Theme.typography.secondaryText

@@ -21,6 +21,7 @@ impl Default for Module {
                 settings_app: "hurdling_cats_mock2_ui".into(),
                 marks_unread: false,
                 invites: Invites::Link,
+                address_is_key: false,
             };
         }
         let mock = Mock::new(config);

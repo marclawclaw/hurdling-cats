@@ -61,7 +61,9 @@
   app peer react <text> <emoji> with Ratspeak: the peer reacts to this message of ours
   app peer away, app peer back  with Ratspeak: the peer's node stops, and starts again
   app connect mock|matrix|logos|freenet|ratspeak|signal  add this account by the shortest way through the UI, as a precondition
+  app freeze mock|matrix        its adapter hangs: it is there, and answers nothing, until `app restart`
   app restart                   quit Basecamp with Ctrl+Q and start it again on the same profile
+  app unreadable <text>         no file that the app wrote has this text in it: its profile, its home, its log
   app follow <feature>          run every `app ...` in features/<feature>.md in order, until one fails
   app stop                      end everything this run started. The evidence stays
 
@@ -1081,6 +1083,30 @@ def restart(run):
     basecamp(run)
 
 
+def freeze(run, which):
+    """As on a computer that is out of memory. The adapter has a process of its own."""
+    found = ours(run, f"logos_host.*hurdling_cats_{which}_module")
+    if not found:
+        raise Failed(f"the adapter of {which} isn't running")
+    for pid, _ in found:
+        os.kill(pid, signal.SIGSTOP)
+
+
+def unreadable(run, text):
+    if len(text) < 8:
+        raise Failed("a longer text, or it could be there by chance")
+    wanted = [text.encode(code) for code in ("utf-8", "utf-16-le", "utf-16-be")] + [base64.b64encode(text.encode())[:-4]]
+    places = [Path(run["root"], "profile"), Path(run["root"], "home"), Path(run["evidence"], "basecamp.log")]
+    files = [f for place in places for f in ([place] if place.is_file() else place.rglob("*")) if f.is_file() and not f.is_symlink()]
+    kept = [f for f in files if f.name == "kept"]
+    if not kept:
+        raise Failed("the hub has kept nothing in this run")
+    bad = [str(f) for f in files if any(w in f.read_bytes() for w in wanted)]
+    if bad:
+        raise Failed(f"readable in {bad}")
+    return f"not in any of {len(files)} files; kept: {kept[0].stat().st_size} bytes"
+
+
 def follow(run, feature):
     guide = Path(__file__).with_name("features") / f"{feature}.md"
     for words in re.findall(r"`app ([^`]+)`", guide.read_text().split("\n## Gotchas")[0]):
@@ -1142,6 +1168,10 @@ def main():
         elif command == "pause": time.sleep(float(args[0]))
         elif command == "receive": receive(run, *args)
         elif command == "restart": restart(run)
+        elif command == "freeze": freeze(run, *args)
+        elif command == "unreadable":
+            result = unreadable(run, *args)
+            print(result)
         elif command == "connect": connect(run, *args)
         elif command == "follow": return follow(run, *args)
         elif command == "peer": peer(run, *args)

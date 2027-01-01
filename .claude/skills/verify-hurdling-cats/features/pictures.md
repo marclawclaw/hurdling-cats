@@ -9,6 +9,8 @@ A person sees the pictures that a friend sends, opens one over the whole app, an
 - `pick` takes a file from Qt's dialog, shows what will be sent, and lets go of it again.
 - `send` sends it alone or with words. The friend gets it upright, and without the place and the phone that the file named.
 - `again` has all of them back after a restart.
+- `find` finds one by its words.
+- `quit` keeps the words of one that wasn't sent, or not finished, and says that the picture wasn't kept.
 - `refuse` says why a file that isn't a picture can't be sent.
 
 ## How to get to it (user POV)
@@ -31,6 +33,10 @@ Preconditions:
 - **Send one with words.** `app click attachButton`, `app pick "cat at dusk.jpg"`, `app wait attachedName "cat at dusk.jpg"`, `app click messageField`, `app type messageField "Mine does that too"`, `app shot picked`, `app key Return`, `app wait "text=Mine does that too"`, `app wait sentState Sent`, `app pictured bob "Mine does that too"`, `app shot sent`.
 - **Not a picture.** `app photo "broken.png" 0 0`, `app click attachButton`, `app pick "broken.png"`, `app wait "has=Couldn't attach it"`, `app shot refused`.
 - **Restart.** `app restart`, `app click sidebar.app.hurdling_cats_ui`, `app click "row=Cat photos"`, `app wait "text=Mine does that too"`, `app wait pictureImage@1`, `app pause 2`, `app shot again`.
+- **Find it.** `app key ctrl+f`, `app type search "mine does"`, `app wait "has=Mine does that too"`, `app wait searchNote "Searched the newest"`, `app shot found`, `app key Escape`, `app click "row=Cat photos"`, `app wait messageField`.
+- **Quit before they are sent.** One gets no answer: `app freeze matrix`, `app click attachButton`, `app pick "cat at dusk.jpg"`, `app wait attachedName "cat at dusk.jpg"`, `app click messageField`, `app type messageField "Look who is back"`, `app key Return`, `app wait pendingState "No answer. It may or may not have been sent." 40`. Another is only attached: `app click attachButton`, `app pick "wide cat.png"`, `app wait attachedName "wide cat.png"`, `app click messageField`, `app type messageField "And this one"`, `app shot not-sent`, `app restart`, `app click sidebar.app.hurdling_cats_ui`, `app wait "row=Cat photos" "Not sent" 30`.
+- **The words are there, and the pictures aren't.** `app click "row=Cat photos"`, `app wait "text=Look who is back"`, `app wait pendingState "cat at dusk.jpg wasn't kept, so sent again, it goes without it."`, `app wait attachedName "wide cat.png wasn't kept. Attach it again to send it."`, `app wait messageField "And this one"`, `app shot not-kept`.
+- **Send both.** `app click sendAgain`, `app heard bob "Look who is back"`, `app gone pending`, `app click attachButton`, `app pick "wide cat.png"`, `app wait attachedName "!wasn't kept"`, `app click messageField`, `app key Return`, `app gone attachedName`, `app pictured bob "And this one"`, `app pause 1`, `app shot sent-after-all`.
 - **Proof.** End the video: `app cut`. The files that Bob got are with the evidence: look at them too.
 
 ## Gotchas

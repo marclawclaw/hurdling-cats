@@ -27,6 +27,7 @@ QtObject {
     readonly property url checks: Qt.resolvedUrl("../icons/checks.svg")
     readonly property url clip: Qt.resolvedUrl("../icons/clip.svg")
     readonly property url lock: Qt.resolvedUrl("../icons/lock.svg")
+    readonly property url verified: Qt.resolvedUrl("../icons/verified.svg")
 
     readonly property url check: LogosIcons.check
     readonly property url warning: LogosIcons.warning

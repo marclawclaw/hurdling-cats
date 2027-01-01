@@ -41,12 +41,12 @@ drift() {
 }
 
 # Leaves 0 in "status" if the rule holds, 1 if it is broken, and 2 if the checker failed.
-tlc() { # name rule runs presses calm fault
+tlc() { # name rule runs presses calm fault quits
   local dir=$work/$1
   mkdir -p "$dir"
   cp "$here/model/SendOnce.tla" "$dir"
   printf '%s\n' "SPECIFICATION Spec" "INVARIANT $2" "CHECK_DEADLOCK FALSE" "CONSTANTS" "MaxRuns = $3" "MaxPresses = $4" \
-    "CalmRestart = $5" "Fault = \"$6\"" >"$dir/SendOnce.cfg"
+    "CalmRestart = $5" "Fault = \"$6\"" "MaxQuits = $7" >"$dir/SendOnce.cfg"
   # One worker, so that the way shown is always a shortest one.
   (cd "$dir" && JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=$dir" "$checker/bin/tlc" -workers 1 -metadir "$dir/states" SendOnce.tla) >"$dir/log" 2>&1
   case $? in 0) echo 0 ;; 12) echo 1 ;; *) echo 2 ;; esac >"$dir/status"
@@ -77,6 +77,9 @@ way() {
       t["UiAsksForList"] = "The UI asks for the list of adapters."
       t["HubAnswersList"] = "The hub answers with its list."
       t["UiTakesList"] = "The UI takes in the list."
+      t["UiKeeps"] = "The UI has written the message down, and tries to send it, or gives up if it knows of a restart since the press."
+      t["UiKeepsSent"] = "The UI writes down that the message is sent."
+      t["PersonReopens"] = "The person quits Basecamp and opens it again."
       t["UiHears"] = "The UI hears what became of its attempt."
       t["UiTriesAgain"] = "The UI tries again by itself, or gives up if it knows of a restart."
       t["PersonSendsAgain"] = "The person presses \"Send again\"."
@@ -96,9 +99,9 @@ known() { # name text
 }
 
 check() {
-  tlc rule NoUnwarnedCopy 3 1 TRUE none &
-  tlc uncounted RestartsAreCounted 2 0 FALSE none &
-  tlc copy NoUnwarnedCopy 2 0 FALSE none &
+  tlc rule NoUnwarnedCopy 3 1 TRUE none 1 &
+  tlc uncounted RestartsAreCounted 2 0 FALSE none 0 &
+  tlc copy NoUnwarnedCopy 2 0 FALSE none 0 &
   drift; result $?
   echo
   wait
@@ -118,12 +121,12 @@ check() {
 
 self_test() {
   local fault rule
-  local faults=("adapter forgets requests" "retry ignores restarts" "no warning")
+  local faults=("adapter forgets requests" "retry ignores restarts" "no warning" "restart while writing" "forgets that it quit")
   # Were these out of reach, the rule would hold only because nothing happens.
-  local reached=(NeverSent NeverSentAfterRestart NeverWarnedCopy)
-  for fault in "${faults[@]}"; do tlc "${fault// /-}" NoUnwarnedCopy 2 1 TRUE "$fault" & done
+  local reached=(NeverSent NeverSentAfterRestart NeverWarnedCopy NeverSentAfterQuitting)
+  for fault in "${faults[@]}"; do tlc "${fault// /-}" NoUnwarnedCopy 2 1 TRUE "$fault" 1 & done
   wait
-  for rule in "${reached[@]}"; do tlc "$rule" "$rule" 2 1 TRUE none & done
+  for rule in "${reached[@]}"; do tlc "$rule" "$rule" 2 1 TRUE none 1 & done
   wait
   for fault in "${faults[@]}"; do
     outcome "${fault// /-}"

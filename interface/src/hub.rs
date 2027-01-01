@@ -17,10 +17,15 @@
 //! - `set_mark(place, mark)`: `null`. In a direct chat it marks the person: every chat with them on that
 //!   account has the same mark, and the name is also in `people`
 //! - `set_space_mark(module, account, space, mark)`: `null`
-//! - `people()`: `Vec<Person>`, the ones given a name
+//! - `people()`: `Vec<Person>`, the ones given a name or verified
 //! - `name_person(module, address, name)`: `null`. An empty name takes it away
+//! - `verify_person(module, address, on)`: `null`. `on` says that the person using the app compared the address with its
+//!   owner, and is `NotPossible` unless the adapter's `Info::address_is_key`
 //! - `ui_state()`, `set_ui_state(state)`: a string the UI keeps here, at most `MAX_UI_STATE` bytes. Not
 //!   encrypted, so nothing people wrote belongs in it
+//! - `kept()`: `Kept`. `set_kept(text)`: `null`. What the UI keeps of what was written but not sent, at most `MAX_KEPT`
+//!   bytes, encrypted. One `set_kept` at a time. `Unavailable` while the system keyring hasn't answered, and `Failed`,
+//!   with a reason for the person, if nothing can be kept
 //!
 //! Events: `adapters_changed()`, `conversations_changed()` (spaces, marks and people too), `changed(place)`.
 
@@ -73,15 +78,36 @@ pub struct ListedSpace {
     pub mark: Mark,
 }
 
-/// Someone given a name by the person using the app, who alone sees it.
+/// What the person using the app, who alone sees it, said of someone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Person {
     pub module: String,
     pub address: String,
+    /// Empty for someone who is only verified.
     pub name: String,
+    /// They compared this address with the person themselves.
+    pub verified: bool,
 }
 
 pub const MAX_UI_STATE: usize = 64 << 10;
+pub const MAX_KEPT: usize = 1 << 20;
+
+/// No `Debug`, so that the text can't get into a log.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    /// What was last given to `set_kept`, or empty.
+    pub text: String,
+    pub key_in: KeyIn,
+}
+
+/// Where the key is that `Kept` is encrypted with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyIn {
+    Keyring,
+    /// Beside what it encrypts, readable by this user: it protects little.
+    File,
+}
 
 /// What the person set on a conversation, another person or a space, kept by the hub and told to nobody.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

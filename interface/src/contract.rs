@@ -81,6 +81,10 @@ pub struct Info {
     pub settings_app: String,
     /// What an address looks like, shown where one is typed: `@user:server`.
     pub address_hint: String,
+    /// Whether an address is the person's public key or a hash of it, which no server or directory can give to somebody
+    /// else. Only then does comparing addresses prove who it is. Came after 0.4.0, so an adapter that says nothing says no.
+    #[serde(default)]
+    pub address_is_key: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

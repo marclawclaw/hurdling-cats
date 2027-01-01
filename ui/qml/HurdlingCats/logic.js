@@ -28,11 +28,77 @@ function named(text) {
     return s.replace(BLANK, "") ? s : ""
 }
 
+// Like our mark for a person who was verified.
+var CHECKS = /(?:[\u2611\u2705\u2713\u2714]|\ud83d[\uddf8\uddf9])\ufe0f?/g
+
+// A name that somebody chose for themselves, who can't give themselves that mark.
+function chosen(text) {
+    return named(clean(text).replace(CHECKS, ""))
+}
+
 var MAX_SHOWN = 20000
 
 function cut(text) {
     var s = clean(text, true)
     return s.length > MAX_SHOWN ? s.slice(0, MAX_SHOWN) + "\n[cut: the message is longer than can be shown]" : s
+}
+
+// --- what survives quitting ---
+
+// The hub keeps 1 MiB, and a character takes up to 3 bytes.
+var KEEP = Math.floor((1 << 20) / 3)
+
+// Drafts and messages that aren't sent, as the text that the hub keeps, or "" for none. Messages go first, and what no
+// longer fits is left out: then `all` is false. Of a picture only the name is kept, as `lost`.
+function toKeep(drafts, outbox) {
+    var left = KEEP - 100, all = true
+    var fits = function (what) {
+        var size = JSON.stringify(what).length + 1
+        if (size > left)
+            return all = false
+        left -= size
+        return true
+    }
+    var messages = []
+    Object.keys(outbox).forEach(function (k) {
+        outbox[k].forEach(function (e) {
+            if (e.state === "sent")
+                return
+            // No note: nobody knows yet whether it went out.
+            var kept = { request: e.request, place: e.place, text: e.text, replyTo: e.replyTo, chat: e.chat, parent: e.parent,
+                         lost: lost(e), note: e.state === "failed" ? e.note : "" }
+            if (fits(kept))
+                messages.push(kept)
+        })
+    })
+    var written = {}
+    Object.keys(drafts).forEach(function (k) {
+        var draft = Object.assign({}, drafts[k], { image: undefined, lost: lost(drafts[k]) })
+        if (fits([k, draft]))
+            written[k] = draft
+    })
+    var none = !messages.length && !Object.keys(written).length
+    return { text: none ? "" : JSON.stringify({ drafts: written, outbox: messages }), all: all }
+}
+
+// The name of the picture that a draft or a message has, or had before the app closed.
+function lost(written) {
+    return written.image ? written.image.name : written.lost || undefined
+}
+
+// What a message that wasn't sent says of its picture.
+function lostNote(entry) {
+    return !entry.lost ? "" : (/[.!?]$/.test(entry.note) ? " " : ". ") + clean(entry.lost) + " wasn't kept" + (entry.text ? ", so sent again, it goes without it." : ".")
+}
+
+function fromKept(text) {
+    var kept = null
+    try {
+        kept = JSON.parse(text)
+    } catch (e) {
+        // Nothing kept yet.
+    }
+    return { drafts: kept && kept.drafts || {}, outbox: kept && kept.outbox || [] }
 }
 
 // A bridge payload as the hub's reply: {ok} or {error: {code, message}}.
@@ -83,10 +149,23 @@ function names(people) {
     return out
 }
 
+// Who was verified, from the hub's `people`, by the same keys. It belongs to an address, never to a name.
+function verified(people) {
+    var out = {}
+    people.forEach(function (p) { if (p.verified) out[nameKey(p.module, p.address)] = true })
+    return out
+}
+
+// An address in groups of four, to read aloud and compare.
+function blocks(address) {
+    return address.match(/.{1,4}/g) || []
+}
+
 // "" for a chat that has no name of any kind.
 function called(listed) {
     var c = listed.conversation
-    return named(listed.mark && listed.mark.name) || named(c.name) || (c.peer ? short(c.peer) : "")
+    return named(listed.mark && listed.mark.name) || (c.kind === "direct" ? chosen(c.name) : named(c.name))
+           || (c.peer ? short(c.peer) : "")
 }
 
 function title(listed) {
@@ -109,7 +188,7 @@ function person(sender, module, names) {
     if (sender.me)
         return { name: "You", address: "" }
     var given = named(names[nameKey(module, sender.address)])
-    var own = named(sender.name)
+    var own = chosen(sender.name)
     // That word is ours.
     if (own.replace(BLANK, "").toLowerCase() === "you")
         own = ""
@@ -259,9 +338,9 @@ function inSpace(s, id) {
 }
 
 // What the rows are made from, worked out once per change:
-// `all` is {adapters, conversations, spaces, names, previews, now}.
+// `all` is {adapters, conversations, spaces, names, verified, previews, now}.
 function index(all) {
-    var x = Object.assign({ byKey: {}, spacesOf: {}, replaced: replaced(all.conversations) }, all)
+    var x = Object.assign({ byKey: {}, spacesOf: {}, verified: {}, replaced: replaced(all.conversations) }, all)
     all.conversations.forEach(function (l) { x.byKey[key(l.place)] = l })
     all.spaces.forEach(function (s) {
         s.space.sections.forEach(function (section) {
@@ -298,11 +377,12 @@ function chatRow(x, l, o) {
     var protocol = protocolLabel(x.adapters, l.place.module, l.place.account, l.protocol)
     var preview = x.previews ? clean(c.preview) : ""
     var kept = k !== o.selected && o.drafts[k]
-    var draft = kept ? clean(kept.text).trim() || (kept.image ? "Picture" : "") : ""
+    var draft = kept ? clean(kept.text).trim() || (kept.image || kept.lost ? "Picture" : "") : ""
     var says = isInvited(l) ? preview || "Invited you" : isEnded(l) ? "Ended" : preview
     var mark = o.failed[k] ? "failed" : draft ? "draft" : isInvited(l) ? "invited" : isEnded(l) ? "ended" : ""
     return {
         type: "chat", key: "chat:" + k, chat: k, title: title(l), extra: "", face: chatFace(l),
+        verified: c.kind === "direct" && !!c.peer && !!x.verified[nameKey(l.place.module, c.peer)],
         time: c.activity_ms ? time(c.activity_ms, x.now) : "", pinned: l.mark.pinned, muted: l.mark.muted,
         line: mark === "failed" ? "Not sent" : mark === "draft" ? "Draft: " + draft.slice(0, 120)
                                 : [protocol, says.slice(0, 120)].filter(Boolean).join(" · "),
@@ -455,8 +535,8 @@ function looksLikeAddress(text) {
     return text.length >= 8 && !/\s/.test(text)
 }
 
-// What matches `query` in both tabs.
-function searchRows(x, o, query) {
+// What matches `query` in both tabs, then the messages that `search`, a MessageSearch, has found.
+function searchRows(x, o, query, search) {
     var q = query.trim().toLowerCase()
     // 0 for a name that starts with it, 1 for another match, -1 for none.
     var rank = function (names, others) {
@@ -495,8 +575,137 @@ function searchRows(x, o, query) {
             return all.concat(list.filter(function (e) { return e.rank === r }).map(function (e) { return e.row }))
         }, [])))
     })
-    if (!rows.length && looksLikeAddress(query.trim()))
+    var start = !rows.length && looksLikeAddress(query.trim())
+    var said = search ? messageRows(x, search) : []
+    // With nothing found at all, the list says so itself.
+    if (rows.length || start || search && (search.found.length || search.phase !== "done"))
+        rows = rows.concat(said)
+    // Last, so that Enter prefers a message that was found.
+    if (start)
         rows.push({ type: "start", key: "start", title: "Start a chat with " + short(query.trim()) + "…", address: query.trim() })
+    return rows
+}
+
+// --- searching messages ---
+
+// Text as it is compared: small letters without accents.
+function fold(text) {
+    return text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+}
+
+function words(query) {
+    return fold(clean(query)).split(/\s+/).filter(Boolean)
+}
+
+// What a message can be found by, "" for nothing.
+function searchable(body) {
+    return body.type === "text" ? clean(body.value.plain, true).slice(0, MAX_SHOWN)
+         : body.type === "media" ? clean([body.value.name, said(body)].filter(Boolean).join(": "), true).slice(0, MAX_SHOWN) : ""
+}
+
+// How much of a message a row has room for, and how much of that comes before what was found.
+var PIECE = 160
+var LEAD = 16
+
+// The part of `text` around the first of `words`, as [{text, hit}] in order.
+function piece(text, words) {
+    var s = clean(text).replace(/\s+/g, " ").trim()
+    // An accent is a letter of its own here or none, so each folded letter needs to know where it came from.
+    var folded = "", from = []
+    for (var i = 0; i < s.length; ++i) {
+        var f = fold(s[i])
+        folded += f
+        for (var j = 0; j < f.length; ++j)
+            from.push(i)
+    }
+    from.push(s.length)
+    var hits = []
+    words.forEach(function (w) {
+        for (var at = folded.indexOf(w); at >= 0; at = folded.indexOf(w, at + w.length))
+            hits.push([from[at], Math.max(from[at] + 1, from[at + w.length])])
+    })
+    hits.sort(function (a, b) { return a[0] - b[0] })
+    var start = 0
+    if (hits.length && hits[0][0] > LEAD) {
+        start = hits[0][0] - LEAD
+        // From the start of a word, if one is near.
+        var space = s.indexOf(" ", start)
+        if (space >= 0 && space < hits[0][0])
+            start = space + 1
+    }
+    var end = Math.min(s.length, start + PIECE)
+    var out = start > 0 ? [{ text: "…", hit: false }] : []
+    var put = function (to, hit) {
+        var last = out[out.length - 1]
+        if (to > start && last && last.hit && hit)
+            last.text += s.slice(start, to)
+        else if (to > start)
+            out.push({ text: s.slice(start, to), hit: hit })
+        start = Math.max(start, to)
+    }
+    hits.forEach(function (h) {
+        if (h[0] >= end)
+            return
+        put(h[0], false)
+        put(Math.min(h[1], end), true)
+    })
+    put(end, false)
+    return out
+}
+
+// The same for a text that takes markup. Only the bold is ours: whatever the message says stays text.
+function marked(pieces) {
+    return pieces.map(function (p) {
+        var s = p.text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        return p.hit ? "<b>" + s + "</b>" : s
+    }).join("")
+}
+
+// How far the search is, or how far it went. `none` words it for a place where messages would be listed.
+function searchNote(s, none) {
+    if (s.phase === "searching")
+        return "Searching…" + (s.of ? " " + s.searched + " of " + plural(s.of, "chat", "chats") : "")
+    if (s.phase !== "done" || !s.of)
+        return ""
+    var read = s.of - s.failed
+    return [read ? (none ? "No match in" : "Searched") + " the newest " + s.depth + " messages of " + plural(read, "chat", "chats")
+                   + (s.partly ? ", " + s.partly + " of them only in part" : "") : "",
+            s.failed ? plural(s.failed, "chat", "chats") + " couldn't be searched" : ""].filter(Boolean).join(". ")
+}
+
+// How many messages of one chat are listed at first.
+var FEW = 3
+
+function messageRows(x, s) {
+    var note = searchNote(s, !s.found.length)
+    if (!note)
+        return []
+    var found = s.found.filter(function (f) { return x.byKey[f.chat] })
+    // Told apart as chats, once each.
+    var chats = tellApart(x, found.map(function (f) {
+        return { type: "chat", chat: f.chat, title: title(x.byKey[f.chat]), extra: "" }
+    }))
+    var rows = [{ type: "heading", key: "heading:messages", title: "Messages" }]
+    found.forEach(function (f, i) {
+        var l = x.byKey[f.chat]
+        var row = function (m) {
+            m.pieces = m.pieces || piece(m.text, s.words)
+            var who = person(m.sender, l.place.module, x.names).name
+            return { type: "message", key: "hit:" + f.chat + m.key, of: f.chat, message: m.key, title: chats[i].title, extra: chats[i].extra,
+                     face: chatFace(l), time: time(m.timestamp_ms, x.now), pinned: false, muted: false, bold: false, badge: { text: "", tone: "" },
+                     mark: m.file ? "file" : "", line: who + ": " + m.pieces.map(function (p) { return p.text }).join(""),
+                     pieces: [{ text: who + ": ", hit: false }].concat(m.pieces) }
+        }
+        rows = rows.concat(f.messages.slice(0, FEW).map(row))
+        var more = f.messages.slice(FEW)
+        if (!more.length)
+            return
+        rows.push({ type: "moreFound", key: "moreFound:" + f.chat, id: f.chat, title: more.length + " more in " + chats[i].title,
+                    open: !!s.open[f.chat] })
+        if (s.open[f.chat])
+            rows = rows.concat(more.map(row))
+    })
+    rows.push({ type: "note", key: "note:messages", title: note })
     return rows
 }
 
@@ -615,7 +824,7 @@ function bodyIcon(body) {
 }
 
 // What the sender wrote, with a picture or alone.
-function words(body) {
+function said(body) {
     return body.type === "text" ? body.value.plain : body.type === "media" && body.value.caption || ""
 }
 
@@ -624,7 +833,7 @@ function hasPicture(body) {
 }
 
 function preview(body) {
-    var text = body.type === "text" ? body.value.plain : [bodyNote(body), words(body)].filter(Boolean).join(": ")
+    var text = body.type === "text" ? body.value.plain : [bodyNote(body), said(body)].filter(Boolean).join(": ")
     return clean(text).slice(0, 120)
 }
 

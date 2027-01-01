@@ -15,6 +15,8 @@ Item {
     property int retryDelay: 2000
     property int launchWait: 12000
     property int showWait: 4000
+    // How long an account has to be gone before what was written in its chats is forgotten.
+    property int forgetAfter: 10000
     // The list is read at most this often, however many events arrive.
     property int listPause: 300
     // Whether this app is the one Basecamp shows. The view keeps it current.
@@ -28,6 +30,8 @@ Item {
     property var conversations: []
     property var spaces: []
     property var names: ({})
+    // Whose address was compared with them: see Logic.verified.
+    property var verified: ({})
     // All of the above as Logic.index makes it.
     property var index: Logic.index({ adapters: [], conversations: [], spaces: [], names: {}, previews: true, now: 0 })
     readonly property var tabCounts: Logic.tabCounts(index)
@@ -35,6 +39,7 @@ Item {
     // The rows of the list: see Logic.chatRows, spaceRows and searchRows.
     readonly property ListModel rows: ListModel {}
     property string query: ""
+    readonly property alias search: messageSearch
     property var filter: ({ unread: false, account: "" })
     // Lists opened for now: "earlier", and spaces whose channels to join are shown.
     property var expanded: ({})
@@ -59,12 +64,16 @@ Item {
     property var threads: []
     property var members: []
 
-    // By Logic.key(place).
+    // By Logic.key(place). These two survive quitting. Drafts change through setDraft() only.
     property var drafts: ({})
     property var outbox: ({})
-    readonly property alias pictures: kept
+    readonly property alias pictures: loadedPictures
     // The message whose picture is shown large, as {place, message}, or null.
     property var viewing: null
+    // Where the key is that they are encrypted with: "keyring" or "file". "opening" until the hub has read what was
+    // kept, and "" if nothing can be. Then, and when saving fails, `keptWhy` says why.
+    property string keptIn: "opening"
+    property string keptWhy: ""
     // Edits that were not saved, by [Logic.key(place), message key].
     property var edits: ({})
 
@@ -79,6 +88,8 @@ Item {
     signal noticed(string text)
     // The composer of the open chat should have the keyboard.
     signal writing()
+    // The drafts from before quitting are there.
+    signal draftsLoaded()
 
     property int _generation: 0
     // Counts what was last asked to be in the panel.
@@ -87,6 +98,9 @@ Item {
     property var _epochs: ({})
     property var _read: ({})
     property int _requests: 0
+    // What the hub has, and who waits for it to have what there is now.
+    property string _kept: ""
+    property var _keeping: []
     property double _seen: 0
     property double _sampled: 0
     // A new chat to name once the hub lists it: {key, name}.
@@ -107,7 +121,12 @@ Item {
         unread: store.threadParent && store.threadParent.thread ? store.threadParent.thread.unread : 0
     }
 
-    Pictures { id: kept; store: store }
+    Pictures { id: loadedPictures; store: store }
+    MessageSearch {
+        id: messageSearch
+        store: store
+        onChanged: store.showRows()
+    }
 
     // --- calls ---
 
@@ -168,13 +187,26 @@ Item {
         })
         // Signed out or unlinked: its chats are gone. An adapter that isn't running, or has just started, may only
         // not know the account yet.
-        var before = selected && adapter(selected.module)
-        var known = before && before.state === "running" && account(selected)
+        var gone = []
+        adapters.forEach(function (before) {
+            var now = list.find(function (a) { return a.module === before.module })
+            if (before.state !== "running" || !now || now.state !== "running")
+                return
+            before.accounts.forEach(function (b) {
+                if (!now.accounts.some(function (a) { return a.id === b.id }))
+                    gone.push(JSON.stringify([before.module, b.id]).slice(0, -1) + ",")
+            })
+        })
         adapters = list
         adaptersLoaded = true
-        var now = known && adapter(selected.module)
-        if (now && now.state === "running" && !account(selected))
-            open(null)
+        gone.forEach(function (start) {
+            if (selectedKey.indexOf(start) === 0)
+                open(null)
+        })
+        if (gone.length) {
+            forgetGone.accounts = forgetGone.accounts.concat(gone)
+            forgetGone.restart()
+        }
         _reindex()
         _stepReconnect()
     }
@@ -211,8 +243,10 @@ Item {
                         retryLoad.restart()
                     if (got.spaces)
                         spaces = got.spaces
-                    if (got.people)
+                    if (got.people) {
                         names = Logic.names(got.people)
+                        verified = Logic.verified(got.people)
+                    }
                     _reindex()
                     _nameNew()
                     done()
@@ -238,7 +272,7 @@ Item {
 
     function _reindex() {
         index = Logic.index({ adapters: adapters, conversations: conversations, spaces: spaces, names: names,
-                              previews: ui.previews, now: now })
+                              verified: verified, previews: ui.previews, now: now })
         if (current)
             titled = current
         showRows()
@@ -252,12 +286,15 @@ Item {
         })
         var o = { selected: selectedKey, drafts: drafts, failed: failed, filter: filter, open: ui.open, closed: ui.closed,
                   expanded: expanded }
-        var made = query.trim() !== "" ? Logic.searchRows(index, o, query)
+        var made = query.trim() !== "" ? Logic.searchRows(index, o, query, messageSearch)
                  : ui.tab === "spaces" ? Logic.spaceRows(index, o) : Logic.chatRows(index, o)
         Logic.sync(rows, made, function (r) { return r.key })
     }
 
-    onQueryChanged: showRows()
+    onQueryChanged: {
+        messageSearch.look(query)
+        showRows()
+    }
     onFilterChanged: showRows()
     onExpandedChanged: showRows()
 
@@ -328,14 +365,147 @@ Item {
         onTriggered: store.call("set_ui_state", [JSON.stringify(store.ui)], function () {})
     }
 
+    // --- what survives quitting ---
+
+    function _loadKept() {
+        call("kept", [], function (r) {
+            if (r.ok === undefined) {
+                // The system keyring may be asking for its password.
+                if (r.error.code === "unavailable")
+                    return retryKept.restart()
+                keptIn = ""
+                keptWhy = Logic.clean(r.error.message)
+                return
+            }
+            _kept = r.ok.text
+            var was = Logic.fromKept(_kept)
+            // What was typed meanwhile wins.
+            drafts = Object.assign(was.drafts, drafts)
+            // The last first, as each goes before what is there.
+            was.outbox.reverse().forEach(function (e) {
+                var k = Logic.key(e.place)
+                // Never sent by itself: the adapter has forgotten the request, as `mayDuplicate` sees by the epoch.
+                outbox[k] = [Object.assign(e, { state: "failed", attempts: 0, due: 0, key: null, epoch: -1,
+                                                note: e.note || "Closed while sending. It may or may not have been sent." })]
+                        .concat(outbox[k] || [])
+            })
+            keptIn = r.ok.key_in
+            _outboxTouched()
+            showRows()
+            draftsLoaded()
+            keep()
+        })
+    }
+
+    // Writes down what isn't sent, then goes on with `then`, whether that worked or not. Before loading it does not
+    // write, as that would undo what was kept.
+    function keep(then) {
+        saveDrafts.stop()
+        if (then)
+            _keeping.push(then)
+        var goOn = function () {
+            var waiting = _keeping
+            _keeping = []
+            return function () { waiting.forEach(function (f) { f() }) }
+        }
+        if (keptIn === "opening" || keptIn === "")
+            return goOn()()
+        coalesce("keep", function (done) {
+            var end = goOn()
+            var made = Logic.toKeep(drafts, outbox)
+            if (made.text === _kept) {
+                end()
+                return done()
+            }
+            call("set_kept", [made.text], function (r) {
+                if (r.ok !== undefined) {
+                    _kept = made.text
+                    keptWhy = made.all ? "" : "some of it is too long."
+                } else {
+                    keptWhy = Logic.clean(r.error.message)
+                    // Or a message sent since would be offered again.
+                    retryKept.restart()
+                }
+                end()
+                done()
+            })
+        })
+    }
+
+    // Null takes it away. A picture that wasn't kept is there as `lost`, its name.
+    function setDraft(k, draft) {
+        if (draft)
+            drafts[k] = Object.assign({ chat: selectedKey }, draft)
+        else
+            delete drafts[k]
+        if (!saveDrafts.running)
+            saveDrafts.start()
+    }
+
+    // What was written in a chat goes with it. `gone` says so of a key.
+    function _forget(gone) {
+        Object.keys(drafts).forEach(function (k) {
+            if (gone(k) || gone(drafts[k].chat))
+                delete drafts[k]
+        })
+        Object.keys(outbox).forEach(function (k) {
+            outbox[k] = outbox[k].filter(function (e) { return !gone(k) && !gone(e.chat) })
+        })
+        _outboxTouched()
+        keep()
+    }
+
+    // What was written in the chats of accounts that are gone, as starts of their keys. Later, and only if they still are: an
+    // adapter that restarted too quickly to be noticed has no accounts for a moment either.
+    Timer {
+        id: forgetGone
+        property var accounts: []
+        interval: store.forgetAfter
+        onTriggered: {
+            var back = accounts
+            accounts = []
+            store.adapters.forEach(function (a) {
+                if (a.state !== "running")
+                    return
+                var here = a.accounts.map(function (x) { return JSON.stringify([a.module, x.id]).slice(0, -1) + "," })
+                var left = back.filter(function (start) {
+                    return start.indexOf(JSON.stringify([a.module]).slice(0, -1) + ",") === 0 && here.indexOf(start) < 0
+                })
+                store._forget(function (k) { return left.some(function (start) { return k.indexOf(start) === 0 }) })
+            })
+        }
+    }
+
+    // The last words before quitting, if the hub still gets them.
+    Connections {
+        target: Qt.application
+        function onAboutToQuit() {
+            if (saveDrafts.running)
+                store.keep()
+        }
+    }
+
+    Timer {
+        id: saveDrafts
+        interval: 500
+        onTriggered: store.keep()
+    }
+
+    Timer {
+        id: retryKept
+        interval: store.retryDelay
+        onTriggered: store.keptIn === "opening" ? store._loadKept() : store.keep()
+    }
+
     // --- the open chat ---
 
-    function open(place) {
+    // `going` is for a message in it, which leaves a mark of unread until something was read.
+    function open(place, going) {
         var k = place ? Logic.key(place) : ""
         var listed = index.byKey[k]
         if (place && k === selectedKey) {
             // Opened again, which is what ends "marked unread".
-            if (main.paused) {
+            if (main.paused && !going) {
                 main.paused = false
                 _unmark(place)
             }
@@ -350,11 +520,17 @@ Item {
         members = []
         threads = []
         main.open(place, listed ? listed.conversation.unread : 0)
-        if (listed && listed.conversation.marked_unread)
+        if (listed && listed.conversation.marked_unread && !going)
             _unmark(place)
         showRows()
         if (place)
             writing()
+    }
+
+    // Opens a chat at one of its messages, however far back.
+    function goTo(place, key) {
+        open(place, true)
+        main.goTo(key)
     }
 
     function closePanel() {
@@ -466,6 +642,9 @@ Item {
     function unseen() {
         main.unseen()
         thread.unseen()
+        // Basecamp may be about to quit.
+        if (saveDrafts.running)
+            keep()
     }
 
     // --- read and unread ---
@@ -567,7 +746,8 @@ Item {
         timeline.paused = false
         timeline.sending()
         _outboxTouched()
-        _attempt(entry)
+        // Written down first: were the app to close in between, nobody would know that it may have been sent.
+        keep(function () { _attempt(entry) })
     }
 
     // The open chat's replies that failed in a thread that isn't open.
@@ -594,18 +774,22 @@ Item {
     }
 
     function _attempt(entry) {
+        // Its chat may have been left while it was written down.
+        if (!(outbox[Logic.key(entry.place)] || []).some(function (e) { return e.request === entry.request }))
+            return
         entry.state = "sending"
         entry.attempts++
         _outboxTouched()
-        var action = { type: "send", text: entry.text, reply_to: entry.replyTo, request: entry.request, image: entry.image }
+        var action = { type: "send", text: entry.text, reply_to: entry.replyTo, request: entry.request, image: entry.image || null }
         call("act", [JSON.stringify(entry.place), JSON.stringify(action)], function (r) {
             if (r.ok !== undefined) {
                 entry.state = "sent"
                 entry.key = r.ok
+                keep()
                 var k = Logic.key(entry.place)
                 if (k === main.key || k === thread.key) {
                     if (r.ok)
-                        markReadTo(entry.place, r.ok, function (last) { return last === r.ok })
+                        (k === main.key ? main : thread).sent(r.ok)
                     refreshPlace(entry.place)
                 } else
                     _remove(entry)
@@ -618,9 +802,15 @@ Item {
                 entry.due = Date.now() + retryDelay * entry.attempts
             } else {
                 entry.state = "failed"
+                // A restarted adapter may have new keys for its messages.
+                var unquoted = r.error.code === "not_found" && entry.replyTo && index.byKey[entry.chat]
                 entry.note = r.error.code === "unavailable"
                         ? "No answer. It may or may not have been sent."
+                        : unquoted ? "Not sent: the message it answers can't be found. Sent again, it goes without the quote."
                         : "Not sent: " + Logic.clean(r.error.message)
+                if (unquoted)
+                    entry.replyTo = null
+                keep()
             }
             _outboxTouched()
             showRows()
@@ -637,15 +827,29 @@ Item {
         var entry = (outbox[Logic.key(shown.place)] || []).find(function (e) { return e.request === shown.request })
         if (!entry || entry.state !== "failed")
             return
+        var epoch = _epochs[entry.place.module] || 0
+        var a = adapter(entry.place.module)
         entry.attempts = 0
-        entry.epoch = _epochs[entry.place.module] || 0
-        _attempt(entry)
+        // An adapter that isn't running doesn't take it, so the next time needs the same warning.
+        if (a && a.state === "running")
+            entry.epoch = epoch
+        entry.state = "sending"
+        _outboxTouched()
         showRows()
+        keep(function () {
+            if (epoch === (_epochs[entry.place.module] || 0))
+                return _attempt(entry)
+            // It restarted since the button was pressed, and nobody was warned of that.
+            entry.state = "failed"
+            _outboxTouched()
+            showRows()
+        })
     }
 
     function discard(entry) {
         _remove(entry)
         showRows()
+        keep()
     }
 
     function dropSent(k, list) {
@@ -680,6 +884,24 @@ Item {
         })
     }
 
+    function isVerified(module, address) {
+        return !!verified[Logic.nameKey(module, address)]
+    }
+
+    // Comparing addresses only proves something where an address is its owner's key.
+    function canVerify(module) {
+        var a = adapter(module)
+        return !!a && !!a.info.address_is_key
+    }
+
+    function verifyPerson(module, address, on) {
+        call("verify_person", [module, address, on], function (r) {
+            if (r.ok === undefined)
+                _failed("Couldn't save that", r.error)
+            refreshConversations()
+        })
+    }
+
     // The name given to a chat as it was started belongs to its person, whose address the adapter knows best.
     function _nameNew() {
         var listed = _toName ? index.byKey[_toName.key] : null
@@ -705,8 +927,11 @@ Item {
             waiting = Object.assign({}, waiting)
             if (r.ok === undefined)
                 _failed(what, r.error)
-            else if (method === "leave" && k === selectedKey)
-                open(null)
+            else if (method === "leave") {
+                if (k === selectedKey)
+                    open(null)
+                _forget(function (x) { return x === k })
+            }
             refreshConversations()
             if (k === selectedKey)
                 refreshOpen()
@@ -763,8 +988,8 @@ Item {
             // It may be a chat that was there already, with a draft of its own.
             var to = Logic.key(r.ok)
             if (from && to !== k && to !== selectedKey && drafts[k] && !drafts[to]) {
-                drafts[to] = Object.assign({}, drafts[k], { replyTo: null })
-                delete drafts[k]
+                setDraft(to, Object.assign({}, drafts[k], { replyTo: null, chat: to }))
+                setDraft(k, null)
             }
             // Unless the person went elsewhere while it was made.
             if (at === selectedKey)
@@ -989,6 +1214,7 @@ Item {
                     e.note = "No answer. It may or may not have been sent."
                     store._outboxTouched()
                     store.showRows()
+                    store.keep()
                 })
         })
     }
@@ -1023,5 +1249,6 @@ Item {
             bridge.onModuleEvent(hubModule, e)
         })
         refreshAll()
+        _loadKept()
     }
 }
