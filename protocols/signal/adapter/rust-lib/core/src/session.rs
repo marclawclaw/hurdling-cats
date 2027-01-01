@@ -142,7 +142,6 @@ impl Session {
         let phone: String = account.phone_number.to_string().chars().filter(|c| c.is_ascii_digit() || *c == '+').collect();
         let me =
             Me { id: ServiceId::from(account.service_ids.aci()).service_id_string(), phone, device: account.device_name().map(Into::into) };
-        chats.expire().map_err(|e| e.message)?;
         let s = Arc::new(Self {
             me,
             chats,
@@ -158,6 +157,8 @@ impl Session {
         });
         s.read_people(store).await;
         s.take_leftovers(store).await;
+        // Not before, or a message whose time ran out meanwhile would come back from presage's store as a new one.
+        s.chats.expire().map_err(|e| e.message)?;
         Ok(s)
     }
 

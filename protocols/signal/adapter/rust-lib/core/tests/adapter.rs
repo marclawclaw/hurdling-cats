@@ -342,6 +342,22 @@ impl World {
         self.act(chat, Action::Send { text: text.into(), reply_to: None, request: format!("{text}{}", now_ms()), image: None }).unwrap()
     }
 
+    /// Puts a message from Bob into presage's store, as if the adapter had stopped before it took it. Answers how many
+    /// were there. `None` where the key is in a keyring.
+    fn leave_behind(&self, ts: u64, m: DataMessage) -> Option<usize> {
+        let account = self.dir.files().into_iter().find(|f| f.ends_with("signal.db")).unwrap();
+        let secret = fs::read(account.with_file_name("key")).ok()?;
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let options = SqliteConnectOptions::new().filename(&account).pragma("key", format!("\"x'{}'\"", hex(&secret)));
+            let store = SqliteStore::open_with_options(options, OnNewIdentity::Trust).await.unwrap();
+            let bobs = Thread::Contact(sid(BOB));
+            let before = store.messages(&bobs, ..).await.unwrap().count();
+            store.save_message(&bobs, content(BOB, ts, m)).await.unwrap();
+            presage::store::Store::close(&store).await.unwrap();
+            Some(before)
+        })
+    }
+
     fn message(&self, chat: &str, key: &str) -> Message {
         self.window(chat).into_iter().find(|m| m.key == key).unwrap_or_else(|| panic!("no {key}"))
     }
@@ -774,6 +790,7 @@ fn messages_disappear() {
     w.reads(&bob, &["still here", "before the restart"]);
     w.act(&bob, Action::MarkRead { key: w.window(&bob)[1].key.clone() });
     w.adapter = None;
+    w.leave_behind(t + 3, soon("before the restart"));
     sleep(Duration::from_millis(1100));
     w.start();
     until("open", || w.online());
@@ -979,17 +996,8 @@ fn it_is_encrypted_and_still_there_after_a_restart() {
     look(&w);
 
     // One that presage had stored, and the adapter not yet taken, when it stopped.
-    if std::env::var_os("KEYRING").is_none() {
-        let account = w.dir.files().into_iter().find(|f| f.ends_with("signal.db")).unwrap();
-        let secret = fs::read(account.with_file_name("key")).unwrap();
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-            let options = SqliteConnectOptions::new().filename(&account).pragma("key", format!("\"x'{}'\"", hex(&secret)));
-            let store = SqliteStore::open_with_options(options, OnNewIdentity::Trust).await.unwrap();
-            let bobs = Thread::Contact(sid(BOB));
-            assert_eq!(store.messages(&bobs, ..).await.unwrap().count(), 0, "presage keeps a second copy");
-            store.save_message(&bobs, content(BOB, t + 1, text("left behind"))).await.unwrap();
-            presage::store::Store::close(&store).await.unwrap();
-        });
+    if let Some(before) = w.leave_behind(t + 1, text("left behind")) {
+        assert_eq!(before, 0, "presage keeps a second copy");
         w.start();
         until("open", || w.online());
         w.reads(&bob, &["marmalade", "left behind", "tortoiseshell"]);
