@@ -22,6 +22,7 @@ impl Default for Module {
                 marks_unread: false,
                 invites: Invites::Link,
                 address_is_key: false,
+                temporary: false,
             };
         }
         let mock = Mock::new(config);
