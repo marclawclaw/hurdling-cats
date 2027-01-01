@@ -25,6 +25,10 @@ QtObject {
     property var threadLists: ({})
     property var readTo: ({})
     property string uiState: ""
+    property string kept: ""
+    property string keyIn: "keyring"
+    // As `hold`, for what is kept alone.
+    property bool holdKept: false
     // By conversation id, oldest first.
     property var history: ({})
     property var olderAtStart: ({})
@@ -42,7 +46,7 @@ QtObject {
                                          : bridge.answer(method, args)
             done(JSON.stringify(JSON.stringify(reply)))
         }
-        if (hold)
+        if (method === "kept" || method === "set_kept" ? holdKept : hold)
             held.push(answer)
         else
             answer()
@@ -78,6 +82,10 @@ QtObject {
         case "ui_state": return { ok: uiState }
         case "set_ui_state":
             uiState = args[0]
+            return { ok: null }
+        case "kept": return { ok: { text: kept, key_in: keyIn } }
+        case "set_kept":
+            kept = args[0]
             return { ok: null }
         case "open_chat": return { ok: { module: args[0], account: args[1], conversation: "with " + args[2] } }
         case "create_group": return { ok: { module: args[0], account: args[1], conversation: "group " + args[2] } }

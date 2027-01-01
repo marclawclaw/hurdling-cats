@@ -418,4 +418,24 @@ TestCase {
         compare(texts([a("running", ["online"]), a("running", ["offline"])]), ["Matrix: offline"])
         compare(texts([a("running", ["connecting", "attention"])]), ["Matrix (@0): connecting…", "Matrix (@1) needs attention"])
     }
+
+    // --- what survives quitting ---
+
+    function test_only_what_fits_is_kept_and_messages_go_first() {
+        const message = { request: "r", state: "failed", note: "no", place: { module: "m", account: "a", conversation: "c" },
+                          text: "small", replyTo: null, chat: "c", parent: null, epoch: 3 }
+        const long = "é".repeat(300000)
+        const made = Logic.toKeep({ a: { text: long }, b: { text: long }, c: { text: "short" } }, { k: [message] })
+        compare(made.all, false)
+        const back = Logic.fromKept(made.text)
+        compare(Object.keys(back.drafts), ["a", "c"])
+        compare([back.outbox.length, back.outbox[0].text, back.outbox[0].note], [1, "small", "no"])
+        verify(made.text.length * 3 <= 1 << 20)
+        compare(Logic.toKeep({ a: { text: long } }, {}).all, true)
+    }
+
+    function test_nothing_kept_is_nothing() {
+        compare(Logic.fromKept(""), { drafts: {}, outbox: [] })
+        compare(Logic.fromKept("null"), { drafts: {}, outbox: [] })
+    }
 }

@@ -59,9 +59,13 @@ Item {
     property var threads: []
     property var members: []
 
-    // By Logic.key(place).
+    // By Logic.key(place). These two survive quitting. Drafts change through setDraft() only.
     property var drafts: ({})
     property var outbox: ({})
+    // Where the key is that they are encrypted with: "keyring" or "file". "opening" until the hub has read what was
+    // kept, and "" if nothing can be. Then, and when saving fails, `keptWhy` says why.
+    property string keptIn: "opening"
+    property string keptWhy: ""
     // Edits that were not saved, by [Logic.key(place), message key].
     property var edits: ({})
 
@@ -76,6 +80,8 @@ Item {
     signal noticed(string text)
     // The composer of the open chat should have the keyboard.
     signal writing()
+    // The drafts from before quitting are there.
+    signal draftsLoaded()
 
     property int _generation: 0
     // Counts what was last asked to be in the panel.
@@ -84,6 +90,9 @@ Item {
     property var _epochs: ({})
     property var _read: ({})
     property int _requests: 0
+    // What the hub has, and who waits for it to have what there is now.
+    property string _kept: ""
+    property var _keeping: []
     property double _seen: 0
     property double _sampled: 0
     // A new chat to name once the hub lists it: {key, name}.
@@ -163,13 +172,23 @@ Item {
         })
         // Signed out or unlinked: its chats are gone. An adapter that isn't running, or has just started, may only
         // not know the account yet.
-        var before = selected && adapter(selected.module)
-        var known = before && before.state === "running" && account(selected)
+        var gone = []
+        adapters.forEach(function (before) {
+            var now = list.find(function (a) { return a.module === before.module })
+            if (before.state !== "running" || !now || now.state !== "running")
+                return
+            before.accounts.forEach(function (b) {
+                if (!now.accounts.some(function (a) { return a.id === b.id }))
+                    gone.push(JSON.stringify([before.module, b.id]).slice(0, -1) + ",")
+            })
+        })
         adapters = list
         adaptersLoaded = true
-        var now = known && adapter(selected.module)
-        if (now && now.state === "running" && !account(selected))
-            open(null)
+        gone.forEach(function (start) {
+            if (selectedKey.indexOf(start) === 0)
+                open(null)
+            _forget(function (k) { return k.indexOf(start) === 0 })
+        })
         _reindex()
         _stepReconnect()
     }
@@ -323,6 +342,107 @@ Item {
         onTriggered: store.call("set_ui_state", [JSON.stringify(store.ui)], function () {})
     }
 
+    // --- what survives quitting ---
+
+    function _loadKept() {
+        call("kept", [], function (r) {
+            if (r.ok === undefined) {
+                // The system keyring may be asking for its password.
+                if (r.error.code === "unavailable")
+                    return retryKept.restart()
+                keptIn = ""
+                keptWhy = Logic.clean(r.error.message)
+                return
+            }
+            _kept = r.ok.text
+            var was = Logic.fromKept(_kept)
+            // What was typed meanwhile wins.
+            drafts = Object.assign(was.drafts, drafts)
+            was.outbox.forEach(function (e) {
+                var k = Logic.key(e.place)
+                // Never sent by itself: the adapter has forgotten the request, as `mayDuplicate` sees by the epoch.
+                outbox[k] = [Object.assign(e, { state: "failed", attempts: 0, due: 0, key: null, epoch: -1,
+                                                note: e.note || "Closed while sending. It may or may not have been sent." })]
+                        .concat(outbox[k] || [])
+            })
+            keptIn = r.ok.key_in
+            _outboxTouched()
+            showRows()
+            draftsLoaded()
+            keep()
+        })
+    }
+
+    // Writes down what isn't sent, then goes on with `then`, whether that worked or not. Before loading it does not
+    // write, as that would undo what was kept.
+    function keep(then) {
+        saveDrafts.stop()
+        if (then)
+            _keeping.push(then)
+        var goOn = function () {
+            var waiting = _keeping
+            _keeping = []
+            return function () { waiting.forEach(function (f) { f() }) }
+        }
+        if (keptIn === "opening" || keptIn === "")
+            return goOn()()
+        coalesce("keep", function (done) {
+            var end = goOn()
+            var made = Logic.toKeep(drafts, outbox)
+            if (made.text === _kept) {
+                end()
+                return done()
+            }
+            call("set_kept", [made.text], function (r) {
+                if (r.ok !== undefined) {
+                    _kept = made.text
+                    keptWhy = made.all ? "" : "some of it is too long."
+                } else {
+                    keptWhy = Logic.clean(r.error.message)
+                    // Or a message sent since would be offered again.
+                    retryKept.restart()
+                }
+                end()
+                done()
+            })
+        })
+    }
+
+    // Null takes it away.
+    function setDraft(k, draft) {
+        if (draft)
+            drafts[k] = Object.assign({ chat: selectedKey }, draft)
+        else
+            delete drafts[k]
+        if (!saveDrafts.running)
+            saveDrafts.start()
+    }
+
+    // What was written in a chat goes with it. `gone` says so of a key.
+    function _forget(gone) {
+        Object.keys(drafts).forEach(function (k) {
+            if (gone(k) || gone(drafts[k].chat))
+                delete drafts[k]
+        })
+        Object.keys(outbox).forEach(function (k) {
+            outbox[k] = outbox[k].filter(function (e) { return !gone(k) && !gone(e.chat) })
+        })
+        _outboxTouched()
+        keep()
+    }
+
+    Timer {
+        id: saveDrafts
+        interval: 500
+        onTriggered: store.keep()
+    }
+
+    Timer {
+        id: retryKept
+        interval: store.retryDelay
+        onTriggered: store.keptIn === "opening" ? store._loadKept() : store.keep()
+    }
+
     // --- the open chat ---
 
     function open(place) {
@@ -460,6 +580,9 @@ Item {
     function unseen() {
         main.unseen()
         thread.unseen()
+        // Basecamp may be about to quit.
+        if (saveDrafts.running)
+            keep()
     }
 
     // --- read and unread ---
@@ -560,7 +683,8 @@ Item {
         timeline.paused = false
         timeline.sending()
         _outboxTouched()
-        _attempt(entry)
+        // Written down first: were the app to close in between, nobody would know that it may have been sent.
+        keep(function () { _attempt(entry) })
     }
 
     // The open chat's replies that failed in a thread that isn't open.
@@ -587,6 +711,9 @@ Item {
     }
 
     function _attempt(entry) {
+        // Its chat may have been left while it was written down.
+        if (!(outbox[Logic.key(entry.place)] || []).some(function (e) { return e.request === entry.request }))
+            return
         entry.state = "sending"
         entry.attempts++
         _outboxTouched()
@@ -595,6 +722,7 @@ Item {
             if (r.ok !== undefined) {
                 entry.state = "sent"
                 entry.key = r.ok
+                keep()
                 var k = Logic.key(entry.place)
                 if (k === main.key || k === thread.key) {
                     if (r.ok)
@@ -614,6 +742,7 @@ Item {
                 entry.note = r.error.code === "unavailable"
                         ? "No answer. It may or may not have been sent."
                         : "Not sent: " + Logic.clean(r.error.message)
+                keep()
             }
             _outboxTouched()
             showRows()
@@ -630,15 +759,29 @@ Item {
         var entry = (outbox[Logic.key(shown.place)] || []).find(function (e) { return e.request === shown.request })
         if (!entry || entry.state !== "failed")
             return
+        var epoch = _epochs[entry.place.module] || 0
+        var a = adapter(entry.place.module)
         entry.attempts = 0
-        entry.epoch = _epochs[entry.place.module] || 0
-        _attempt(entry)
+        // An adapter that isn't running doesn't take it, so the next time needs the same warning.
+        if (a && a.state === "running")
+            entry.epoch = epoch
+        entry.state = "sending"
+        _outboxTouched()
         showRows()
+        keep(function () {
+            if (epoch === (_epochs[entry.place.module] || 0))
+                return _attempt(entry)
+            // It restarted since the button was pressed, and nobody was warned of that.
+            entry.state = "failed"
+            _outboxTouched()
+            showRows()
+        })
     }
 
     function discard(entry) {
         _remove(entry)
         showRows()
+        keep()
     }
 
     function dropSent(k, list) {
@@ -698,8 +841,11 @@ Item {
             waiting = Object.assign({}, waiting)
             if (r.ok === undefined)
                 _failed(what, r.error)
-            else if (method === "leave" && k === selectedKey)
-                open(null)
+            else if (method === "leave") {
+                if (k === selectedKey)
+                    open(null)
+                _forget(function (x) { return x === k })
+            }
             refreshConversations()
             if (k === selectedKey)
                 refreshOpen()
@@ -756,8 +902,8 @@ Item {
             // It may be a chat that was there already, with a draft of its own.
             var to = Logic.key(r.ok)
             if (from && to !== k && to !== selectedKey && drafts[k] && !drafts[to]) {
-                drafts[to] = { text: drafts[k].text, replyTo: null }
-                delete drafts[k]
+                setDraft(to, { text: drafts[k].text, replyTo: null, chat: to })
+                setDraft(k, null)
             }
             // Unless the person went elsewhere while it was made.
             if (at === selectedKey)
@@ -982,6 +1128,7 @@ Item {
                     e.note = "No answer. It may or may not have been sent."
                     store._outboxTouched()
                     store.showRows()
+                    store.keep()
                 })
         })
     }
@@ -1016,5 +1163,6 @@ Item {
             bridge.onModuleEvent(hubModule, e)
         })
         refreshAll()
+        _loadKept()
     }
 }
