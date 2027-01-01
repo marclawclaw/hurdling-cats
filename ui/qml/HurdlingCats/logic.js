@@ -28,6 +28,14 @@ function named(text) {
     return s.replace(BLANK, "") ? s : ""
 }
 
+// Like our mark for a person who was verified.
+var CHECKS = /(?:[\u2611\u2705\u2713\u2714]|\ud83d[\uddf8\uddf9])\ufe0f?/g
+
+// A name that somebody chose for themselves, who can't give themselves that mark.
+function chosen(text) {
+    return named(clean(text).replace(CHECKS, ""))
+}
+
 var MAX_SHOWN = 20000
 
 function cut(text) {
@@ -83,10 +91,23 @@ function names(people) {
     return out
 }
 
+// Who was verified, from the hub's `people`, by the same keys. It belongs to an address, never to a name.
+function verified(people) {
+    var out = {}
+    people.forEach(function (p) { if (p.verified) out[nameKey(p.module, p.address)] = true })
+    return out
+}
+
+// An address in groups of four, to read aloud and compare.
+function blocks(address) {
+    return address.match(/.{1,4}/g) || []
+}
+
 // "" for a chat that has no name of any kind.
 function called(listed) {
     var c = listed.conversation
-    return named(listed.mark && listed.mark.name) || named(c.name) || (c.peer ? short(c.peer) : "")
+    return named(listed.mark && listed.mark.name) || (c.kind === "direct" ? chosen(c.name) : named(c.name))
+           || (c.peer ? short(c.peer) : "")
 }
 
 function title(listed) {
@@ -109,7 +130,7 @@ function person(sender, module, names) {
     if (sender.me)
         return { name: "You", address: "" }
     var given = named(names[nameKey(module, sender.address)])
-    var own = named(sender.name)
+    var own = chosen(sender.name)
     // That word is ours.
     if (own.replace(BLANK, "").toLowerCase() === "you")
         own = ""
@@ -259,9 +280,9 @@ function inSpace(s, id) {
 }
 
 // What the rows are made from, worked out once per change:
-// `all` is {adapters, conversations, spaces, names, previews, now}.
+// `all` is {adapters, conversations, spaces, names, verified, previews, now}.
 function index(all) {
-    var x = Object.assign({ byKey: {}, spacesOf: {}, replaced: replaced(all.conversations) }, all)
+    var x = Object.assign({ byKey: {}, spacesOf: {}, verified: {}, replaced: replaced(all.conversations) }, all)
     all.conversations.forEach(function (l) { x.byKey[key(l.place)] = l })
     all.spaces.forEach(function (s) {
         s.space.sections.forEach(function (section) {
@@ -302,6 +323,7 @@ function chatRow(x, l, o) {
     var mark = o.failed[k] ? "failed" : draft ? "draft" : isInvited(l) ? "invited" : isEnded(l) ? "ended" : ""
     return {
         type: "chat", key: "chat:" + k, chat: k, title: title(l), extra: "", face: chatFace(l),
+        verified: c.kind === "direct" && !!c.peer && !!x.verified[nameKey(l.place.module, c.peer)],
         time: c.activity_ms ? time(c.activity_ms, x.now) : "", pinned: l.mark.pinned, muted: l.mark.muted,
         line: mark === "failed" ? "Not sent" : mark === "draft" ? "Draft: " + draft.slice(0, 120)
                                 : [protocol, says.slice(0, 120)].filter(Boolean).join(" · "),

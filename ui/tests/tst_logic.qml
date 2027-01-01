@@ -114,6 +114,17 @@ TestCase {
             compare(Logic.person({ address: "@eve", name: name, me: false }, "m", {}).name, "@eve")
     }
 
+    function test_nobody_gives_themselves_the_mark() {
+        for (const name of ["Eve ✓", "✅ Eve", "Eve ✔️", "☑Eve", "Eve 🗸"]) {
+            compare(Logic.person({ address: "@eve", name: name, me: false }, "m", {}).name, "Eve")
+            compare(Logic.title(chat("x", { name: name, peer: "@eve" })), "Eve")
+        }
+        compare(Logic.person({ address: "@eve", name: "✅", me: false }, "m", {}).name, "@eve")
+        // It means nothing beside a group, and a name that you gave is yours.
+        compare(Logic.title(chat("x", { name: "Done ✓", kind: "group" })), "Done ✓")
+        compare(Logic.title(chat("x", { peer: "@eve" }, { name: "Mum ✓" })), "Mum ✓")
+    }
+
     function test_a_chat_named_like_a_property_is_listed() {
         for (const name of ["constructor", "__proto__", "toString"]) {
             const rows = Logic.chatRows(made([chat("x", { name: name }), chat("y", { name: name })]), options())

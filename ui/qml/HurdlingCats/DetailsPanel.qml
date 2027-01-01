@@ -22,6 +22,7 @@ ListView {
     property string filter: ""
 
     signal nameRequested(var listed)
+    signal verifyRequested(var person)
     signal memberMenuRequested(var member, var item, var at)
     signal leaveRequested(var listed)
     signal inviteRequested(var listed)
@@ -95,6 +96,23 @@ ListView {
                     text: Logic.clean(root.peer)
                     copyText: root.peer
                     textItem.wrapMode: TextEdit.WrapAnywhere
+                }
+                RowLayout {
+                    readonly property bool verified: root.store.isVerified(root.module, root.peer)
+                    visible: verified || root.store.canVerify(root.module)
+                    spacing: Theme.spacing.small
+                    VerifiedMark { objectName: "detailsVerified"; visible: parent.verified; said: true }
+                    LogosLink {
+                        objectName: "detailsVerify"
+                        text: parent.verified ? "Remove" : "Verify this person…"
+                        Accessible.name: parent.verified ? "Remove the Verified mark" : text
+                        onActivated: {
+                            if (parent.verified)
+                                root.store.verifyPerson(root.module, root.peer, false)
+                            else
+                                root.verifyRequested({ address: root.peer, name: root.chat.name })
+                        }
+                    }
                 }
             }
             Fact { label: "Protocol"; text: root.listed ? Logic.clean(root.listed.protocol) : "" }
@@ -200,10 +218,21 @@ ListView {
             Column {
                 id: lines
                 Layout.fillWidth: true
-                LogosText {
+                Row {
                     width: parent.width
-                    elide: Text.ElideRight
-                    text: member.who.name
+                    spacing: 6
+                    LogosText {
+                        objectName: "memberName"
+                        width: Math.min(implicitWidth, parent.width - (mark.visible ? mark.width + parent.spacing : 0))
+                        elide: Text.ElideRight
+                        text: member.who.name
+                    }
+                    VerifiedMark {
+                        id: mark
+                        objectName: "memberVerified"
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: !member.modelData.me && root.store.isVerified(root.module, member.modelData.address)
+                    }
                 }
                 LogosText {
                     width: parent.width

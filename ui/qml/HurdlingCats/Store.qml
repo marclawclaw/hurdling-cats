@@ -28,6 +28,8 @@ Item {
     property var conversations: []
     property var spaces: []
     property var names: ({})
+    // Whose address was compared with them: see Logic.verified.
+    property var verified: ({})
     // All of the above as Logic.index makes it.
     property var index: Logic.index({ adapters: [], conversations: [], spaces: [], names: {}, previews: true, now: 0 })
     readonly property var tabCounts: Logic.tabCounts(index)
@@ -206,8 +208,10 @@ Item {
                         retryLoad.restart()
                     if (got.spaces)
                         spaces = got.spaces
-                    if (got.people)
+                    if (got.people) {
                         names = Logic.names(got.people)
+                        verified = Logic.verified(got.people)
+                    }
                     _reindex()
                     _nameNew()
                     done()
@@ -233,7 +237,7 @@ Item {
 
     function _reindex() {
         index = Logic.index({ adapters: adapters, conversations: conversations, spaces: spaces, names: names,
-                              previews: ui.previews, now: now })
+                              verified: verified, previews: ui.previews, now: now })
         if (current)
             titled = current
         showRows()
@@ -669,6 +673,24 @@ Item {
         call("name_person", [module, address, name], function (r) {
             if (r.ok === undefined)
                 _failed("Couldn't save the name", r.error)
+            refreshConversations()
+        })
+    }
+
+    function isVerified(module, address) {
+        return !!verified[Logic.nameKey(module, address)]
+    }
+
+    // Comparing addresses only proves something where an address is its owner's key.
+    function canVerify(module) {
+        var a = adapter(module)
+        return !!a && !!a.info.address_is_key
+    }
+
+    function verifyPerson(module, address, on) {
+        call("verify_person", [module, address, on], function (r) {
+            if (r.ok === undefined)
+                _failed("Couldn't save that", r.error)
             refreshConversations()
         })
     }

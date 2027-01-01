@@ -46,6 +46,7 @@ Item {
                 elide: Text.ElideRight
                 font.weight: root.row.bold ? Theme.typography.weightBold : Theme.typography.weightRegular
             }
+            VerifiedMark { objectName: "rowVerified"; visible: !!root.row.verified }
             LogosText {
                 objectName: "rowExtra"
                 visible: text !== ""

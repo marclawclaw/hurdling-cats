@@ -15,6 +15,7 @@ ColumnLayout {
 
     signal back()
     signal disconnectRequested(var adapter)
+    signal codeRequested(var place)
 
     function show(section) {
         sections.currentIndex = section
@@ -185,6 +186,14 @@ ColumnLayout {
                                                 copyText: account.modelData.address
                                                 textColor: Theme.palette.textSecondary
                                                 textItem.wrapMode: TextEdit.WrapAnywhere
+                                            }
+                                            LogosLink {
+                                                objectName: "accountCode"
+                                                visible: !!account.modelData.address
+                                                Layout.bottomMargin: Theme.spacing.tiny
+                                                text: "Show as QR code"
+                                                labelItem.font.pixelSize: Theme.typography.secondaryText
+                                                onActivated: root.codeRequested({ module: card.modelData.module, account: account.modelData.id })
                                             }
                                             RowLayout {
                                                 readonly property bool online: account.modelData.state.type === "online"

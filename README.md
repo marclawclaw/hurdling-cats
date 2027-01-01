@@ -73,7 +73,8 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
   **That package is for non-commercial use only**, because of the licence of code in it.
 - You need a Reticulum server that the other person can reach too, or a shared local network. Whoever runs the server sees
   your IP address, and when messages pass and to which address.
-- Whoever knows your address can write to you. Names are self-chosen, so compare addresses.
+- Whoever knows your address can write to you. Names are self-chosen, so compare addresses: "Verify this person…" in a
+  chat's details helps with that.
 - Your address belongs to a key that is only here, and there is no backup. After losing this profile, it is gone, and so
   are the chats.
 

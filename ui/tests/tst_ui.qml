@@ -962,17 +962,139 @@ TestCase {
         keyClick(Qt.Key_N, Qt.ControlModifier)
         tryVerify(() => app.dialogOpen)
         verify(!child("ownAddress").visible)
+        verify(!child("newChatCode").visible)
         keyClick(Qt.Key_Escape)
         tryVerify(() => !app.dialogOpen)
         keyClick(Qt.Key_Comma, Qt.ControlModifier)
         tryVerify(() => all("accountState").length === 1)
         verify(!one("accountAddress").visible)
+        verify(!one("accountCode").visible)
         keyClick(Qt.Key_Escape)
         bridge.chatList = []
         bridge.event("conversations_changed")
         tryVerify(() => one("emptyList").visible)
         verify(one("emptyList").message.indexOf("address") < 0)
-        compare(all("emptyAddress").length, 0)
+        compare(all("emptyAddress").length + all("emptyCode").length, 0)
+    }
+
+    // The groups of an address as a dialog shows it.
+    function inBlocks(name) {
+        return all("block", child(name)).map(b => b.text)
+    }
+
+    function keysAreAddresses() {
+        bridge.adapterList[0].info.address_is_key = true
+        bridge.event("adapters_changed")
+    }
+
+    function test_an_address_is_shown_as_a_code_wherever_it_is_given_out() {
+        const address = "0123456789abcdef".repeat(4)
+        bridge.adapterList[0].accounts[0].address = address
+        keysAreAddresses()
+        const look = (name) => {
+            const link = child(name) || one(name)
+            tryVerify(() => link.visible)
+            mouseClick(link)
+            tryVerify(() => child("myCode").visible)
+            // Exactly that, as what reads it takes it all.
+            compare(child("myCode").text, address)
+            verify(child("myCode").fits)
+            compare(inBlocks("codeAddress").join(""), address)
+            compare(inBlocks("codeAddress").length, 16)
+            compare(child("copyCode").value, address)
+            mouseClick(child("codeClose"))
+            tryVerify(() => !child("myCode").visible)
+        }
+        keyClick(Qt.Key_N, Qt.ControlModifier)
+        tryVerify(() => child("addressField").visible)
+        child("addressField").text = "@bob"
+        look("newChatCode")
+        compare(child("addressField").text, "@bob")
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !app.dialogOpen)
+        keyClick(Qt.Key_Comma, Qt.ControlModifier)
+        tryVerify(() => all("accountCode").length === 1)
+        look("accountCode")
+        keyClick(Qt.Key_Escape)
+        bridge.chatList = []
+        bridge.event("conversations_changed")
+        tryVerify(() => one("emptyList").visible)
+        look("emptyCode")
+    }
+
+    function test_a_person_is_verified_and_that_is_taken_back() {
+        talk()
+        const mallory = Object.assign(bridge.message("m4", "me too", false), { sender: { address: "@eve", name: "Robert", me: false } })
+        bridge.chatList = bridge.chatList.concat([bridge.chat("one", "z")])
+        bridge.chatList[2].conversation.peer = "@eve"
+        for (const c of bridge.chatList)
+            c.conversation.name = "Robert"
+        bridge.history.x.push(mallory)
+        bridge.memberList.push(mallory.sender)
+        keysAreAddresses()
+        keyClick(Qt.Key_I, Qt.ControlModifier)
+        tryVerify(() => all("member").length === 2)
+        // The mark of each thing with that name, in order.
+        const marks = () => [one("headerVerified").visible, one("detailsVerified").visible, all("memberVerified").map(m => m.visible),
+                             ["m1", "m3", "m4"].map(k => all("senderVerified", one("message:" + k))[0].visible),
+                             [0, 1, 2].map(i => all("rowVerified", child("chatList").itemAtIndex(i))[0].visible)]
+        const none = [false, false, [false, false], [false, false, false], [false, false, false]]
+        compare(marks(), none)
+
+        mouseClick(one("detailsVerify"))
+        tryVerify(() => child("verifyYes").visible)
+        compare(inBlocks("verifyAddress"), ["@the", "m"])
+        compare(inBlocks("verifyOwn"), ["@me"])
+        // A stray key is not an answer.
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Space)
+        compare(bridge.called("verify_person").length, 0)
+        if (!child("verifyYes").visible) {
+            mouseClick(one("detailsVerify"))
+            tryVerify(() => child("verifyYes").visible)
+        }
+        mouseClick(child("verifyYes"))
+        tryVerify(() => !app.dialogOpen)
+        compare(bridge.called("verify_person").map(c => c.args), [["one", "@them", true]])
+        // Nobody else gets it with the same name.
+        compare(marks(), [true, true, [true, false], [true, false, false], [true, false, false]])
+        compare(one("chatTitle").text, "Robert")
+
+        mouseClick(one("detailsVerify"))
+        compare(bridge.called("verify_person").pop().args, ["one", "@them", false])
+        compare(marks(), none)
+    }
+
+    function test_a_member_is_verified_from_their_menu() {
+        talk()
+        keysAreAddresses()
+        app.store.showPanel("details")
+        tryVerify(() => all("member").length === 1)
+        const menu = child("memberMenu")
+        const entry = child("verifyMember")
+        mouseClick(one("memberMore"))
+        tryVerify(() => menu.opened)
+        waitForRendering(entry)
+        mouseClick(entry)
+        tryVerify(() => child("verifyYes").visible)
+        mouseClick(child("verifyYes"))
+        tryVerify(() => one("memberVerified").visible)
+        mouseClick(one("memberMore"))
+        tryVerify(() => menu.opened)
+        compare(entry.text, "Remove the Verified mark")
+        waitForRendering(entry)
+        mouseClick(entry)
+        tryVerify(() => !one("memberVerified").visible)
+    }
+
+    function test_verifying_is_only_offered_where_it_proves_something() {
+        talk()
+        app.store.showPanel("details")
+        tryVerify(() => all("member").length === 1)
+        verify(!one("detailsVerify").visible)
+        mouseClick(one("memberMore"))
+        tryVerify(() => child("memberMenu").opened)
+        verify(!child("verifyMember").visible)
     }
 
     function test_a_pasted_invitation_goes_out_whole() {

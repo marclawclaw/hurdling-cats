@@ -21,6 +21,7 @@ LogosDialog {
 
     // With the key of the account that was chosen here.
     signal groupRequested(string from)
+    signal codeRequested(var place)
 
     // Starts with an address typed elsewhere, or none.
     function begin(to) {
@@ -121,7 +122,17 @@ LogosDialog {
             Layout.preferredHeight: 1
             color: Theme.palette.border
         }
-        Label { visible: own.visible; text: "Your address, to give to others" }
+        RowLayout {
+            visible: own.visible
+            Layout.fillWidth: true
+            Label { Layout.fillWidth: true; text: "Your address, to give to others" }
+            LogosLink {
+                objectName: "newChatCode"
+                text: "Show as QR code"
+                labelItem.font.pixelSize: Theme.typography.secondaryText
+                onActivated: root.codeRequested({ module: root.from.module, account: root.from.account })
+            }
+        }
         LogosCopyableText {
             id: own
             objectName: "ownAddress"

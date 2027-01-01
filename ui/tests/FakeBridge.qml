@@ -75,6 +75,15 @@ QtObject {
         case "people": return { ok: peopleList }
         case "members": return { ok: memberList }
         case "threads": return { ok: threadLists[place.conversation] || [] }
+        case "verify_person": {
+            // Like the hub: kept by module and address, and nobody is kept for nothing.
+            var at = function (p) { return p.module === args[0] && p.address === args[1] }
+            var person = peopleList.find(at) || { module: args[0], address: args[1], name: "" }
+            peopleList = peopleList.filter(function (p) { return !at(p) })
+                                   .concat([Object.assign({}, person, { verified: args[2] })])
+                                   .filter(function (p) { return p.name || p.verified })
+            return { ok: null }
+        }
         case "ui_state": return { ok: uiState }
         case "set_ui_state":
             uiState = args[0]

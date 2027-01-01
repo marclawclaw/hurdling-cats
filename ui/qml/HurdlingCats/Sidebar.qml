@@ -17,7 +17,7 @@ Item {
     readonly property var accounts: store.adapters.reduce(function (all, a) {
         return all.concat(a.accounts.map(function (x) {
             return { key: JSON.stringify([a.module, x.id]), label: [Logic.accountName(x), Logic.clean(a.info.protocol)].filter(Boolean).join(" · "),
-                     address: Logic.clean(x.address), protocol: Logic.clean(a.info.protocol),
+                     place: { module: a.module, account: x.id }, address: Logic.clean(x.address), protocol: Logic.clean(a.info.protocol),
                      connecting: x.state.type === "connecting" }
         }))
     }, [])
@@ -25,6 +25,7 @@ Item {
 
     signal newChat(string address)
     signal settingsRequested(int section)
+    signal codeRequested(var place)
     signal menuRequested(var listed, var item, var at)
 
     function focusSearch() {
@@ -289,7 +290,7 @@ Item {
                 border.color: Theme.palette.focus
 
                 Accessible.role: Accessible.ListItem
-                Accessible.name: row.title
+                Accessible.name: row.title + (row.verified ? ", verified" : "")
 
                 Rectangle {
                     objectName: "openBar"
@@ -379,6 +380,12 @@ Item {
                             width: parent.width
                             text: Logic.short(account.modelData.address)
                             copyText: account.modelData.address
+                        }
+                        LogosLink {
+                            objectName: "emptyCode"
+                            text: "Show as QR code"
+                            labelItem.font.pixelSize: Theme.typography.secondaryText
+                            onActivated: root.codeRequested(account.modelData.place)
                         }
                     }
                 }

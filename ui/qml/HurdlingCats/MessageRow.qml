@@ -221,6 +221,11 @@ Item {
                 font.weight: Theme.typography.weightBold
                 color: root.face ? Tints.of(root.face.tint) : Theme.palette.text
             }
+            VerifiedMark {
+                objectName: "senderVerified"
+                visible: !!root.message && !!root.timeline.place && !root.message.sender.me
+                         && root.store.isVerified(root.timeline.place.module, root.message.sender.address)
+            }
             LogosText {
                 objectName: "senderAddress"
                 visible: text !== ""
