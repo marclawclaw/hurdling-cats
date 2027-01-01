@@ -105,6 +105,17 @@ TestCase {
         verify(!shown("start"))
     }
 
+    function test_an_address_shows_whole() {
+        const address = "0123456789abcdef".repeat(4)
+        width = 400
+        start(some({ identities: [identity(address, { primary: true })] }))
+        const item = shown("address")
+        compare(item.text, address)
+        verify(item.textItem.contentWidth <= item.width, item.textItem.contentWidth + " is wider than " + item.width)
+        verify(item.textItem.lineCount > 1)
+        width = 900
+    }
+
     function test_connecting() {
         start(some())
         press("register")
@@ -209,6 +220,9 @@ TestCase {
         compare(!!says, data.says !== "")
         if (says)
             compare(says.text.slice(0, data.says.length), data.says)
+        // Nothing goes out then, so it isn't called connected.
+        const state = ["after_restart", "failed"].includes(data.hiding.type) ? "Sending nothing, see below" : "Connected"
+        compare(shown("connection").text, state)
     }
 
     function test_hiding_is_switched_also_before_the_start() {
@@ -241,8 +255,8 @@ TestCase {
 
     function test_a_request_for_an_account_is_answered_once_started() {
         start(none())
-        bridge.intentRequested("r1", "chat.account.add", {}, "Hurdling Cats")
-        verify(shown("adding"))
+        bridge.intentRequested("r1", "chat.account.add", {}, "hurdling_cats_ui")
+        compare(shown("adding").title, "Hurdling Cats asks for a Logos Chat account")
         compare(bridge.responses.length, 0)
         bridge.now(some())
         compare(bridge.responses, [["r1", true, { module: "hurdling_cats_logos_module" }, ""]])

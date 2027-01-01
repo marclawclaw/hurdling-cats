@@ -124,7 +124,8 @@ Rectangle {
                 return
             if (root.adding !== "")
                 root.answer(false)
-            root.asker = requesterName ? root.clean(requesterName) : "Another app"
+            // Basecamp gives the module's name.
+            root.asker = requesterName === "hurdling_cats_ui" ? "Hurdling Cats" : requesterName ? root.clean(requesterName) : "Another app"
             root.accountWasThere = root.ready
             root.adding = requestId
         }
@@ -202,6 +203,8 @@ Rectangle {
             LogosCopyableText {
                 objectName: "address"
                 text: identity.who ? root.clean(identity.who.address) : ""
+                // Without spaces, and as wide as the window or wider.
+                textItem.wrapMode: TextEdit.WrapAnywhere
             }
         }
         ColumnLayout {
@@ -361,17 +364,17 @@ Rectangle {
                     }
                     LogosFormField {
                         label: "Throwaway"
-                        help: "It and its chats are never saved, and are erased when you close Basecamp. Names you give to people stay."
+                        help: "It and its chats are never saved on this computer. Names you give to people stay."
                         RowLayout {
                             LogosSwitch {
                                 id: throwaway
                                 objectName: "throwaway"
-                                Accessible.name: "Throwaway: erased when you close it"
+                                Accessible.name: "Throwaway: erased when you close Basecamp"
                             }
                             LogosText {
                                 Layout.fillWidth: true
                                 wrapMode: Text.Wrap
-                                text: throwaway.checked ? "Erased when you close it" : "Kept until you remove it"
+                                text: throwaway.checked ? "Erased when you close Basecamp" : "Kept until you remove it"
                             }
                         }
                     }
@@ -397,7 +400,9 @@ Rectangle {
                     Fact {
                         objectName: "connection"
                         label: "State"
-                        text: !root.settings ? ""
+                        // The rest of it is said under the switch.
+                        readonly property bool heldBack: !!root.settings && ["after_restart", "failed"].includes(root.settings.hiding.type)
+                        text: !root.settings ? "" : heldBack ? "Sending nothing, see below"
                             : ({ online: "Connected", connecting: "Connecting…" })[root.settings.connection.type]
                               || root.clean(root.settings.connection.value)
                     }
@@ -476,14 +481,15 @@ Rectangle {
                     id: hideText
                     objectName: "hideText"
                     visible: root.settings !== null
-                    text: "Your messages take a route through other computers, so that it is hard to see which IP address they come from. "
-                          + "They arrive more slowly, and if no route is free they aren't sent.\n\n"
-                          + "While it is on, you can't start a chat with people who use other chat apps, or invite them. Looking people up still shows your IP "
-                          + "address to Logos' directory."
+                    text: "While it is on, your messages take a route through other computers, so that it is hard to see which IP address they "
+                          + "come from. They arrive more slowly, and if no route is free they aren't sent. You can't start a chat with people who "
+                          + "use other chat apps, or invite them.\n\n"
+                          + "Receiving messages and looking people up still show your IP address to others."
                 }
 
                 LogosButton {
                     objectName: "register"
+                    Layout.topMargin: Theme.spacing.medium
                     visible: root.ready && !root.settings.in_hub
                     text: "Add to Hurdling Cats"
                     variant: LogosButton.Variant.Primary
@@ -491,8 +497,10 @@ Rectangle {
                 }
                 Note {
                     objectName: "connected"
+                    Layout.topMargin: shownAlone ? Theme.spacing.medium : 0
+                    readonly property bool shownAlone: root.settings !== null && root.settings.in_hub
                     visible: text !== ""
-                    text: root.settings && root.settings.in_hub ? "Hurdling Cats shows your Logos chats." : root.connected
+                    text: shownAlone ? "Hurdling Cats shows your Logos chats." : root.connected
                 }
 
                 Heading {

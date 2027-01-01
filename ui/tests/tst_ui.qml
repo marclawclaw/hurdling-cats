@@ -1269,6 +1269,18 @@ TestCase {
         compare(all("emptyAddress").length + all("emptyCode").length, 0)
     }
 
+    function test_the_addresses_of_several_identities_are_told_apart() {
+        const accounts = bridge.adapterList[0].accounts
+        bridge.chatList = []
+        bridge.event("conversations_changed")
+        tryVerify(() => all("emptyWhose").length >= 1)
+        verify(all("emptyWhose")[0].text.startsWith("Your "))
+        accounts.push(Object.assign({}, accounts[0], { id: "other", name: "Zoidberg", address: "other-address", temporary: true }))
+        bridge.event("adapters_changed")
+        tryVerify(() => all("emptyWhose").some(x => x.text.startsWith("Zoidberg · throwaway")))
+        compare(all("emptyWhose").filter(x => x.text.startsWith("Your " + bridge.adapterList[0].info.protocol)).length, 0)
+    }
+
     // A dialog shows an address whole, and selecting or copying it takes exactly that.
     function isOneString(name, address) {
         const item = child(name)

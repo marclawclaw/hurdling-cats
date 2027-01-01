@@ -393,7 +393,12 @@ Item {
                         required property var modelData
                         width: parent.width
                         LogosText {
-                            text: "Your " + account.modelData.protocol + " address"
+                            objectName: "emptyWhose"
+                            // Several identities of one protocol are told apart.
+                            readonly property bool several: own.model.filter(function (a) { return a.protocol === account.modelData.protocol }).length > 1
+                            width: parent.width
+                            elide: Text.ElideRight
+                            text: several ? account.modelData.label : "Your " + account.modelData.protocol + " address"
                             color: Theme.palette.textTertiary
                             font.pixelSize: 11
                         }

@@ -260,6 +260,9 @@ ListView {
                     LogosText {
                         objectName: "memberName"
                         width: Math.min(implicitWidth, parent.width - (mark.visible ? mark.width + parent.spacing : 0))
+                        // Somebody who is still joining has that after the name.
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
                         elide: Text.ElideRight
                         text: member.who.name
                     }
