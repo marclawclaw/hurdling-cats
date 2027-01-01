@@ -32,7 +32,7 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
 ## Notifications
 
 - While you do something else, your desktop tells you of new messages. They name the chat, not what was written, unless you
-  choose so in Settings > Chats. Muted chats stay silent.
+  choose so in Settings > Chats, and never in a chat with disappearing messages. Muted chats stay silent.
 - **Basecamp has to run, with Hurdling Cats open in it.** Closing its window is fine, as it goes on in the tray. After
   quitting Basecamp, or closing Hurdling Cats in it, nothing arrives.
 - A click opens the chat. Some desktops, such as GNOME on Wayland, may only say that Basecamp is ready instead of showing it.

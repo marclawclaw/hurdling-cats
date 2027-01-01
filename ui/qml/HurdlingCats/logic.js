@@ -329,7 +329,9 @@ function alert(listed, n, level) {
              : n === 1 ? "New message" : count(n) + " new messages"
     if (level === "bare")
         return { title: "Hurdling Cats", text: isInvited(listed) ? what : "New message" }
-    var said = level === "text" && !isInvited(listed) ? clean(c.preview).slice(0, 300) : ""
+    // The desktop may keep what it showed for longer than a message that disappears.
+    var goes = !!c.disappearing && c.disappearing.after_s > 0
+    var said = level === "text" && !isInvited(listed) && !goes ? clean(c.preview).slice(0, 300) : ""
     return { title: title(listed).slice(0, 100), text: said || what }
 }
 
