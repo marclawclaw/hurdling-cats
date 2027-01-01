@@ -14,7 +14,8 @@ ColumnLayout {
     property var listed: null
     readonly property var chat: listed ? listed.conversation : ({})
     property bool editing: false
-    readonly property bool busy: !!listed && store.changing(listed.place, "rename").length > 0
+    readonly property var change: listed ? store.changing(listed.place, "rename")[0] : undefined
+    readonly property bool busy: !!change
     readonly property string typed: field.text.trim()
 
     function _begin() {
@@ -47,9 +48,18 @@ ColumnLayout {
 
     LogosLink {
         objectName: "groupRename"
-        visible: !root.editing
+        visible: !root.editing && !root.busy
         text: "Rename for everyone"
         onActivated: root._begin()
+    }
+    // Some protocols take minutes.
+    LogosText {
+        objectName: "groupRenaming"
+        visible: !root.editing && root.busy
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        color: Theme.palette.textSecondary
+        text: root.change ? "Renaming to " + Logic.clean(root.change.name) + "…" : ""
     }
     LogosTextField {
         id: field

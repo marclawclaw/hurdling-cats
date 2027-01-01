@@ -25,6 +25,17 @@ TestCase {
         verify(!Logic.onlyAdmin([{ address: "@me", me: true }, { address: "@b", me: false }]))
     }
 
+    function test_several_accounts_can_be_told_apart() {
+        const account = (id, name, more) => Object.assign({ id: id, address: id, name: name }, more)
+        const long = "a2a5fa09" + "0".repeat(50) + "989d60"
+        const all = [account("@a", "Fry"), account(long, "Fry", { temporary: true }), account("@c", null)]
+        compare(all.map(a => Logic.accountLabel(all, a, "P")), ["Fry @a · P", "Fry a2a5fa09…989d60 · throwaway · P", "@c · P"])
+        compare(Logic.accountLabel(all.slice(0, 1), all[0], "P"), "Fry · P")
+        const adapters = [{ module: "m", accounts: all }]
+        compare(Logic.protocolLabel(adapters, "m", "@a", "P"), "P (Fry @a)")
+        compare(Logic.protocolLabel(adapters, "m", "gone", "P"), "P")
+    }
+
     function test_what_leaving_does() {
         const chat = (kind, state, leaving) => ({ conversation: { kind: kind, state: { type: state }, leaving: leaving } })
         verify(Logic.keptWhenLeft(chat("group", "joined", "kept")))

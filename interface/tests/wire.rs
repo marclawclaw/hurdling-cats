@@ -33,7 +33,9 @@ fn an_adapter_from_before_groups_could_be_run_is_still_understood() {
             "unread_threads":0,"marked_unread":false,"activity_ms":1,"preview":null,"invites":"none"}}"#,
     )
     .unwrap();
-    assert_eq!((c.can, c.inviters, c.leaving), (vec![], None, Leaving::Gone));
+    assert_eq!((c.can, c.inviters, c.leaving, c.changing), (vec![], None, Leaving::Gone, vec![]));
+    let old = r#"{"ok":[{"id":"@me","address":"@me","name":null,"state":{"type":"online"},"new_groups":"none"}]}"#;
+    assert!(!read::<Vec<Account>>(old).unwrap()[0].temporary);
 }
 
 #[test]

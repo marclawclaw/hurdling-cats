@@ -86,6 +86,8 @@ struct Shared {
 struct State {
     saved: Saved,
     links: BTreeMap<String, Arc<Link>>,
+    /// Every temporary account seen, by module. What is known of their chats is only in memory.
+    temporary: BTreeSet<(String, String)>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -95,9 +97,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl State {
     /// Changes what is saved, unless it can't be written.
     fn save(&mut self, store: &Store, change: impl FnOnce(&mut Saved)) -> Result<()> {
+        for link in self.links.values() {
+            let accounts = link.view().accounts.into_iter().filter(|a| a.temporary);
+            self.temporary.extend(accounts.map(|a| (link.module.clone(), a.id)));
+        }
         let mut saved = self.saved.clone();
         change(&mut saved);
-        store.save(&saved)?;
+        store.save(&saved.without(&self.temporary))?;
         self.saved = saved;
         Ok(())
     }
@@ -135,7 +141,14 @@ impl Hub {
                 (module.clone(), Link::new(module, connector.provider(module), view))
             })
             .collect();
-        let hub = Hub(Arc::new(Shared { connector, emit, pace, store, kept, state: Mutex::new(State { saved, links }) }));
+        let hub = Hub(Arc::new(Shared {
+            connector,
+            emit,
+            pace,
+            store,
+            kept,
+            state: Mutex::new(State { saved, links, temporary: BTreeSet::new() }),
+        }));
         hub.links().into_iter().for_each(|link| hub.spawn(link));
         hub
     }
@@ -463,6 +476,19 @@ fn checked(mut mark: Mark) -> Result<Mark> {
 }
 
 impl Saved {
+    /// Without what belongs to these accounts, by module.
+    fn without(&self, accounts: &BTreeSet<(String, String)>) -> Saved {
+        let mut kept = self.clone();
+        if !accounts.is_empty() {
+            let stays = |at: &Place| !accounts.contains(&(at.module.clone(), at.account.clone()));
+            for marks in [&mut kept.marks, &mut kept.direct, &mut kept.spaces] {
+                marks.retain(|at, _| stays(at));
+            }
+            kept.unread.retain(stays);
+        }
+        kept
+    }
+
     fn mark(&self, at: &Place, conversation: &Conversation) -> Mark {
         // Before 0.2, a direct chat's mark was kept like any other's.
         let own = self.marks.get(at).cloned().unwrap_or_default();

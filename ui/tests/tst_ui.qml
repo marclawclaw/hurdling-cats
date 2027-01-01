@@ -1383,6 +1383,28 @@ TestCase {
         tryCompare(one("detailsName"), "text", "Cats")
     }
 
+    // As in Logos Chat, where the group stays as it is for minutes after a change was taken.
+    function test_changes_that_take_long_are_not_shown_as_made() {
+        openGroup()
+        const pending = (...all) => {
+            bridge.edit(bridge.chatList[0].place, c => c.changing = all)
+            bridge.event("conversations_changed")
+            waitForRendering(app)
+        }
+        pending({ type: "rename", name: "Dogs" }, { type: "set_inviters", who: "admins" }, { type: "remove", address: "@bob" })
+        tryCompare(one("groupRenaming"), "text", "Renaming to Dogs…")
+        compare(shown("groupRename").length, 0)
+        compare(one("detailsName").text, "Chat g")
+        compare(one("invitersRow").subtitle, "Changing…")
+        verify(!one("inviters").enabled)
+        compare(shown("memberChanging").map(t => t.text), ["Removing…"])
+        compare(all("member").length, 2)
+        pending()
+        compare(shown("groupRenaming").length + shown("memberChanging").length, 0)
+        verify(one("inviters").enabled)
+        compare(shown("groupRename").length, 1)
+    }
+
     function test_who_can_invite_is_chosen_and_goes_back_after_a_failure() {
         openGroup()
         const box = one("inviters")

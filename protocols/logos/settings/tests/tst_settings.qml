@@ -47,13 +47,19 @@ TestCase {
     Component { id: apps; Main {} }
 
     function none(more) {
-        return Object.assign({ address: null, preset: null, presets: ["logos.dev", "logos.test"], running: false,
-                               connection: { type: "attention", value: "stopped" }, busy: false, error: null,
-                               name: null, in_hub: false, ended: 0 }, more)
+        return Object.assign({ identities: [], preset: null, presets: ["logos.dev", "logos.test"], running: false,
+                               connection: { type: "attention", value: "stopped" }, hide: false, hiding: { type: "off" },
+                               busy: false, error: null, in_hub: false, ended: 0 }, more)
     }
 
+    function identity(address, more) {
+        return Object.assign({ address: address, name: null, primary: false, temporary: false, error: null }, more)
+    }
+
+    function me(name) { return identity("ab12", { name: name || null, primary: true }) }
+
     function some(more) {
-        return none(Object.assign({ address: "ab12", preset: "logos.dev", running: true, connection: { type: "online" } }, more))
+        return none(Object.assign({ identities: [me()], preset: "logos.dev", running: true, connection: { type: "online" } }, more))
     }
 
     function start(settings) {
@@ -112,14 +118,113 @@ TestCase {
     }
 
     function test_own_name_is_not_overwritten_while_typing() {
-        start(some({ name: "Fry" }))
+        start(some({ identities: [me("Fry")] }))
         compare(shown("ownName").text, "Fry")
         verify(!shown("setName").enabled)
         shown("ownName").text = "Leela "
-        bridge.now(some({ name: "Fry", ended: 1 }))
+        bridge.now(some({ identities: [me("Fry"), identity("cd34")], ended: 1 }))
         compare(shown("ownName").text, "Leela ")
         press("setName")
-        compare(bridge.calls.pop(), ["set_name", "Leela"])
+        compare(bridge.calls.pop(), ["set_name", "ab12", "Leela"])
+    }
+
+    function identities() {
+        const all = []
+        const look = item => {
+            if (item.objectName === "identity" && item.visible)
+                all.push(item)
+            for (const child of item.children || [])
+                look(child)
+        }
+        look(app)
+        return all
+    }
+
+    function test_a_throwaway_identity_is_made() {
+        start(some())
+        compare(identities().length, 1)
+        verify(!shown("remove"), "the first one stays")
+        press("newIdentity")
+        press("cancelIdentity")
+        compare(bridge.calls.length, 0)
+        press("newIdentity")
+        shown("newName").text = " Leela "
+        shown("throwaway").toggle()
+        press("makeIdentity")
+        compare(bridge.calls.pop(), ["new_identity", "Leela", true])
+        bridge.now(some({ busy: true }))
+        verify(!shown("makeIdentity").enabled)
+        // It stays open if it fails, with what was typed.
+        bridge.now(some({ error: "The directory can't be reached." }))
+        compare(shown("newName").text, " Leela ")
+        press("makeIdentity")
+        bridge.now(some({ identities: [me(), identity("cd34", { name: "Leela", temporary: true })] }))
+        verify(!shown("newName"))
+        compare(identities().length, 2)
+        verify(shown("identityNote", identities()[1]).text.startsWith("Throwaway"))
+        press("newIdentity")
+        press("makeIdentity")
+        compare(bridge.calls.pop(), ["new_identity", "", false])
+    }
+
+    function test_removing_an_identity_is_asked_twice() {
+        const other = address => identity(address, { name: "Leela" })
+        start(some({ identities: [me(), other("cd34"), other("ef56")] }))
+        press("remove")
+        press("keepIdentity")
+        press("remove")
+        // Another one in its place isn't what was asked about.
+        bridge.now(some({ identities: [me(), other("ef56")] }))
+        verify(!shown("removeForGood"))
+        press("remove")
+        compare(bridge.calls.length, 0)
+        press("removeForGood")
+        compare(bridge.calls, [["remove_identity", "ef56"]])
+    }
+
+    function test_an_identity_that_did_not_start_can_be_tried_again() {
+        start(some())
+        verify(!shown("start"))
+        bridge.now(some({ identities: [me(), identity("cd34", { error: "Its files are damaged." })] }))
+        compare(shown("identityNote", identities()[1]).text, "It didn't start: Its files are damaged.")
+        press("start")
+        compare(bridge.calls, [["start", "logos.dev"]])
+    }
+
+    function test_hiding_says_what_the_network_really_does_data() {
+        return [
+            { tag: "off", hide: false, hiding: { type: "off" }, says: "" },
+            { tag: "on", hide: true, hiding: { type: "on" }, says: "On:" },
+            { tag: "starting", hide: true, hiding: { type: "starting" }, says: "It starts" },
+            { tag: "after a restart", hide: true, hiding: { type: "after_restart" }, says: "Not yet: it starts when you restart Basecamp." },
+            { tag: "failed", hide: true, hiding: { type: "failed", value: "Another app\u202e was first." }, says: "Not working, so nothing is sent: Another app  was first. Restart" },
+            { tag: "still on", hide: false, hiding: { type: "still_on" }, says: "Still on" }
+        ]
+    }
+
+    function test_hiding_says_what_the_network_really_does(data) {
+        start(some({ hide: data.hide, hiding: data.hiding }))
+        compare(shown("hide").checked, data.hide)
+        const says = shown("hiding")
+        compare(!!says, data.says !== "")
+        if (says)
+            compare(says.text.slice(0, data.says.length), data.says)
+    }
+
+    function test_hiding_is_switched_also_before_the_start() {
+        start(none())
+        shown("hide").toggle()
+        shown("hide").toggled()
+        compare(bridge.calls.pop(), ["hide", true])
+        bridge.now(none({ hide: true, hiding: { type: "starting" } }))
+        verify(shown("hide").checked)
+        // A refusal puts the switch back.
+        bridge.refusal = "That can't be saved."
+        shown("hide").toggle()
+        shown("hide").toggled()
+        compare(bridge.calls.pop(), ["hide", false])
+        verify(shown("hide").checked)
+        compare(shown("error").message, "That can't be saved.")
     }
 
     function test_deleting_ended_chats_is_asked_twice() {

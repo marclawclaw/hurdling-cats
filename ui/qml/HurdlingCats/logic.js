@@ -50,7 +50,9 @@ var KEEP = Math.floor((1 << 20) / 3)
 
 // Drafts and messages that aren't sent, as the text that the hub keeps, or "" for none. Messages go first, and what no
 // longer fits is left out: then `all` is false.
-function toKeep(drafts, outbox) {
+// Nothing of accounts that are `gone` with Basecamp, which are starts of keys.
+function toKeep(drafts, outbox, gone) {
+    var goes = function (k) { return !!k && (gone || []).some(function (start) { return k.indexOf(start) === 0 }) }
     var left = KEEP - 100, all = true
     var fits = function (what) {
         var size = JSON.stringify(what).length + 1
@@ -62,7 +64,7 @@ function toKeep(drafts, outbox) {
     var messages = []
     Object.keys(outbox).forEach(function (k) {
         outbox[k].forEach(function (e) {
-            if (e.state === "sent")
+            if (e.state === "sent" || goes(k) || goes(e.chat))
                 return
             // No note: nobody knows yet whether it went out.
             var kept = { request: e.request, place: e.place, text: e.text, replyTo: e.replyTo, chat: e.chat, parent: e.parent,
@@ -73,7 +75,7 @@ function toKeep(drafts, outbox) {
     })
     var written = {}
     Object.keys(drafts).forEach(function (k) {
-        if (fits([k, drafts[k]]))
+        if (!goes(k) && !goes(drafts[k].chat) && fits([k, drafts[k]]))
             written[k] = drafts[k]
     })
     var none = !messages.length && !Object.keys(written).length
@@ -232,13 +234,26 @@ function accountName(account) {
     return account ? named(account.name) || short(account.address) : ""
 }
 
+// The same where several are in sight: two with one name also have their addresses.
+function accountCalled(accounts, account) {
+    var name = accountName(account)
+    var twin = accounts.some(function (a) { return a.id !== account.id && accountName(a) === name })
+    return twin ? name + " " + short(account.address) : name
+}
+
+// An account to choose from: its name, and whether it is gone when Basecamp closes.
+function accountLabel(accounts, account, protocol) {
+    return [accountCalled(accounts, account), account.temporary ? "throwaway" : "", clean(protocol)].filter(Boolean).join(" · ")
+}
+
 // The protocol as rows show it: nothing while there is only one, and with the account if it has several.
 function protocolLabel(adapters, module, accountId, protocol) {
     var a = adapters.find(function (x) { return x.module === module })
     var accounts = a ? a.accounts : []
     if (accounts.length < 2)
         return adapters.length > 1 ? clean(protocol) : ""
-    return clean(protocol) + " (" + accountName(accounts.find(function (x) { return x.id === accountId })) + ")"
+    var account = accounts.find(function (x) { return x.id === accountId })
+    return clean(protocol) + (account ? " (" + accountCalled(accounts, account) + ")" : "")
 }
 
 // --- rows of the list ---
@@ -405,7 +420,8 @@ function tellApart(x, rows) {
 
 function accountOf(adapters, place) {
     var a = adapters.find(function (x) { return x.module === place.module })
-    return a ? accountName(a.accounts.find(function (y) { return y.id === place.account })) : ""
+    var account = a && a.accounts.find(function (y) { return y.id === place.account })
+    return account ? accountCalled(a.accounts, account) : ""
 }
 
 function passes(l, filter, selected) {
@@ -870,7 +886,7 @@ function troubles(adapters) {
         if (a.state !== "running")
             return all.concat([say(name + " needs an update", "")])
         return all.concat(a.accounts.filter(function (x) { return x.state.type !== "online" }).map(function (x) {
-            var who = a.accounts.length > 1 ? name + " (" + accountName(x) + ")" : name
+            var who = a.accounts.length > 1 ? name + " (" + accountCalled(a.accounts, x) + ")" : name
             return say(x.state.type === "connecting" ? who + ": connecting…"
                        : x.state.type === "offline" ? who + ": offline" : who + " needs attention", "settings")
         }))

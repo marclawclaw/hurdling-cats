@@ -414,6 +414,35 @@ fn nothing_people_wrote_is_saved() {
 }
 
 #[test]
+fn nothing_of_a_temporary_account_is_saved() {
+    let mut s = Setup::connected();
+    s.b.mock().unwrap().configure(Config { temporary: true, marks_unread: false, ..Config::default() });
+    s.b.tell(AdapterEvent::AccountsChanged);
+    eventually("known", || s.hub().adapters().iter().any(|a| a.accounts.iter().any(|a| a.temporary)));
+    for module in [A, B] {
+        for conversation in ["direct", "group"] {
+            s.hub().set_mark(&place(module, conversation), Mark { pinned: true, ..Mark::default() }).unwrap();
+        }
+        s.hub().act(&place(module, "archive"), Action::MarkUnread { on: true }).unwrap();
+    }
+    let marks = |s: &Setup, module: &str| -> Vec<bool> {
+        let all = s.hub().conversations();
+        let pinned = |id: &str| all.iter().find(|l| l.place == place(module, id)).unwrap().mark.pinned;
+        ["direct", "group", "archive"].map(pinned).to_vec()
+    };
+    assert_eq!((marks(&s, A), marks(&s, B)), (vec![true, true, false], vec![true, true, false]));
+    // Not once it stopped either, when nothing else tells what it was.
+    s.b.crash();
+    s.hub().set_mark(&place(A, "archive"), Mark { pinned: true, ..Mark::default() }).unwrap();
+    s.restart();
+    s.b.load("Two");
+    eventually("both are back", || s.hub().conversations().len() == 18);
+    assert_eq!((marks(&s, A), marks(&s, B)), (vec![true; 3], vec![false; 3]));
+    let unread = |p: Place| s.hub().conversations().into_iter().find(|l| l.place == p).unwrap().conversation.marked_unread;
+    assert!(!unread(place(B, "archive")));
+}
+
+#[test]
 fn an_unreadable_file_is_set_aside() {
     let mut s = Setup::connected();
     s.hub = None;

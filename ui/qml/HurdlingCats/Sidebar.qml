@@ -16,7 +16,7 @@ Item {
     readonly property bool filtered: store.filter.unread || store.filter.account !== ""
     readonly property var accounts: store.adapters.reduce(function (all, a) {
         return all.concat(a.accounts.map(function (x) {
-            return { key: JSON.stringify([a.module, x.id]), label: [Logic.accountName(x), Logic.clean(a.info.protocol)].filter(Boolean).join(" · "),
+            return { key: JSON.stringify([a.module, x.id]), label: Logic.accountLabel(a.accounts, x, a.info.protocol),
                      place: { module: a.module, account: x.id }, address: Logic.clean(x.address), protocol: Logic.clean(a.info.protocol),
                      connecting: x.state.type === "connecting" }
         }))

@@ -256,7 +256,10 @@ impl Chat for Fake {
     }
     fn create_group(&self, account: &str, name: &str) -> chat::Result<String> {
         let inviters = Some(Inviters::Everyone);
-        self.add("made", Convo { account: account.into(), group: true, name: Some(name.into()), admin: true, inviters, ..Default::default() });
+        self.add(
+            "made",
+            Convo { account: account.into(), group: true, name: Some(name.into()), admin: true, inviters, ..Default::default() },
+        );
         let us = chat::Member { address: account.into(), admin: true, ..Default::default() };
         self.held.lock().unwrap().rosters.insert("made".into(), vec![us]);
         Ok("made".into())
@@ -300,6 +303,9 @@ impl Chat for Fake {
     }
     fn resend(&self, id: &str, message: &str) -> chat::Result<()> {
         self.stall();
+        if self.refuse.load(Ordering::Relaxed) {
+            return Err(Fail::Refused("the group changed since".into()));
+        }
         self.held.lock().unwrap().resent.push(message.into());
         if !self.no_route.load(Ordering::Relaxed) {
             self.with(id, |_, all| all.iter_mut().find(|m| m.message_id.as_deref() == Some(message)).unwrap().progress = Progress::Sent);
@@ -1088,20 +1094,49 @@ fn a_message_that_found_no_way_is_sent_again_under_its_id() {
     fake.hang.store(false, Ordering::Relaxed);
     until("failed again", || sent(&a, DIRECT, &key) == failed);
 
+    // Refused twice, and said once.
+    fake.refuse.store(true, Ordering::Relaxed);
+    for _ in 0..2 {
+        a.act(ME, DIRECT, Action::Retry { key: key.clone() }).unwrap();
+        until("refused", || sent(&a, DIRECT, &key) == failed);
+        assert_eq!(shown(&a, DIRECT), ["hi", "[unsent]"]);
+    }
+    fake.refuse.store(false, Ordering::Relaxed);
+
     fake.no_route.store(false, Ordering::Relaxed);
     a.act(ME, DIRECT, Action::Retry { key: key.clone() }).unwrap();
     until("sent", || sent(&a, DIRECT, &key) == Sent::HandedOff);
     assert_eq!(fake.held.lock().unwrap().resent, [id.clone(), id]);
-    assert_eq!((fake.texts("direct"), shown(&a, DIRECT)), (vec!["hi".to_string()], vec!["hi".to_string()]));
+    assert_eq!((fake.texts("direct"), shown(&a, DIRECT)), (vec!["hi".to_string()], vec!["hi".to_string(), "[unsent]".to_string()]));
     assert_eq!(a.act(ME, DIRECT, Action::Retry { key }).unwrap_err().code, Code::NotPossible);
 }
 
 #[test]
 fn a_failed_message_from_before_a_restart_can_be_sent_again() {
     let fake = fake();
-    fake.push("direct", Message { from_self: true, content: "lost".into(), timestamp_ms: 5, message_id: Some("x".into()), progress: Progress::Failed, ..Default::default() });
+    fake.push(
+        "direct",
+        Message {
+            from_self: true,
+            content: "lost".into(),
+            timestamp_ms: 5,
+            message_id: Some("x".into()),
+            progress: Progress::Failed,
+            ..Default::default()
+        },
+    );
     // Nothing more can be sent in this one.
-    fake.push("old", Message { from_self: true, content: "lost".into(), timestamp_ms: 5, message_id: Some("y".into()), progress: Progress::Failed, ..Default::default() });
+    fake.push(
+        "old",
+        Message {
+            from_self: true,
+            content: "lost".into(),
+            timestamp_ms: 5,
+            message_id: Some("y".into()),
+            progress: Progress::Failed,
+            ..Default::default()
+        },
+    );
     let (a, _) = open(&fake, &dir("failed-before"));
     assert_eq!(sent(&a, OLD, "m-y"), Sent::Failed { retry: false });
     a.act(ME, DIRECT, Action::Retry { key: "m-x".into() }).unwrap();
@@ -1172,7 +1207,13 @@ fn reactions_show_at_once_and_go_if_they_fail() {
     let fake = fake();
     let (a, _) = open(&fake, &dir("reactions"));
     let bobs = |emoji: &str| Reaction { emoji: emoji.into(), from_self: false };
-    let m = Message { content: "hi".into(), timestamp_ms: fake.now(), sender: Some(BOB.into()), message_id: Some("h".into()), ..Default::default() };
+    let m = Message {
+        content: "hi".into(),
+        timestamp_ms: fake.now(),
+        sender: Some(BOB.into()),
+        message_id: Some("h".into()),
+        ..Default::default()
+    };
     fake.push("direct", Message { reactions: vec![bobs("🐈"), bobs("👍")], ..m });
     a.changed(None);
     until("there", || shown(&a, DIRECT).len() == 1);
@@ -1192,6 +1233,7 @@ fn reactions_show_at_once_and_go_if_they_fail() {
     react(true);
     until("asked", || fake.held.lock().unwrap().reacted == 3);
     until("gone again", || reactions() == ["🐈 1 false", "👍 1 false"]);
+    assert_eq!(shown(&a, DIRECT), ["hi", "[unreacted]"]);
     // Nobody hears of one to what is history.
     let old = a.window(ME, OLD, None, 1).unwrap().messages.remove(0).key;
     assert_eq!(a.act(ME, OLD, Action::React { key: old, emoji: "👍".into(), on: true }).unwrap_err().code, Code::NotPossible);
@@ -1332,7 +1374,10 @@ fn identities_are_kept_apart() {
     assert_eq!((mine.sender.address.as_str(), mine.sender.name.as_deref()), (ALT, Some("Alt")));
     assert_eq!(fake.texts("direct").len(), 1);
     let group = a.create_group(ALT, "Alts").unwrap();
-    assert_eq!((a.members(ALT, &group).unwrap()[0].address.as_str(), a.window(ME, &group, None, 1).unwrap_err().code), (ALT, Code::NotFound));
+    assert_eq!(
+        (a.members(ALT, &group).unwrap()[0].address.as_str(), a.window(ME, &group, None, 1).unwrap_err().code),
+        (ALT, Code::NotFound)
+    );
     conformance::reading(&a).unwrap();
 
     assert_eq!(a.remove_identity(ME).unwrap_err().code, Code::NotPossible);
@@ -1365,7 +1410,11 @@ fn nothing_of_a_throwaway_identity_is_written_down() {
 #[test]
 fn an_identity_that_did_not_start_says_why() {
     let fake = fake();
-    fake.held.lock().unwrap().accounts.push(Ours { address: ALT.into(), error: Some("its files are damaged.".into()), ..Default::default() });
+    fake.held.lock().unwrap().accounts.push(Ours {
+        address: ALT.into(),
+        error: Some("its files are damaged.".into()),
+        ..Default::default()
+    });
     let (a, _) = open(&fake, &dir("broken"));
     let alt = a.accounts().unwrap().remove(1);
     assert!(matches!(&alt.state, AccountState::Attention(why) if why.contains("files are damaged. Start")), "{alt:?}");
@@ -1412,7 +1461,10 @@ fn hiding_sends_nothing_until_the_network_node_does_it() {
     fake.held.lock().unwrap().anonymity = "unknown".into();
     let a = Adapter::open(&dir, fake.clone(), Arc::new(Heard::default()), SHORT);
     until("failed", || a.settings().hiding == Hiding::Failed("another node is there".into()));
-    until("said", || matches!(a.accounts().unwrap().first().map(|a| &a.state), Some(AccountState::Attention(why)) if why.contains("another node is there")));
+    until(
+        "said",
+        || matches!(a.accounts().unwrap().first().map(|a| &a.state), Some(AccountState::Attention(why)) if why.contains("another node is there")),
+    );
     assert!(a.act(ME, DIRECT, say("open", "r")).unwrap_err().message.contains("sends nothing"));
     assert_eq!(fake.texts("direct"), ["hidden"]);
 }

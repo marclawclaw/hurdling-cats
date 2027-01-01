@@ -25,6 +25,8 @@ pub struct Config {
     /// How people are invited to its groups, `street` excepted.
     pub invites: Invites,
     pub address_is_key: bool,
+    /// Whether the account is one to be thrown away.
+    pub temporary: bool,
 }
 
 impl Default for Config {
@@ -36,6 +38,7 @@ impl Default for Config {
             marks_unread: true,
             invites: Invites::Addresses,
             address_is_key: true,
+            temporary: false,
         }
     }
 }
@@ -563,7 +566,7 @@ impl Provider for Mock {
             name: Some("Me".into()),
             state: AccountState::Online,
             new_groups: s.config.invites,
-            temporary: false,
+            temporary: s.config.temporary,
         }])
     }
 

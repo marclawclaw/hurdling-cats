@@ -93,6 +93,8 @@ Item {
     property int _panelAsked: 0
     property var _busy: ({})
     property var _epochs: ({})
+    // Accounts that are gone with Basecamp, as starts of their keys. Nothing of them is written down.
+    property var _temporary: ({})
     property var _read: ({})
     property int _requests: 0
     // What the hub has, and who waits for it to have what there is now.
@@ -180,6 +182,12 @@ Item {
             var before = adapter(a.module)
             if (before && before.state === "running" && a.state !== "running")
                 _epochs[a.module] = (_epochs[a.module] || 0) + 1
+        })
+        list.forEach(function (a) {
+            a.accounts.forEach(function (x) {
+                if (x.temporary)
+                    _temporary[JSON.stringify([a.module, x.id]).slice(0, -1) + ","] = true
+            })
         })
         // Signed out or unlinked: its chats are gone. An adapter that isn't running, or has just started, may only
         // not know the account yet.
@@ -359,7 +367,10 @@ Item {
     Timer {
         id: saveUi
         interval: 500
-        onTriggered: store.call("set_ui_state", [JSON.stringify(store.ui)], function () {})
+        onTriggered: {
+            var from = store._temporary[store.ui.from.slice(0, -1) + ","] ? "" : store.ui.from
+            store.call("set_ui_state", [JSON.stringify(Object.assign({}, store.ui, { from: from }))], function () {})
+        }
     }
 
     // --- what survives quitting ---
@@ -409,7 +420,7 @@ Item {
             return goOn()()
         coalesce("keep", function (done) {
             var end = goOn()
-            var made = Logic.toKeep(drafts, outbox)
+            var made = Logic.toKeep(drafts, outbox, Object.keys(_temporary))
             if (made.text === _kept) {
                 end()
                 return done()
@@ -954,10 +965,15 @@ Item {
     // A change was taken, or wasn't.
     signal managed(string key, var change, bool ok)
 
-    // Those of one type that are on their way.
+    // Those of one type that are on their way: asked for here just now, or that the adapter still waits for.
     function changing(place, type) {
-        return (place && _changes[Logic.key(place)] || []).map(function (c) { return c.change })
-                                                 .filter(function (c) { return c.type === type })
+        if (!place)
+            return []
+        var k = Logic.key(place)
+        var listed = index.byKey[k]
+        return (_changes[k] || []).map(function (c) { return c.change })
+                                  .concat(listed && listed.conversation.changing || [])
+                                  .filter(function (c) { return c.type === type })
     }
 
     function _setChanges(k, list) {

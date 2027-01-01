@@ -853,6 +853,40 @@ TestCase {
         compare(kept().outbox, [])
     }
 
+    // A throwaway account is gone with Basecamp, so nothing of it may be left on disk.
+    function test_nothing_of_a_temporary_account_is_written_down() {
+        bridge.adapterList[0].accounts[0].temporary = true
+        bridge.event("adapters_changed")
+        draft(0, "for x")
+        draft(1, "for y")
+        bridge.failures = { act: "not_possible" }
+        store.open(place(0))
+        store.send(store.main, "to x", null)
+        store.setUi({ from: JSON.stringify(["one", "a"]) })
+        tryVerify(() => bridge.uiState !== "")
+        compare(JSON.parse(bridge.uiState).from, "")
+        tryVerify(() => bridge.kept !== "")
+        // Also once its adapter stopped.
+        adapterSays("not_running", 0)
+        store.keep()
+        compare([Object.values(kept().drafts).map(d => d.text), kept().outbox], [["for y"], []])
+        compare(unsent(0).length, 1, "still here")
+        compare(store.ui.from, JSON.stringify(["one", "a"]))
+    }
+
+    function test_a_change_that_takes_long_shows_until_it_is_made() {
+        const group = bridge.chatList[0]
+        const change = { type: "remove", address: "@bob" }
+        group.conversation.changing = [change]
+        bridge.event("conversations_changed")
+        compare(store.changing(group.place, "remove"), [change])
+        compare(store.changing(group.place, "rename").length, 0)
+        compare(store.changing(null, "remove").length, 0)
+        group.conversation.changing = []
+        bridge.event("conversations_changed")
+        compare(store.changing(group.place, "remove").length, 0)
+    }
+
     function test_what_was_written_goes_with_the_chat() {
         store.open(place(1))
         draft(1, "for y")

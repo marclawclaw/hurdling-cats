@@ -28,7 +28,8 @@ const SECURITY: &str = "End-to-end encrypted";
 const RESTARTED: &str = "Only the history of this chat is left. What they write can't reach you until you send a message.";
 const CUT_OFF: &str = "Older messages from here are no longer available.";
 const STOPPED: &str = "Logos Chat is stopped. Start it again in Logos Chat Settings.";
-const HIDE_LATER: &str = "Hiding where you write from starts when you restart Basecamp. Until then, what you write in Logos Chat isn't sent.";
+const HIDE_LATER: &str =
+    "Hiding where you write from starts when you restart Basecamp. Until then, what you write in Logos Chat isn't sent.";
 const LEAVING: &str = "You're leaving this group. That can take a few minutes.";
 
 /// How long to wait. Shorter in tests.
@@ -254,7 +255,7 @@ struct Reacting {
     on: bool,
 }
 
-/// Something the adapter says in a group.
+/// Something the adapter says in a chat.
 struct Told {
     session: String,
     key: String,
@@ -717,7 +718,10 @@ impl State {
             let mut m = self.message(account, o.key.clone(), &unrecorded);
             m.reply_to = o.reply_to.as_ref().map(|key| {
                 let answered = all.iter().find(|r| r.message.key == *key).map(|r| &r.message);
-                answered.map_or_else(|| lost.clone(), |a| Quote { key: Some(key.clone()), sender: Some(a.sender.address.clone()), preview: preview(a) })
+                answered.map_or_else(
+                    || lost.clone(),
+                    |a| Quote { key: Some(key.clone()), sender: Some(a.sender.address.clone()), preview: preview(a) },
+                )
             });
             m.reactions = self.reactions(t, &o.key, &[]);
             m.sent = Some(match o.state {
@@ -782,8 +786,7 @@ impl State {
     }
 
     fn rows(&self, account: &str) -> Vec<Conversation> {
-        let mut rows: Vec<Conversation> =
-            self.talks().iter().filter(|t| t.at.account == account).map(|t| self.conversation(t)).collect();
+        let mut rows: Vec<Conversation> = self.talks().iter().filter(|t| t.at.account == account).map(|t| self.conversation(t)).collect();
         rows.sort_by(|a, b| b.activity_ms.cmp(&a.activity_ms).then_with(|| a.id.cmp(&b.id)));
         rows
     }
@@ -844,8 +847,14 @@ impl State {
         for p in late {
             let text = changes::failed(&p.what, |address| self.name(address).unwrap_or_else(|| short(address)));
             let key = format!("unchanged-{}", self.number());
-            self.told.push(Told { session: p.session, key, text, timestamp_ms: now_ms() });
+            self.tell(p.session, key, text);
         }
+    }
+
+    /// Says something in a chat, in place of what was said there under the same key.
+    fn tell(&mut self, session: String, key: String, text: String) {
+        self.told.retain(|t| (&t.session, &t.key) != (&session, &key));
+        self.told.push(Told { session, key, text, timestamp_ms: now_ms() });
     }
 
     /// Ties messages chat_module has recorded to the ones we asked it to send.
@@ -1184,11 +1193,18 @@ impl Inner {
 
     /// Sends a message that failed once more. chat_module says what came of it, also if there was no answer.
     fn resend(&self, at: &At, session: String, id: String) {
-        if self.lock().can_send(&at.account).is_ok() {
-            let _ = self.chat.resend(&session, &id);
-            self.sync(Some(&session), false);
-        }
+        // Looked at again, as switching on hiding stops it at once.
+        let result = self.lock().can_send(&at.account).map_err(|e| Fail::Refused(e.message));
+        let result = result.and_then(|()| self.chat.resend(&session, &id));
+        self.sync(Some(&session), false);
         self.update(&[at], |s| {
+            if let Err(Fail::Refused(why)) = result {
+                s.tell(
+                    session.clone(),
+                    format!("unsent-{id}"),
+                    format!("A message couldn't be sent again: {}.", why.trim_end_matches('.')),
+                );
+            }
             s.resending.remove(&(session, id));
         });
     }
@@ -1205,9 +1221,15 @@ impl Inner {
             let at = self.lock().reacting.iter().find(|r| r.n == n).map(|r| r.at.clone());
             return self.update(&at.iter().collect::<Vec<_>>(), |s| s.reacting.retain(|r| r.n != n));
         };
-        let _ = self.chat.react(&session, &id, &emoji, on);
+        let result = self.chat.react(&session, &id, &emoji, on);
         self.sync(Some(&session), false);
-        self.update(&[&at], |s| s.reacting.retain(|r| r.n != n));
+        self.update(&[&at], |s| {
+            if let Err(Fail::Refused(why)) = result {
+                let what = if on { "wasn't sent" } else { "wasn't taken back" };
+                s.tell(session, format!("unreacted-{id}"), format!("Your {emoji} {what}: {}.", why.trim_end_matches('.')));
+            }
+            s.reacting.retain(|r| r.n != n);
+        });
     }
 
     /// What is kept here of a removed identity goes with it.
@@ -1415,7 +1437,11 @@ impl Adapter {
     }
 
     fn runs(&self) -> Result<()> {
-        if self.inner.lock().running() { Ok(()) } else { Err(not_possible("start the account first")) }
+        if self.inner.lock().running() {
+            Ok(())
+        } else {
+            Err(not_possible("start the account first"))
+        }
     }
 
     /// Makes another identity. A temporary one ends with chat_module.

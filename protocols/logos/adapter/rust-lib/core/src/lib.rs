@@ -5,8 +5,8 @@
 //! themselves.
 
 mod adapter;
-pub mod chat;
 mod changes;
+pub mod chat;
 mod saved;
 
 pub use adapter::{Adapter, Events, Hiding, Identity, Settings, Waits, PRESETS};

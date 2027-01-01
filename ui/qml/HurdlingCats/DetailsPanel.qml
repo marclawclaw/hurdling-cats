@@ -123,7 +123,8 @@ ListView {
             Fact { label: "Protocol"; text: root.listed ? Logic.clean(root.listed.protocol) : "" }
             Fact {
                 label: "Your account"
-                text: root.account ? [Logic.clean(root.account.name), Logic.short(root.account.address)].filter(Boolean).join(" · ") : ""
+                text: root.account ? [Logic.clean(root.account.name), Logic.short(root.account.address), root.account.temporary ? "throwaway" : ""]
+                                     .filter(Boolean).join(" · ") : ""
             }
             Fact { label: "Who can read this"; text: Logic.clean(root.chat.security) }
             Fact {
@@ -177,6 +178,7 @@ ListView {
                 visible: Logic.can(root.chat, "set_inviters")
                 Layout.fillWidth: true
                 title: "Who can invite"
+                subtitle: chosen ? "Changing…" : ""
                 accessory: LogosComboBox {
                     objectName: "inviters"
                     implicitWidth: 140
