@@ -494,7 +494,7 @@ impl<N: Node> Provider for Adapter<N> {
         action.meant_for(&self.inner.run)?;
         let (session, open) = self.room(account, conversation)?;
         let key = match &action {
-            Action::Send { reply_to, .. } => reply_to.as_ref(),
+            Action::Send { reply_to, .. } | Action::SendFile { reply_to, .. } => reply_to.as_ref(),
             Action::Retry { key } | Action::Edit { key, .. } | Action::Delete { key } => Some(key),
             Action::React { key, .. } | Action::MarkRead { key } | Action::Thread { key } => Some(key),
             Action::MarkUnread { .. } => None,

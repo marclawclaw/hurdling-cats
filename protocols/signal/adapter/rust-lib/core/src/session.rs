@@ -344,7 +344,7 @@ impl Session {
         };
         let not_empty = |text: &str| if text.trim().is_empty() { Err(invalid("The message is empty.")) } else { Ok(()) };
         match action {
-            Action::SendFile { .. } => Err(impossible("Files can't be sent here yet.")),
+            Action::SendFile { .. } => return Err(impossible("Files can't be sent here yet.")),
             Action::Send { text, reply_to, request, image, .. } => {
                 let picture = image.map(picture).transpose()?;
                 let parts = if picture.is_some() && text.trim().is_empty() {

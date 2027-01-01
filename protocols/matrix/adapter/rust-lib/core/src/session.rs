@@ -806,7 +806,7 @@ impl Session {
             }
         };
         match action {
-            Action::SendFile { .. } => Err(impossible("Files can't be sent here yet.")),
+            Action::SendFile { .. } => return Err(impossible("Files can't be sent here yet.")),
             Action::Send { text, reply_to, request, image, .. } => {
                 if text.trim().is_empty() && image.is_none() {
                     return Err(Error::new(Code::Invalid, "The message is empty."));
