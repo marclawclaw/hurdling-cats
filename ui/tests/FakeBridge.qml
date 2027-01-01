@@ -62,6 +62,12 @@ QtObject {
     // What `open_image` answers.
     property var picked: ({ name: "cat.png", mime: "image/png", width: 48, height: 32, data: cat })
 
+    // What `open_file` and `recorded` answer, and what `sound` says of the microphone and the speakers.
+    property var pickedFile: ({ name: "trip.pdf", mime: "application/pdf", duration_ms: null, data: "QUJDRA==" })
+    property var said: ({ name: "Voice message.ogg", mime: "audio/ogg", duration_ms: 7200, data: "T2dnUw==" })
+    property var recording: null
+    property var playing: null
+
     function isViewModuleReady(module) { return backendReady }
     function module(name) { return name === "hurdling_cats_ui" ? backend : null }
 
@@ -166,11 +172,30 @@ QtObject {
         }
         case "image": return { ok: "data:image/png;base64," + cat }
         case "open_image": return { ok: picked }
+        case "save_file": return { ok: args[3].split("/").pop() }
+        case "open_file": return { ok: pickedFile }
+        case "record":
+            recording = { ms: 0, most_ms: 52000, level: 0, full: false }
+            return { ok: null }
+        case "recorded":
+            recording = null
+            return { ok: said }
+        case "discard_recording":
+            recording = null
+            return { ok: null }
+        case "play":
+        case "play_file":
+            playing = { ms: 0, of_ms: 7200 }
+            return { ok: null }
+        case "stop_playing":
+            playing = null
+            return { ok: null }
+        case "sound": return { ok: { recording: recording, playing: playing } }
         case "act": {
             var action = JSON.parse(args[1])
             if (action.type === "thread")
                 return { ok: place.conversation + "/" + action.key }
-            if (action.type !== "send")
+            if (action.type !== "send" && action.type !== "send_file")
                 return { ok: null }
             if (action.run !== (adapterList.find(function (a) { return a.module === place.module }).accounts[0] || {}).run)
                 return { error: { code: "unavailable", message: "restarted" } }
@@ -178,6 +203,8 @@ QtObject {
                 var m = message("s" + (++nextKey), action.text, true)
                 if (action.image)
                     m.body = picture(action.image.name, 48, 32, action.text || null).body
+                if (action.file)
+                    m.body = file(m.key, action.file.name, 4, action.file.duration_ms, action.text || null).body
                 sentRequests[action.request] = m.key
                 history[place.conversation] = (history[place.conversation] || []).concat([m])
             }
@@ -209,6 +236,13 @@ QtObject {
                              caption: caption || null, image: { width: width, height: height } } } })
     }
 
+    // A voice message if it has a duration.
+    function file(key, name, bytes, duration, caption) {
+        return Object.assign(message(key, "", false), { body: { type: "media", value: { kind: duration ? "audio" : "file",
+                             name: name, caption: caption || null, image: null,
+                             file: { bytes: bytes, duration_ms: duration || null } } } })
+    }
+
     // One that is said to have stopped, or is restarted, is another run from then on, which has forgotten all requests.
     function restartAdapter(module) {
         stops[module] = (stops[module] || 0) + 1
@@ -219,7 +253,7 @@ QtObject {
         if (state && state !== "running")
             restartAdapter(module)
         return { module: module, state: state || "running", accounts: [{ id: "a", address: "@me", name: null,
-                 state: { type: "online" }, new_groups: "none", run: !state || state === "running" ? module + " " + (stops[module] || 0) : "", sends_images: true }],
+                 state: { type: "online" }, new_groups: "none", run: !state || state === "running" ? module + " " + (stops[module] || 0) : "", sends_images: true, max_file: 40960 }],
                  info: { contract: "0.8.0", protocol: "P-" + module, settings_app: module + "_ui", address_hint: "@x" } }
     }
 

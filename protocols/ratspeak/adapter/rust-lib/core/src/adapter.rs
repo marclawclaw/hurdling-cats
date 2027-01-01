@@ -636,6 +636,7 @@ impl Provider for Adapter {
             new_groups: Invites::None,
             temporary: false,
             sends_images: false,
+            max_file: 0,
             run: self.inner.run.clone(),
         }])
     }
@@ -673,6 +674,7 @@ impl Provider for Adapter {
             _ => Err(impossible("This can't be done to that message.")),
         };
         match action {
+            Action::SendFile { .. } => Err(impossible("Files can't be sent here yet.")),
             Action::Send { image: Some(_), .. } => Err(impossible("Pictures can't be sent here yet.")),
             Action::Send { text, reply_to, request, image: None, .. } => {
                 if text.trim().is_empty() {

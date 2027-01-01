@@ -101,12 +101,13 @@ TestCase {
     function test_every_kind_of_body_says_something() {
         const bodies = [{ type: "media", value: { kind: "video", name: "cat.mp4", caption: "jumps", image: null } },
                         { type: "media", value: { kind: "image", name: "3 of 5 parts arrived", caption: null, image: null } },
+                        { type: "media", value: { kind: "file", name: "6 of 8 parts arrived", caption: null, image: null, file: null } },
                         { type: "deleted" }, { type: "locked" }, { type: "unsupported", value: "a poll" }]
         bridge.history = { x: bodies.map((b, i) => Object.assign(bridge.message("m" + i, "", false), { body: b })) }
         open(0)
         const notes = () => all("bodyNote").filter(t => t.visible).map(t => t.text)
-        tryVerify(() => notes().length === 5)
-        for (const word of ["cat.mp4", "Picture not shown: 3 of 5", "deleted", "can't read", "a poll"])
+        tryVerify(() => notes().length === 6)
+        for (const word of ["cat.mp4", "Picture not shown: 3 of 5", "File not shown: 6 of 8", "deleted", "can't read", "a poll"])
             verify(notes().some(n => n.indexOf(word) >= 0), word)
         verify(all("text").some(t => t.visible && t.text === "jumps"))
     }
@@ -247,6 +248,7 @@ TestCase {
         verify(one("attachButton").visible)
         const other = bridge.adapter("one")
         other.accounts[0].sends_images = false
+        other.accounts[0].max_file = 0
         bridge.adapterList = [other]
         app.store.refreshAdapters()
         tryVerify(() => !one("attachButton").visible)
@@ -259,6 +261,114 @@ TestCase {
         verify(one("attachButton").visible)
         open(0)
         tryVerify(() => !one("attachButton").visible)
+        verify(!one("recordButton").visible)
+    }
+
+    // --- files and voice messages ---
+
+    function voice() { return Object.assign(bridge.file("v1", "Voice message.ogg", 9000, 7200), {}) }
+
+    function test_a_picked_file_is_sent_and_a_received_one_is_saved() {
+        bridge.history = { x: [bridge.file("f1", "../notes/trip.pdf", 2100, null, "our trip")] }
+        open(0)
+        tryVerify(() => all("fileName", one("messageList")).length === 1)
+        const row = one("message:f1")
+        compare(all("fileAbout", row)[0].text, "3 KB")
+        compare(all("text", row)[0].text, "our trip")
+        verify(!all("playButton", row)[0].visible)
+        mouseClick(all("saveFile", row)[0])
+        const [place, key, folder, name] = bridge.called("save_file")[0].args
+        compare([JSON.parse(place), key, name], [bridge.chatList[0].place, "f1", "../notes/trip.pdf"])
+        verify(folder.startsWith("/"), "a path, and no URL: " + folder)
+        tryVerify(() => one("toast").visible)
+
+        one("composer").attach("/home/me/trip.pdf")
+        compare(bridge.called("open_file")[0].args, ["/home/me/trip.pdf", 40960])
+        tryVerify(() => all("fileName", one("attached")).length === 1)
+        verify(!one("recordButton").visible)
+        mouseClick(one("sendButton"))
+        compare([sends()[0].type, sends()[0].file], ["send_file", bridge.pickedFile])
+        tryVerify(() => all("fileName", one("messageList")).length === 2)
+        verify(!one("attached").visible)
+    }
+
+    function test_a_voice_message_is_recorded_and_sent() {
+        open(0)
+        mouseClick(one("recordButton"))
+        verify(one("recorder").visible && !one("messageField").visible)
+        compare(bridge.called("record")[0].args, [40960])
+        bridge.recording = { ms: 7200, most_ms: 52000, level: 36, full: false }
+        tryCompare(one("recordedTime"), "text", "Recording 0:07 of 0:52")
+        mouseClick(one("sendRecording"))
+        compare([sends()[0].type, sends()[0].text, sends()[0].file], ["send_file", "", bridge.said])
+        verify(!one("recorder").visible && one("messageField").activeFocus)
+        tryVerify(() => all("playButton", one("messageList")).length === 1)
+    }
+
+    function test_a_recording_can_be_listened_to_first_or_thrown_away() {
+        open(0)
+        one("messageField").text = "hear this"
+        mouseClick(one("recordButton"))
+        mouseClick(one("stopRecording"))
+        compare(sends().length, 0)
+        tryVerify(() => all("playButton", one("attached")).length === 1)
+        waitForRendering(app)
+        mouseClick(all("playButton", one("attached"))[0])
+        compare(bridge.called("play_file")[0].args, [bridge.said.data])
+        mouseClick(one("sendButton"))
+        compare([sends()[0].text, sends()[0].file], ["hear this", bridge.said])
+        tryVerify(() => bridge.called("stop_playing").length === 1, 5000, "its button is gone")
+
+        mouseClick(one("recordButton"))
+        keyClick(Qt.Key_Escape)
+        verify(!one("recorder").visible)
+        compare(bridge.called("discard_recording").length, 1)
+        mouseClick(one("recordButton"))
+        open(1)
+        compare(bridge.called("discard_recording").length, 2)
+        verify(!one("recorder").visible)
+        compare(sends().length, 1)
+    }
+
+    function test_a_full_recording_waits_to_be_sent() {
+        open(0)
+        mouseClick(one("recordButton"))
+        bridge.recording = { ms: 52000, most_ms: 52000, level: 0, full: true }
+        tryVerify(() => one("attached").visible)
+        compare(bridge.called("recorded").length, 1)
+        compare(sends().length, 0)
+    }
+
+    function test_without_a_microphone_it_says_so() {
+        open(0)
+        bridge.failures = { record: "not_possible" }
+        mouseClick(one("recordButton"))
+        verify(!one("recorder").visible)
+        verify(one("toast").visible)
+    }
+
+    function test_one_voice_message_plays_at_a_time() {
+        bridge.history = { x: [voice(), Object.assign(voice(), { key: "v2" })] }
+        open(0)
+        const button = key => all("playButton", one("message:" + key))[0]
+        const about = key => all("fileAbout", one("message:" + key))[0].text
+        tryVerify(() => all("playButton", one("messageList")).length === 2)
+        compare(about("v1"), "0:07")
+        waitForRendering(app)
+        mouseClick(button("v1"))
+        compare(bridge.called("play")[0].args, [JSON.stringify(bridge.chatList[0].place), "v1"])
+        bridge.playing = { ms: 3000, of_ms: 7200 }
+        tryVerify(() => about("v1") === "0:03 of 0:07")
+        mouseClick(button("v2"))
+        compare([about("v1"), bridge.called("play")[1].args[1]], ["0:07", "v2"])
+        tryVerify(() => about("v2").indexOf(" of ") > 0)
+        bridge.playing = null
+        tryVerify(() => app.store.sounds.playing === "")
+        one("messageList").forceActiveFocus()
+        keyClick(Qt.Key_Return)
+        compare(bridge.called("play").length, 3)
+        keyClick(Qt.Key_Return)
+        compare(app.store.sounds.playing, "")
     }
 
     function test_each_chat_keeps_its_draft() {
@@ -811,7 +921,7 @@ TestCase {
         tryVerify(() => !app.dialogOpen)
     }
 
-    function sends() { return bridge.called("act").map(c => JSON.parse(c.args[1])).filter(a => a.type === "send") }
+    function sends() { return bridge.called("act").map(c => JSON.parse(c.args[1])).filter(a => a.type.indexOf("send") === 0) }
 
     // As Basecamp 0.4.2 does on every other press.
     function test_a_shortcut_activated_twice_acts_once() {

@@ -312,6 +312,23 @@ Item {
             }
         }
 
+        Loader {
+            active: Logic.hasFile(root.body) && !!root.timeline.place
+            visible: active
+            Layout.leftMargin: root.gutter
+            sourceComponent: FileCard {
+                width: Math.min(implicitWidth, column.width - root.gutter)
+                sounds: root.store.sounds
+                soundId: JSON.stringify([Logic.key(root.timeline.place), root.message.key])
+                what: ({ place: root.timeline.place, key: root.message.key })
+                name: root.body.value.name
+                bytes: root.body.value.file.bytes
+                duration: root.body.value.file.duration_ms
+                savable: !!root.menus
+                onSaveRequested: root.store.save(root.timeline.place, root.message)
+            }
+        }
+
         // Formatted text is shown as its plain form. Nothing from the network is rich text or a link.
         TextEdit {
             objectName: "text"
@@ -332,7 +349,7 @@ Item {
         }
 
         Loader {
-            active: !!root.message && !root.notice && root.body.type !== "text" && !Logic.hasPicture(root.body)
+            active: !!root.message && !root.notice && root.body.type !== "text" && !Logic.hasPicture(root.body) && !Logic.hasFile(root.body)
             visible: active
             Layout.fillWidth: true
             Layout.leftMargin: root.gutter

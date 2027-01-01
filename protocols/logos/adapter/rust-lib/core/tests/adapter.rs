@@ -440,6 +440,9 @@ fn fake() -> Arc<Fake> {
     fake
 }
 
+/// The largest file that the account says it takes.
+const MOST: usize = 40 << 10;
+
 const SHORT: Waits = Waits {
     first_message: Duration::from_millis(300),
     offline: Duration::from_millis(300),
@@ -1468,7 +1471,8 @@ fn nothing_but_text_goes_to_an_app_that_reads_only_that() {
     let react = Action::React { key: heard.key, emoji: "x".into(), on: true };
     assert_eq!(a.act(ME, DIRECT, react).unwrap_err().code, Code::NotPossible);
     assert!(find(&a, DIRECT).text_only);
-    assert!(a.act(ME, DIRECT, picture(&a, 10, "", "p")).unwrap_err().message.contains("can't show pictures"));
+    assert!(a.act(ME, DIRECT, picture(&a, 10, "", "p")).unwrap_err().message.contains("can't show anything but text"));
+    assert!(a.act(ME, DIRECT, file(&a, 10, None, "", "f")).unwrap_err().message.contains("can't show anything but text"));
     assert!(fake.all_typed("direct").is_empty());
 
     // A chat that was there only as history, as whoever it is with has no newer app than we knew.
@@ -1634,7 +1638,14 @@ fn picture(a: &Adapter, bytes: usize, text: &str, request: &str) -> Action {
     Action::Send { text: text.into(), reply_to: None, request: request.into(), run: conformance::run_of(a, ME), image: Some(image) }
 }
 
-/// The messages that are pictures.
+/// A file of this many bytes. A voice message if it has a duration.
+fn file(a: &Adapter, bytes: usize, duration_ms: Option<u32>, text: &str, request: &str) -> Action {
+    let data = BASE64_STANDARD.encode((0..bytes).map(|i| (i * i % 251) as u8).collect::<Vec<_>>());
+    let file = NewFile { name: "trip.pdf".into(), mime: "application/pdf".into(), duration_ms, data };
+    Action::SendFile { text: text.into(), reply_to: None, request: request.into(), run: conformance::run_of(a, ME), file }
+}
+
+/// The messages that are pictures or files.
 fn pictures(a: &Adapter, conversation: &str) -> Vec<hurdling_cats_interface::Message> {
     let all = a.window(ME, conversation, None, 200).unwrap().messages;
     all.into_iter().filter(|m| matches!(m.body, Body::Media { .. })).collect()
@@ -1680,6 +1691,52 @@ fn a_picture_arrives_in_any_order() {
     assert_eq!((find(&a, DIRECT).unread, find(&a, DIRECT).preview.as_deref()), (1, Some("look")));
     a.act(ME, DIRECT, Action::MarkRead { key: whole.key }).unwrap();
     assert_eq!(find(&a, DIRECT).unread, 0);
+}
+
+#[test]
+fn a_file_and_a_voice_message_arrive_in_any_order() {
+    for (duration, what, kind) in [(None, "trip.pdf", "file"), (Some(7200), "Voice message", "audio")] {
+        let here = fake();
+        let (a, _) = open(&here, &dir(&format!("{kind}-here")));
+        let key = a.act(ME, DIRECT, file(&a, MOST, duration, "", "r")).unwrap().unwrap();
+        until("sent", || sent(&a, DIRECT, &key) == Sent::HandedOff);
+        let mut pieces = here.all_typed("direct");
+        assert!(pieces.iter().all(|p| p.content_type == "application/x-hurdling-cats-file"));
+        pieces.reverse();
+        let last = pieces.split_off(pieces.len() - 1);
+
+        let there = fake();
+        let (b, _) = open(&there, &dir(&format!("{kind}-there")));
+        there.arrive("direct", &pieces);
+        b.changed(Some("direct"));
+        until("begun", || pictures(&b, DIRECT).len() == 1);
+        let part = pictures(&b, DIRECT).remove(0);
+        let Body::Media { name, file: None, image: None, .. } = &part.body else { panic!("{:?}", part.body) };
+        assert_eq!(name, &format!("{} of {} parts arrived", pieces.len(), pieces.len() + 1));
+        assert_eq!(b.image(ME, DIRECT, &part.key).unwrap_err().code, Code::NotPossible);
+        there.arrive("direct", &last);
+        b.changed(Some("direct"));
+        until("whole", || b.image(ME, DIRECT, &part.key).is_ok());
+
+        // It is the same to who sent it.
+        for m in [pictures(&b, DIRECT).remove(0), pictures(&a, DIRECT).remove(0)] {
+            let Body::Media { kind: of, name, caption: None, image: None, file: Some(about) } = &m.body else { panic!("{:?}", m.body) };
+            assert_eq!((of.as_str(), name.as_str(), about.bytes, about.duration_ms), (kind, "trip.pdf", MOST as u32, duration));
+        }
+        let Action::SendFile { file: was, .. } = file(&a, MOST, duration, "", "") else { unreachable!() };
+        assert_eq!(b.image(ME, DIRECT, &part.key).unwrap(), was.data);
+        let chat = find(&b, DIRECT);
+        assert_eq!(chat.unread, 1);
+        assert!(chat.preview.as_deref().is_some_and(|p| p.contains(what)), "{:?}", chat.preview);
+    }
+}
+
+#[test]
+fn a_file_that_is_too_large_is_refused() {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir("too-large"));
+    assert_eq!(a.act(ME, DIRECT, file(&a, MOST + 1, None, "", "r")).unwrap_err().code, Code::NotPossible);
+    assert!(fake.all_typed("direct").is_empty());
 }
 
 #[test]
@@ -1799,7 +1856,7 @@ fn a_picture_that_nobody_could_read_any_more_goes_anew_while_we_have_it() {
     b.act(ME, DIRECT, Action::Retry { key: key.clone() }).unwrap();
     until("said", || shown(&b, DIRECT).contains(&"[unsent]".to_string()));
     let said = b.window(ME, DIRECT, None, 1).unwrap().messages.remove(0).body;
-    assert!(matches!(&said, Body::Notice(t) if t.contains("send it as a new picture")), "{said:?}");
+    assert!(matches!(&said, Body::Notice(t) if t.contains("attach it to a new message")), "{said:?}");
 
     fake.no_route.store(false, Ordering::Relaxed);
     let key = b.act(ME, DIRECT, picture(&b, 3000, "", "s")).unwrap().unwrap();

@@ -1,5 +1,5 @@
-//! A picture as messages that are each small enough for the mixnet, by Logos' Message Segmentation (LIP 243).
-//! What is cut up is a line of JSON that describes the picture, then the file.
+//! A picture or a file as messages that are each small enough for the mixnet, by Logos' Message Segmentation (LIP 243).
+//! What is cut up is a line of JSON that describes it, then the file. In names here, a picture is any of them.
 
 use base64::prelude::{Engine, BASE64_STANDARD};
 use hurdling_cats_interface::contract::NewImage;
@@ -10,8 +10,6 @@ use std::collections::BTreeMap;
 
 /// The largest file sent, in bytes. To be raised once losses and timing on the real network are known.
 pub const MAX_FILE: usize = 40 << 10;
-/// The content type of a piece.
-pub const TYPE: &str = "application/x-hurdling-cats-image";
 /// How much of the whole is in a piece. A message has about 1,400 bytes for its content, once it names the ten before
 /// it, and the piece's own fields and the content type take about 110. Anything larger is sent without the mixnet.
 const PIECE: usize = 1200;
@@ -21,6 +19,27 @@ const FIRST: usize = PIECE - 80;
 const MAX_PIECES: usize = 256;
 /// The largest whole that is put together. Others may cut larger ones than we do.
 const MAX_WHOLE: usize = MAX_PIECES * 4096;
+
+/// Told apart by the content type of their pieces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Image,
+    /// Also a voice message, which is a file that has a duration.
+    File,
+}
+
+impl Kind {
+    pub fn content_type(self) -> &'static str {
+        match self {
+            Kind::Image => "application/x-hurdling-cats-image",
+            Kind::File => "application/x-hurdling-cats-file",
+        }
+    }
+
+    pub fn of(content_type: &str) -> Option<Kind> {
+        [Kind::Image, Kind::File].into_iter().find(|k| k.content_type() == content_type)
+    }
+}
 
 #[derive(Clone, PartialEq, Message)]
 struct Segment {
@@ -44,8 +63,14 @@ struct Segment {
 pub struct About {
     pub name: String,
     pub mime: String,
-    pub width: u32,
-    pub height: u32,
+    /// Always there for an image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// Only there for a voice message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub caption: String,
     /// Tells apart two sendings of the same picture.
@@ -54,9 +79,25 @@ pub struct About {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picture {
+    pub kind: Kind,
     pub about: About,
     /// In base64.
     pub file: String,
+}
+
+impl Picture {
+    /// The size of its file.
+    pub fn bytes(&self) -> usize {
+        self.file.len() / 4 * 3 - self.file.bytes().rev().take_while(|b| *b == b'=').count()
+    }
+
+    pub fn called(&self) -> &'static str {
+        match self.kind {
+            Kind::Image => "picture",
+            Kind::File if self.about.duration_ms.is_some() => "voice message",
+            Kind::File => "file",
+        }
+    }
 }
 
 fn hash(whole: &[u8]) -> Vec<u8> {
@@ -124,6 +165,7 @@ impl Piece {
 
 /// The pieces of one picture, as far as they arrived.
 pub struct Pieces {
+    pub kind: Kind,
     hash: Vec<u8>,
     length: usize,
     count: usize,
@@ -133,9 +175,9 @@ pub struct Pieces {
 }
 
 impl Pieces {
-    pub fn new(first: &Piece) -> Pieces {
+    pub fn new(kind: Kind, first: &Piece) -> Pieces {
         let s = &first.0;
-        Pieces { hash: s.hash.clone(), length: s.length as usize, count: s.count as usize, held: BTreeMap::new(), whole: None }
+        Pieces { kind, hash: s.hash.clone(), length: s.length as usize, count: s.count as usize, held: BTreeMap::new(), whole: None }
     }
 
     /// Parity is not read: a picture needs all its data. The LIP lets a receiver do that where nobody sends parity.
@@ -157,7 +199,7 @@ impl Pieces {
         }
         let line = whole.iter().position(|b| *b == b'\n')?;
         let about = serde_json::from_slice(&whole[..line]).ok()?;
-        Some(Picture { about, file: BASE64_STANDARD.encode(&whole[line + 1..]) })
+        Some(Picture { kind: self.kind, about, file: BASE64_STANDARD.encode(&whole[line + 1..]) })
     }
 
     /// What is matched with our own: see `Cut::name`.
@@ -222,15 +264,22 @@ mod tests {
 
     fn picture(bytes: usize, id: &str) -> Picture {
         let file = (0..bytes as u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect::<Vec<_>>();
-        let about =
-            About { name: "cat.jpg".into(), mime: "image/jpeg".into(), width: 4, height: 3, caption: "a\ncat".into(), id: id.into() };
-        Picture { about, file: BASE64_STANDARD.encode(file) }
+        let about = About {
+            name: "cat.jpg".into(),
+            mime: "image/jpeg".into(),
+            width: Some(4),
+            height: Some(3),
+            duration_ms: None,
+            caption: "a\ncat".into(),
+            id: id.into(),
+        };
+        Picture { kind: Kind::Image, about, file: BASE64_STANDARD.encode(file) }
     }
 
     fn join(pieces: impl IntoIterator<Item = Vec<u8>>) -> Pieces {
         let mut pieces = pieces.into_iter().map(|p| Piece::read(&p).unwrap());
         let first = pieces.next().unwrap();
-        let mut set = Pieces::new(&first);
+        let mut set = Pieces::new(Kind::Image, &first);
         set.add(first);
         pieces.for_each(|p| set.add(p));
         set
