@@ -46,6 +46,7 @@ QtObject {
     readonly property string cat: "iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAAnElEQVR42u3YMQqAMAwF0ByngyfS83hLj+Hk5FDooFDSn3xNIZBN"
             + "8/soklLl3LdQJQnyA5WywMvoe0WfWAvT6HvnBLVEwDTaOyHokThkAnoFSGy5lqf+IEuBIJKmbxL483TcFdMcYpvkMw1xDv0Meode"
             + "x1qrs3DnnQRRQbEGI8lEOVwTlINx8rMs4mlvNHFvriSKw1Xa0ZE/G9R1A+LXKqnwaWYkAAAAAElFTkSuQmCC"
+    property string invitation: "https://p.example/#"
     // What `open_image` answers.
     property var picked: ({ name: "cat.png", mime: "image/png", width: 48, height: 32, data: cat })
 
@@ -112,7 +113,7 @@ QtObject {
             return { ok: null }
         case "open_chat": return { ok: { module: args[0], account: args[1], conversation: "with " + args[2] } }
         case "create_group": return { ok: { module: args[0], account: args[1], conversation: "group " + args[2] } }
-        case "invite_link": return { ok: { link: "https://p.example/#" + (++nextKey) + "x".repeat(480), note: "Lets one person in" } }
+        case "invite_link": return { ok: { link: invitation + (++nextKey) + "x".repeat(480), note: "Lets one person in" } }
         case "inspect_adapter":
             return infos[args[0]] ? { ok: infos[args[0]] } : { error: { code: "unavailable", message: "gone" } }
         case "manage": {
@@ -206,7 +207,7 @@ QtObject {
             restartAdapter(module)
         return { module: module, state: state || "running", accounts: [{ id: "a", address: "@me", name: null,
                  state: { type: "online" }, new_groups: "none", run: !state || state === "running" ? module + " " + (stops[module] || 0) : "", sends_images: true }],
-                 info: { contract: "0.7.0", protocol: "P-" + module, settings_app: module + "_ui", address_hint: "@x" } }
+                 info: { contract: "0.8.0", protocol: "P-" + module, settings_app: module + "_ui", address_hint: "@x" } }
     }
 
     function chat(module, id, unread) {

@@ -16,6 +16,7 @@ LogosDialog {
     })
     // Somebody's link that this starts a chat from, as Logic.asked has it. Null where the person types an address.
     property var link: null
+    readonly property bool joins: !!link && link.intent === "chat.group.join"
     property bool busy: false
     property string error: ""
     // Marks the request whose answer still matters.
@@ -76,7 +77,7 @@ LogosDialog {
         })
     }
 
-    title: link ? "Start this chat?" : "New chat"
+    title: joins ? "Join this group?" : link ? "Start this chat?" : "New chat"
     focus: true
     preferredWidth: 440
     onClosed: {
@@ -100,9 +101,15 @@ LogosDialog {
             Layout.fillWidth: true
             Layout.bottomMargin: Theme.spacing.small
             wrapMode: Text.Wrap
-            text: root.link ? "You opened a link to chat with " + (root.link.name ? "somebody who calls themselves " + root.link.name : "somebody")
-                              + " on " + Logic.clean(root.link.protocol) + ". Anybody can make such a link, with any name in it. Go on if you trust where you got it."
-                            : ""
+            text: {
+                if (!root.link)
+                    return ""
+                var who = root.joins ? "join " + (root.link.name ? "a group called " + root.link.name : "a group")
+                                     : "chat with " + (root.link.name ? "somebody who calls themselves " + root.link.name : "somebody")
+                return "You opened a link to " + who + " on " + Logic.clean(root.link.protocol)
+                       + ". Anybody can make such a link, with any name in it. Go on if you trust where you got it."
+                       + (root.joins ? " Whoever made it, and the group's members, will see your address." : "")
+            }
         }
         AccountPicker {
             id: picker
@@ -111,10 +118,13 @@ LogosDialog {
             store: root.store
             enabled: !root.busy
         }
-        Label { text: root.from && root.from.address === "" ? "Invitation or address" : root.link ? "Their address" : "Address" }
+        Label {
+            visible: !root.joins
+            text: root.from && root.from.address === "" ? "Invitation or address" : root.link ? "Their address" : "Address"
+        }
         LogosCopyableText {
             objectName: "linkAddress"
-            visible: !!root.link
+            visible: !!root.link && !root.joins
             Layout.fillWidth: true
             text: root.link ? root.link.to : ""
             copyText: text
@@ -138,10 +148,11 @@ LogosDialog {
             Keys.onReturnPressed: root.start()
             Keys.onEnterPressed: root.start()
         }
-        Label { text: "Name, only for you" }
+        Label { visible: name.visible; text: "Name, only for you" }
         LogosTextField {
             id: name
             objectName: "nameField"
+            visible: !root.joins
             Layout.fillWidth: true
             placeholderText: "Optional"
             enabled: !root.busy
@@ -161,7 +172,7 @@ LogosDialog {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             color: Theme.palette.textSecondary
-            text: "Starting the chat. This can take a minute."
+            text: (root.joins ? "Asking to join." : "Starting the chat.") + " This can take a minute."
         }
         Rectangle {
             visible: own.visible || more.visible
@@ -213,7 +224,7 @@ LogosDialog {
         },
         LogosButton {
             objectName: "startButton"
-            text: "Start chat"
+            text: root.joins ? "Join" : "Start chat"
             compact: true
             variant: LogosButton.Variant.Primary
             enabled: !root.busy && !!root.from && address.text.trim() !== ""

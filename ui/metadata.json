@@ -27,6 +27,16 @@
       ],
       "handoff": true,
       "web": true
+    },
+    {
+      "intent": "chat.group.join",
+      "params": [
+        { "name": "protocol", "type": "string", "required": true },
+        { "name": "invitation", "type": "string", "required": true },
+        { "name": "name", "type": "string", "required": false }
+      ],
+      "handoff": true,
+      "web": true
     }
   ],
   "nix": {

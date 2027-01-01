@@ -1,7 +1,7 @@
 # Hurdling Cats: plan
 
 A chat app for privacy-focused and peer-to-peer messengers, on Basecamp. Status, 2026-12-30: the hub, the chat app and
-five adapters exist, on contract 0.7. Logos Chat works on `logos.dev`, Matrix on local servers, Freenet on nodes that only
+five adapters exist, on contract 0.8. Logos Chat works on `logos.dev`, Matrix on local servers, Freenet on nodes that only
 find each other, Ratspeak between nodes on one computer, Signal with Signal's own mock server. How the chat app behaves is in [ui/DESIGN.md](ui/DESIGN.md).
 
 ## Goal

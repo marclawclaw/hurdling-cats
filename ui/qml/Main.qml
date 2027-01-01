@@ -54,15 +54,16 @@ Rectangle {
                 return
             askedForAccount = true
             var protocol = Logic.named(link.protocol).slice(0, 40)
+            var what = link.intent === "chat.group.join" ? "join " + (link.name || "a group") : "chat with " + (link.name || "somebody")
             return accountDialog.ask("Add a " + protocol + " account first",
-                                     "You opened a link to chat with " + (link.name || "somebody") + " on " + protocol
+                                     "You opened a link to " + what + " on " + protocol
                                      + ", and you have no account there yet. Once you have added one, this goes on.",
                                      "Add account", function () { store.addAccount() })
         }
         var now = link
         link = null
         var there = store.conversations.find(function (l) {
-            return l.conversation.kind === "direct" && l.conversation.peer === now.to && !Logic.isEnded(l)
+            return now.intent === "chat.contact.add" && l.conversation.kind === "direct" && l.conversation.peer === now.to && !Logic.isEnded(l)
                    && theirs.some(function (a) { return a.module === l.place.module })
         })
         if (there) {
@@ -457,6 +458,7 @@ Rectangle {
         id: groupDialog
         parent: root
         store: store
+        onLinkRequested: function (place) { inviteLinkDialog.begin(place) }
     }
 
     InviteLinkDialog {

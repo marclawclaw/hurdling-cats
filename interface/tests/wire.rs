@@ -62,7 +62,7 @@ fn replies_survive_the_wire() {
 
 #[test]
 fn versions() {
-    assert!(compatible("0.7.9"));
+    assert!(compatible("0.8.9"));
     for v in ["0.3.0", "0.6.0", "1.7.0", "1", ""] {
         assert!(!compatible(v), "{v}");
     }

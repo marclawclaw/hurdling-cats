@@ -8,6 +8,7 @@ mod adapter;
 mod changes;
 pub mod chat;
 mod errors;
+mod joining;
 mod pieces;
 mod saved;
 

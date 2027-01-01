@@ -1407,6 +1407,43 @@ TestCase {
         compare(bridge.called("open_chat").length, 0)
     }
 
+    function test_a_group_that_takes_both_offers_a_link_too() {
+        bridge.chatList[1] = bridge.group("one", "y")
+        Object.assign(bridge.chatList[1].conversation, { invites: "either", name: "Cat herders" })
+        bridge.chatList[1].mark.name = "Work"
+        bridge.event("conversations_changed")
+        bridge.invitation = "@me/secret"
+        askForLink()
+        verify(child("groupPeople").visible && child("groupByLink").visible)
+        mouseClick(child("groupByLink"))
+        tryVerify(() => child("inviteLink").visible)
+        const link = Logic.readLink(child("inviteLink").copyText)
+        // By the name that all members know, not ours for it.
+        compare([link.intent, link.protocol, link.name], ["chat.group.join", "P-one", "Cat herders"])
+        compare(link.to.indexOf("@me/secret"), 0)
+        mouseClick(child("linkClose"))
+        tryVerify(() => !app.dialogOpen)
+        compare(child("inviteLink").copyText, "")
+        compare(bridge.called("invite").length, 0)
+    }
+
+    function test_a_link_to_a_group_asks_before_joining() {
+        bridge.intentRequested("l1", "chat.group.join", { protocol: "P-one", invitation: "@zoe/secret", name: "Cat herders" }, "link")
+        tryVerify(() => child("linkSays").visible)
+        verify(child("linkSays").text.indexOf("join a group called Cat herders on P-one") > 0, child("linkSays").text)
+        for (const name of ["linkAddress", "addressField", "nameField", "ownAddress"])
+            verify(!child(name).visible, name)
+        compare(child("startButton").text, "Join")
+        compare(bridge.called("open_chat").length, 0)
+        waitForRendering(app)
+        mouseClick(child("startButton"))
+        tryVerify(() => !app.dialogOpen)
+        compare(bridge.called("open_chat").map(c => c.args), [["one", "a", "@zoe/secret"]])
+        // It is a secret, so it stays nowhere.
+        compare(child("addressField").text + child("linkAddress").text, "")
+        verify((bridge.uiState + bridge.kept).indexOf("secret") < 0)
+    }
+
     function test_an_address_is_shown_as_a_code_wherever_it_is_given_out() {
         const address = "0123456789abcdef".repeat(4)
         bridge.adapterList[0].accounts[0].address = address

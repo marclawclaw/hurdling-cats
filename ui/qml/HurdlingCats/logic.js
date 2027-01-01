@@ -1,7 +1,7 @@
 .pragma library
 
 // The contract this app was written against. While it is 0.x, the first two numbers must match.
-var CONTRACT = "0.7"
+var CONTRACT = "0.8"
 
 function compatible(version) {
     var v = String(version)
@@ -136,7 +136,7 @@ function key(place) {
 // --- links into this app ---
 
 // What a link asks for, and its parameter that an adapter's `open_chat` takes.
-var LINKS = { "chat.contact.add": "address" }
+var LINKS = { "chat.contact.add": "address", "chat.group.join": "invitation" }
 var MAX_LINK = 8192
 
 // One that Basecamp opens as this intent. Whoever gets it reads all that is in it.
@@ -150,6 +150,13 @@ function contactLink(account, protocol) {
     if (named(account.name))
         params.name = named(account.name)
     return link("chat.contact.add", params)
+}
+
+// An invitation to a group, as a link that opens this app. One that is a link of its own protocol stays as it is.
+function groupLink(invitation, group, protocol) {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(invitation))
+        return invitation
+    return link("chat.group.join", { protocol: protocol, invitation: invitation, name: named(group) })
 }
 
 // What somebody's link asks for: {intent, to, protocol, name}, or null if that makes no sense. Anybody can have written it.

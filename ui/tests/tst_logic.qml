@@ -7,7 +7,7 @@ TestCase {
     name: "Logic"
 
     function test_contract_versions() {
-        verify(Logic.compatible("0.7.9"))
+        verify(Logic.compatible("0.8.9"))
         for (const v of ["0.6.0", "1.7.0", "1", "", "0.70.0"])
             verify(!Logic.compatible(v), v)
     }

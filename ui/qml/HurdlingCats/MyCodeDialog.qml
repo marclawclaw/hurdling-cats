@@ -70,7 +70,7 @@ LogosDialog {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             color: Theme.palette.textSecondary
-            text: "For people with Hurdling Cats, a link is easier: it opens a chat with you. It has your address and your name in it."
+            text: "For people with Hurdling Cats, a link is easier: it starts a chat with you, opened or pasted in a new chat. It has your address and your name in it."
         }
     }
 

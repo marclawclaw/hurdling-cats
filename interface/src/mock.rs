@@ -747,7 +747,7 @@ impl Provider for Mock {
     fn invite(&self, account: &str, conversation: &str, addresses: &[String]) -> Result<()> {
         let mut s = self.answer();
         let at = s.index(account, conversation)?;
-        if s.invites(&s.conversations[at]) != Invites::Addresses {
+        if !s.invites(&s.conversations[at]).by_address() {
             return Err(not_possible());
         }
         if let Some(bad) = addresses.iter().find(|a| !is_person(a) || **a == s.config.address) {
@@ -769,7 +769,7 @@ impl Provider for Mock {
     fn invite_link(&self, account: &str, conversation: &str) -> Result<InviteLink> {
         let mut s = self.answer();
         let at = s.index(account, conversation)?;
-        if s.invites(&s.conversations[at]) != Invites::Link {
+        if !s.invites(&s.conversations[at]).by_link() {
             return Err(not_possible());
         }
         s.next_key += 1;

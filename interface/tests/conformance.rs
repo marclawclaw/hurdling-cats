@@ -256,6 +256,7 @@ fn with_links() -> Mock {
 fn the_mock_passes() {
     passes(Mock::default());
     passes(with_links());
+    passes(Mock::new(Config { invites: Invites::Either, ..Config::default() }));
 }
 
 fn passes(mock: Mock) {
@@ -265,7 +266,7 @@ fn passes(mock: Mock) {
     }
     let new = mock.open_chat(ACCOUNT, "@carol:mock").unwrap();
     assert_eq!(suite::sending(&mock, ACCOUNT, &new), Ok(()));
-    if mock.accounts().unwrap()[0].new_groups == Invites::Addresses {
+    if mock.accounts().unwrap()[0].new_groups.by_address() {
         assert_eq!(suite::members_managed(&mock, ACCOUNT, "@carol:mock"), Ok(()));
     }
     assert_eq!(suite::reading(&mock), Ok(()));
