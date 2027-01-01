@@ -195,7 +195,7 @@ Its `HURDLING-CATS.md` says when to drop it.
   settings app. Without
   them, encrypted history looks broken on a new login.
 - **First version:** direct chats, rooms, text, replies, edits, reactions, deletions, images.
-  Images are still to do.
+  Videos and other files show as their names.
 
 ### Signal
 
@@ -255,7 +255,7 @@ Each one ends with something you can run.
 | **M2** | **Done.** UI on the mock adapter | List, thread, send and failed send work in Basecamp; the mock settings app connects its adapter through the confirmation; the other intents reach it |
 | **M3** | **Done**, with a headless second peer instead of a second Basecamp. Logos adapter and settings app | Two Basecamp profiles chat on `logos.dev`; a restart keeps chats with one person, and shows old groups as read-only |
 | **M4** | **Works on a local server; next, a real account.** Matrix adapter (sync, text, encryption) and settings app (login, verification by recovery key) | An encrypted room works both ways with Element, including after a restart |
-| **M5** | **Mostly done.** Matrix replies, edits, reactions, threads, spaces. Images and contract 1.0 are left | Every adapter passes conformance |
+| **M5** | **Mostly done.** Matrix replies, edits, reactions, threads, spaces, images. Contract 1.0 is left | Every adapter passes conformance |
 | **M5b** | **Written,** and tried with Signal's own mock server. Signal adapter and settings app | It holds a conversation with the real service |
 | **M6** | **Pipeline done**, nothing released. Packaging and first release | A clean Basecamp installs it from a catalogue |
 | **M7** | **Written**, and tried with real nodes that have no network. Freenet adapter and settings app | A River room works with **no chat UI change**. That is the test of the design |
