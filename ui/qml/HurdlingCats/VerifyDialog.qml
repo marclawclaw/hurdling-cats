@@ -52,11 +52,14 @@ LogosDialog {
             font.weight: Theme.typography.weightBold
             text: root.who
         }
-        AddressBlocks {
+        LogosCopyableText {
             objectName: "verifyAddress"
             Layout.fillWidth: true
-            address: root.person.address
-            size: 22
+            text: Logic.clean(root.person.address)
+            copyText: root.person.address
+            textItem.wrapMode: TextEdit.WrapAnywhere
+            textItem.font.family: Theme.typography.mono
+            textItem.font.pixelSize: 18
         }
         Rectangle {
             visible: root.own !== ""
@@ -81,11 +84,14 @@ LogosDialog {
                 onActivated: root.codeRequested(root.place)
             }
         }
-        AddressBlocks {
+        LogosCopyableText {
             objectName: "verifyOwn"
             visible: root.own !== ""
             Layout.fillWidth: true
-            address: root.own
+            text: Logic.clean(root.own)
+            copyText: root.own
+            textItem.wrapMode: TextEdit.WrapAnywhere
+            textItem.font.family: Theme.typography.mono
         }
     }
 
