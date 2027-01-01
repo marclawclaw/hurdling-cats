@@ -3,7 +3,9 @@
 use base64::prelude::{Engine, BASE64_STANDARD};
 use hurdling_cats_interface::contract::*;
 use hurdling_cats_interface::{conformance, Body, Can, Older, Sent};
-use hurdling_cats_logos::chat::{self, Account as Ours, Chat, Conversation as Convo, Device, Fail, Message, Out, Progress, Reaction, Typed};
+use hurdling_cats_logos::chat::{
+    self, Account as Ours, Chat, Conversation as Convo, Device, Fail, Message, Out, Progress, Reaction, Typed,
+};
 use hurdling_cats_logos::{Adapter, Events, Hiding, Waits};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -277,7 +279,8 @@ impl Chat for Fake {
             return Err(Fail::Refused("the passphrase is wrong, or this file is not a backup".into()));
         }
         held.accounts.push(Ours { address: ALT.into(), ..Default::default() });
-        held.convs.push((Convo { id: "restored".into(), account: ALT.into(), group: true, history_only: true, ..Default::default() }, vec![]));
+        held.convs
+            .push((Convo { id: "restored".into(), account: ALT.into(), group: true, history_only: true, ..Default::default() }, vec![]));
         Ok(())
     }
     fn display_name(&self, address: &str) -> chat::Result<String> {
@@ -1040,7 +1043,7 @@ fn nobody_can_be_invited_to_a_group_that_a_restart_ended() {
     fake.add("over", Convo { group: true, history_only: true, ..Default::default() });
     let (a, _) = open(&fake, &dir("over"));
     until("listed", || a.conversations(ME).unwrap().iter().any(|c| c.id == "over"));
-    assert!(matches!(find(&a, "over").state, ConversationState::Ended(why) if why.contains("invite you again")));
+    assert!(matches!(find(&a, "over").state, ConversationState::ReadOnly(why) if why.contains("invite you again")));
     assert_eq!(a.act(ME, "over", say(&a, "hi", "r")).unwrap_err().code, Code::NotPossible);
     assert_eq!(find(&a, "over").invites, Invites::None);
     assert_eq!(a.invite(ME, "over", &[CAT.into()]).unwrap_err().code, Code::NotPossible);

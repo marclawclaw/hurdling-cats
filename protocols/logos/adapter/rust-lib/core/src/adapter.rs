@@ -32,8 +32,10 @@ const HUB_READS: Duration = Duration::from_secs(75);
 const DELIVERY: Duration = Duration::from_secs(600);
 const SECURITY: &str = "End-to-end encrypted";
 const RESTARTED: &str = "Only the history of this chat is left. What they write can't reach you until you send a message.";
-const HISTORY_OF_GROUP: &str = "Only the history of this group is here. On a computer that is new to it, it goes on by itself, \
-     usually within ten minutes. Otherwise, ask a member to invite you again.";
+/// Goes on from "You can only read this chat: ".
+const HISTORY_OF_GROUP: &str =
+    "only its history is here. If you started to use this identity on this computer lately, the others let it in \
+     by themselves, usually within a quarter of an hour. Otherwise, ask a member to invite you again.";
 const CUT_OFF: &str = "Older messages from here are no longer available.";
 const STOPPED: &str = "Logos Chat is stopped. Start it again in Logos Chat Settings.";
 const RESTART_FIRST: &str = "Basecamp has to restart to go to the network that you chose";
@@ -902,7 +904,7 @@ impl State {
         match t.info().out {
             Some(chat::Out::Left) => ended("You left this group."),
             Some(chat::Out::Removed) => ended("You were removed from this group."),
-            _ if t.ended() && t.group() => ended(HISTORY_OF_GROUP),
+            _ if t.ended() && t.group() => ConversationState::ReadOnly(HISTORY_OF_GROUP.into()),
             _ if t.ended() => ended("Only the history of this chat is left. Whoever started it has to start another."),
             _ if self.pending(t).any(|w| *w == What::Leave) => ConversationState::ReadOnly(LEAVING.into()),
             _ => ConversationState::Joined,

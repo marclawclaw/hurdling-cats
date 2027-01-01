@@ -14,7 +14,8 @@ pub const ASKED: &str = "You asked to join their group. Their app lets you in wh
                          A link works once, within 7 days.";
 pub const UNSENT: &str = "Your request to join their group wasn't sent. Open the link again.";
 /// Of a link that we don't know, for somebody with several computers: only the one that made a link knows it.
-pub const UNKNOWN_HERE: &str = "They asked to join a group with a link. If you made it on another computer of yours, that one lets them in. \
+pub const UNKNOWN_HERE: &str =
+    "They asked to join a group with a link. If you made it on another computer of yours, that one lets them in. \
                                 Otherwise it doesn't work, or no longer.";
 
 /// 16 random bytes in hex, which whoever has them can use.

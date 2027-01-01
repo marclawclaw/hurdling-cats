@@ -207,6 +207,7 @@ Rectangle {
             spacing: Theme.spacing.small
             Note {
                 text: "The people you write with stop hearing from it within about ten minutes, and it gets no new messages after that. "
+                      + "Until then, what you write may fail, and you can send it again. "
                       + "It keeps what it has, this identity's key too. So if somebody took it who can open your files, "
                       + "make a new identity and tell people about it."
             }
@@ -327,16 +328,19 @@ Rectangle {
             objectName: "backup"
             // What the adapter was last asked to save, and where.
             property string asked: ""
-            readonly property bool saved: asked !== "" && !!root.settings && root.settings.backed_up === asked
+            readonly property bool done: asked !== "" && !!root.settings && root.settings.backed_up === asked
+            // It stays so when something else is asked for.
+            property bool saved: false
 
             function open() {
                 passphrase.text = ""
                 again.text = ""
                 asked = ""
+                saved = false
                 visible = true
             }
 
-            onSavedChanged: if (saved) { passphrase.text = ""; again.text = "" }
+            onDoneChanged: if (done) { saved = true; passphrase.text = ""; again.text = "" }
             visible: false
             spacing: Theme.spacing.small
             Note {

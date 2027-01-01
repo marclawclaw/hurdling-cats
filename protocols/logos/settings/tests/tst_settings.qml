@@ -217,6 +217,8 @@ TestCase {
         bridge.now(some({ identities: [me("Fry")], backed_up: file }))
         verify(shown("backupSaved").text.startsWith("Saved as " + file))
         verify(!shown("passphrase"))
+        bridge.now(some({ identities: [me("Fry")] }))
+        verify(shown("backupSaved"), "also when something else was asked for since")
         press("closeBackup")
         press("backUp")
         compare(shown("passphrase").text, "")

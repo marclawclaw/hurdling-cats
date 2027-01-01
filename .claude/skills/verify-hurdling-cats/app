@@ -439,7 +439,7 @@ def start(what=""):
     root = tempfile.mkdtemp(prefix="hc-verify-", dir="/tmp")  # Short: sockets go in it.
     run = {"id": Path(root).name, "root": root, "port": port, "evidence": str(evidence), "server": f"http://127.0.0.1:{server_port}",
            "pids": {}, "feature": "", "shots": 0, "source": source()}
-    for d in ("home", "tmp", "x", "profile/modules", "profile/plugins"):
+    for d in ("home/Documents", "tmp", "x", "profile/modules", "profile/plugins"):
         Path(root, d).mkdir(parents=True, mode=0o700)
     fonts = Path(root, "home/.local/share/fonts")
     fonts.mkdir(parents=True)
@@ -830,7 +830,6 @@ def pick(run, name):
 
 def backup(run, what, name, other=None):
     place = Path(run["root"], "home/Documents", name)
-    place.parent.mkdir(exist_ok=True)
     if what == "carry":
         there = json.loads((BASE / "runs" / f"{other}.json").read_text())
         shutil.copyfile(Path(there["root"], "home/Documents", name), place)
