@@ -62,6 +62,9 @@ Item {
     // By Logic.key(place).
     property var drafts: ({})
     property var outbox: ({})
+    readonly property alias pictures: kept
+    // The message whose picture is shown large, as {place, message}, or null.
+    property var viewing: null
     // Edits that were not saved, by [Logic.key(place), message key].
     property var edits: ({})
 
@@ -103,6 +106,8 @@ Item {
         store: store
         unread: store.threadParent && store.threadParent.thread ? store.threadParent.thread.unread : 0
     }
+
+    Pictures { id: kept; store: store }
 
     // --- calls ---
 
@@ -338,6 +343,7 @@ Item {
             return
         }
         _generation++
+        viewing = null
         closePanel()
         selected = place
         titled = listed || null
@@ -546,10 +552,11 @@ Item {
         })
     }
 
-    function send(timeline, text, replyTo) {
+    // `image` is what the hub made of a picked file, or null.
+    function send(timeline, text, replyTo, image) {
         var entry = {
             request: Date.now().toString(36) + "-" + (++_requests) + "-" + Math.random().toString(36).slice(2, 8),
-            place: timeline.place, text: text, replyTo: replyTo || null,
+            place: timeline.place, text: text, replyTo: replyTo || null, image: image || null,
             // The chat it belongs to, and the message its thread hangs from.
             chat: selectedKey, parent: timeline === thread ? threadParent : null,
             state: "sending", note: "", attempts: 0, due: 0, key: null,
@@ -590,7 +597,7 @@ Item {
         entry.state = "sending"
         entry.attempts++
         _outboxTouched()
-        var action = { type: "send", text: entry.text, reply_to: entry.replyTo, request: entry.request }
+        var action = { type: "send", text: entry.text, reply_to: entry.replyTo, request: entry.request, image: entry.image }
         call("act", [JSON.stringify(entry.place), JSON.stringify(action)], function (r) {
             if (r.ok !== undefined) {
                 entry.state = "sent"
@@ -756,7 +763,7 @@ Item {
             // It may be a chat that was there already, with a draft of its own.
             var to = Logic.key(r.ok)
             if (from && to !== k && to !== selectedKey && drafts[k] && !drafts[to]) {
-                drafts[to] = { text: drafts[k].text, replyTo: null }
+                drafts[to] = Object.assign({}, drafts[k], { replyTo: null })
                 delete drafts[k]
             }
             // Unless the person went elsewhere while it was made.

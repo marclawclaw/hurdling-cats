@@ -297,7 +297,8 @@ function chatRow(x, l, o) {
     var b = badge(l, l.mark.muted)
     var protocol = protocolLabel(x.adapters, l.place.module, l.place.account, l.protocol)
     var preview = x.previews ? clean(c.preview) : ""
-    var draft = k !== o.selected && o.drafts[k] ? clean(o.drafts[k].text).trim() : ""
+    var kept = k !== o.selected && o.drafts[k]
+    var draft = kept ? clean(kept.text).trim() || (kept.image ? "Picture" : "") : ""
     var says = isInvited(l) ? preview || "Invited you" : isEnded(l) ? "Ended" : preview
     var mark = o.failed[k] ? "failed" : draft ? "draft" : isInvited(l) ? "invited" : isEnded(l) ? "ended" : ""
     return {
@@ -595,8 +596,12 @@ function sentLabel(sent, newest) {
 function bodyNote(body) {
     switch (body.type) {
     case "text": return ""
-    case "media": return "Attachment: " + (clean(body.value.name) || "no name") + " (" + clean(body.value.kind) + ")"
-                         + "\nAttachments can't be shown yet."
+    case "media": {
+        var name = clean(body.value.name) || "no name"
+        // One that is too large, or still on its way.
+        return body.value.image ? "Picture" : body.value.kind === "image" ? "Picture not shown: " + name
+                                : "Attachment: " + name + " (" + clean(body.value.kind) + ")\nOnly pictures can be shown here."
+    }
     case "notice": return clean(body.value)
     case "deleted": return "Message deleted"
     case "locked": return "Encrypted. This device can't read it."
@@ -609,9 +614,37 @@ function bodyIcon(body) {
     return { media: "clip", deleted: "trash", locked: "lock" }[body.type] || "info"
 }
 
+// What the sender wrote, with a picture or alone.
+function words(body) {
+    return body.type === "text" ? body.value.plain : body.type === "media" && body.value.caption || ""
+}
+
+function hasPicture(body) {
+    return body.type === "media" && !!body.value.image
+}
+
 function preview(body) {
-    var text = body.type === "text" ? body.value.plain : bodyNote(body)
+    var text = body.type === "text" ? body.value.plain : [bodyNote(body), words(body)].filter(Boolean).join(": ")
     return clean(text).slice(0, 120)
+}
+
+// A message's picture, as Pictures takes it. An edit may bring another one.
+function pictureOf(place, message) {
+    var v = message.body.value
+    return { id: JSON.stringify([key(place), message.key, v.name, v.image.width, v.image.height]), place: place, key: message.key }
+}
+
+// The size to show a picture at: as large as it is, if there is room. One whose size isn't known gets some.
+function fit(size, room) {
+    var known = size.width > 0 && size.height > 0
+    var w = known ? size.width : 240, h = known ? size.height : 160
+    var scale = Math.min(1, room.width / w, room.height / h)
+    return Qt.size(Math.max(24, Math.round(w * scale)), Math.max(24, Math.round(h * scale)))
+}
+
+// The path in the URL of a file that the person picked.
+function path(url) {
+    return decodeURIComponent(String(url).replace(/^file:\/\//, ""))
 }
 
 function plural(n, one, many) {

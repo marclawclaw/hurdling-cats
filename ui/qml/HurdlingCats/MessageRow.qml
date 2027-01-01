@@ -291,13 +291,28 @@ Item {
             }
         }
 
+        Loader {
+            active: Logic.hasPicture(root.body)
+            visible: active
+            Layout.leftMargin: root.gutter
+            sourceComponent: Picture {
+                pictures: root.store.pictures
+                what: root.timeline.place ? Logic.pictureOf(root.timeline.place, root.message) : null
+                size: Qt.size(root.body.value.image.width, root.body.value.image.height)
+                room: Qt.size(Math.max(24, Math.min(360, column.width - root.gutter)), 280)
+                name: Logic.clean(root.body.value.name)
+                clickable: true
+                onClicked: root.store.viewing = { place: root.timeline.place, message: root.message }
+            }
+        }
+
         // Formatted text is shown as its plain form. Nothing from the network is rich text or a link.
         TextEdit {
             objectName: "text"
-            visible: root.body.type === "text"
+            visible: Logic.words(root.body) !== ""
             Layout.fillWidth: true
             Layout.leftMargin: root.gutter
-            text: visible ? Logic.cut(root.body.value.plain) : ""
+            text: Logic.cut(Logic.words(root.body))
             textFormat: TextEdit.PlainText
             wrapMode: TextEdit.Wrap
             readOnly: true
@@ -311,7 +326,7 @@ Item {
         }
 
         Loader {
-            active: !!root.message && !root.notice && root.body.type !== "text"
+            active: !!root.message && !root.notice && root.body.type !== "text" && !Logic.hasPicture(root.body)
             visible: active
             Layout.fillWidth: true
             Layout.leftMargin: root.gutter

@@ -180,6 +180,7 @@ Item {
             var m = row && row.type === "message" && row.message.body.type !== "notice" ? row.message : null
             var may = function (what) { return !!m && m.can.indexOf(what) >= 0 }
             var text = !!m && m.body.type === "text"
+            var words = m ? Logic.words(m.body) : ""
             if (event.modifiers & ~(Qt.KeypadModifier | Qt.ShiftModifier))
                 return
             switch (event.key) {
@@ -190,7 +191,10 @@ Item {
             case Qt.Key_T: if (may("thread")) root.store.openThread(m); break
             case Qt.Key_E: if (may("edit") && text) root.editRequested(m); break
             case Qt.Key_Delete: if (may("delete")) root.deleteRequested(m, root.timeline.place); break
-            case Qt.Key_C: if (text) rowMenus.copy(m.body.value.plain); break
+            case Qt.Key_C: if (words) rowMenus.copy(words); break
+            case Qt.Key_Return:
+            case Qt.Key_Enter:
+            case Qt.Key_Space: if (m && Logic.hasPicture(m.body)) root.store.viewing = { place: root.timeline.place, message: m }; break
             case Qt.Key_Menu: if (m) rowMenus.show(m, currentItem, null); break
             default: return
             }
@@ -229,7 +233,22 @@ Item {
                     width: list.width - 2 * root.margin - root.gutter
                     spacing: 3
                     Timer { running: true; interval: 2000; onTriggered: pending.late = true }
+                    Loader {
+                        readonly property var image: pending.modelData.image
+                        active: !!image
+                        visible: active
+                        Layout.topMargin: 4
+                        sourceComponent: Picture {
+                            pictures: root.store.pictures
+                            what: ({ id: "sending:" + pending.modelData.request, image: parent.image })
+                            size: Qt.size(parent.image.width, parent.image.height)
+                            room: Qt.size(Math.min(360, pending.width), 280)
+                            name: parent.image.name
+                            opacity: 0.6
+                        }
+                    }
                     LogosText {
+                        visible: text !== ""
                         Layout.fillWidth: true
                         Layout.topMargin: 4
                         text: Logic.cut(pending.modelData.text)
