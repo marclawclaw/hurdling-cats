@@ -15,8 +15,10 @@
 //! - `set_mark(place, mark)`: `null`. In a direct chat it marks the person: every chat with them on that
 //!   account has the same mark, and the name is also in `people`
 //! - `set_space_mark(module, account, space, mark)`: `null`
-//! - `people()`: `Vec<Person>`, the ones given a name
+//! - `people()`: `Vec<Person>`, the ones given a name or verified
 //! - `name_person(module, address, name)`: `null`. An empty name takes it away
+//! - `verify_person(module, address, on)`: `null`. `on` says that the person using the app compared the address with its
+//!   owner, and is `NotPossible` unless the adapter's `Info::address_is_key`
 //! - `ui_state()`, `set_ui_state(state)`: a string the UI keeps here, at most `MAX_UI_STATE` bytes. Not
 //!   encrypted, so nothing people wrote belongs in it
 //!
@@ -71,12 +73,15 @@ pub struct ListedSpace {
     pub mark: Mark,
 }
 
-/// Someone given a name by the person using the app, who alone sees it.
+/// What the person using the app, who alone sees it, said of someone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Person {
     pub module: String,
     pub address: String,
+    /// Empty for someone who is only verified.
     pub name: String,
+    /// They compared this address with the person themselves.
+    pub verified: bool,
 }
 
 pub const MAX_UI_STATE: usize = 64 << 10;

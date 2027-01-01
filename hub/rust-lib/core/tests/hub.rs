@@ -529,12 +529,55 @@ fn a_direct_chats_mark_belongs_to_the_person() {
     eventually("both are back", || s.hub().conversations().len() == 18);
     // Another chat with the same person has it all, and the same person elsewhere has none of it.
     assert_eq!(find(&s, "direct").mark, Mark { pinned: true, muted: false, name: Some("Al".into()) });
-    assert_eq!(s.hub().people(), [Person { module: A.into(), address: "@alice:mock".into(), name: "Al".into() }]);
+    assert_eq!(s.hub().people(), [Person { module: A.into(), address: "@alice:mock".into(), name: "Al".into(), verified: false }]);
     assert!(s.hub().conversations().iter().all(|l| l.place.module == A || l.mark == Mark::default()));
     s.hub().name_person(A, "@alice:mock", "").unwrap();
     assert_eq!(find(&s, "direct").mark, Mark { pinned: true, ..Mark::default() });
     assert!(s.hub().people().is_empty());
     assert_eq!(s.hub().name_person("other", "x", "y").unwrap_err().code, Code::NotFound);
+}
+
+#[test]
+fn a_verified_person_is_known_by_address_alone() {
+    let mut s = Setup::connected();
+    s.b.mock().unwrap().configure(Config { address_is_key: false, ..Config::default() });
+    eventually("not keys", || s.hub().adapters().iter().any(|a| a.module == B && !a.info.address_is_key));
+    let person = |address: &str, name: &str, verified| Person { module: A.into(), address: address.into(), name: name.into(), verified };
+    s.hub().name_person(A, "@alice:mock", "Al").unwrap();
+    s.hub().name_person(A, "@al2:mock", "Al").unwrap();
+    s.hub().verify_person(A, "@alice:mock", true).unwrap();
+    s.hub().verify_person(A, "@bob:mock", true).unwrap();
+    assert_eq!(s.hub().verify_person(B, "@alice:mock", true).unwrap_err().code, Code::NotPossible);
+    assert_eq!(s.hub().verify_person(A, "", true).unwrap_err().code, Code::Invalid);
+    assert_eq!(s.hub().verify_person("other", "x", true).unwrap_err().code, Code::NotFound);
+    s.restart();
+    // The same name at another address, and the same address elsewhere, are somebody else.
+    let all = [person("@al2:mock", "Al", false), person("@alice:mock", "Al", true), person("@bob:mock", "", true)];
+    assert_eq!(s.hub().people(), all);
+
+    s.hub().name_person(A, "@alice:mock", "").unwrap();
+    s.hub().verify_person(A, "@bob:mock", false).unwrap();
+    assert_eq!(s.hub().people(), [person("@al2:mock", "Al", false), person("@alice:mock", "", true)]);
+}
+
+/// Written by the version before there were verified people.
+#[test]
+fn an_older_file_still_loads() {
+    let mut s = Setup::connected();
+    s.hub().name_person(A, "@alice:mock", "Al").unwrap();
+    s.hub = None;
+    let file = s.dir.join("hub.json");
+    let mut saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(saved.as_object_mut().unwrap().remove("verified").is_some());
+    for module in [A, B] {
+        assert!(saved["adapters"][module].as_object_mut().unwrap().remove("address_is_key").is_some());
+    }
+    std::fs::write(&file, saved.to_string()).unwrap();
+    s.a.crash();
+    s.restart();
+    let adapter = s.hub().adapters().remove(0);
+    assert_eq!((adapter.info.protocol.as_str(), adapter.info.address_is_key), ("Aa", false));
+    assert_eq!(s.hub().people().len(), 1);
 }
 
 #[test]

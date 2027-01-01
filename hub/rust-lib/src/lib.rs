@@ -43,6 +43,7 @@ pub trait HurdlingCatsModule: Send + Sync + 'static {
     fn set_space_mark(&self, module: String, account: String, space: String, mark: String) -> String;
     fn people(&self) -> String;
     fn name_person(&self, module: String, address: String, name: String) -> String;
+    fn verify_person(&self, module: String, address: String, on: bool) -> String;
     fn ui_state(&self) -> String;
     fn set_ui_state(&self, state: String) -> String;
     fn on_context_ready(&self, _ctx: &RustModuleContext) {}
@@ -171,6 +172,10 @@ impl HurdlingCatsModule for Module {
 
     fn name_person(&self, module: String, address: String, name: String) -> String {
         self.answer(|h| h.name_person(&module, &address, &name))
+    }
+
+    fn verify_person(&self, module: String, address: String, on: bool) -> String {
+        self.answer(|h| h.verify_person(&module, &address, on))
     }
 
     fn ui_state(&self) -> String {

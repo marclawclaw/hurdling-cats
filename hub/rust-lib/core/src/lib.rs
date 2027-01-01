@@ -12,7 +12,7 @@ use hurdling_cats_interface::hub::*;
 use hurdling_cats_interface::{Message, Older, Sender, Window, check};
 use link::{Link, View};
 use std::any::Any;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -361,20 +361,34 @@ impl Hub {
     }
 
     pub fn people(&self) -> Vec<Person> {
-        let people = lock(&self.0.state).saved.people.clone();
-        let of = |(module, names): (String, BTreeMap<String, String>)| {
-            names.into_iter().map(move |(address, name)| Person { module: module.clone(), address, name })
+        let state = lock(&self.0.state);
+        let Saved { people, verified, .. } = &state.saved;
+        let named = people.iter().flat_map(|(module, names)| names.keys().map(move |address| (module, address)));
+        let compared = verified.iter().flat_map(|(module, addresses)| addresses.iter().map(move |address| (module, address)));
+        let all: BTreeSet<_> = named.chain(compared).collect();
+        let person = |(module, address): (&String, &String)| Person {
+            module: module.clone(),
+            address: address.clone(),
+            name: people.get(module).and_then(|p| p.get(address)).cloned().unwrap_or_default(),
+            verified: verified.get(module).is_some_and(|v| v.contains(address)),
         };
-        people.into_iter().flat_map(of).collect()
+        all.into_iter().map(person).collect()
     }
 
     pub fn name_person(&self, module: &str, address: &str, name: &str) -> Result<()> {
         self.link(module)?;
-        if address.is_empty() || address.len() > MAX_ADDRESS {
-            return Err(Error::new(Code::Invalid, "not an address"));
-        }
+        plausible(address)?;
         let name = checked(Mark { name: Some(name.into()), ..Mark::default() })?.name;
         self.save(|s| s.name(module, address, name))
+    }
+
+    pub fn verify_person(&self, module: &str, address: &str, on: bool) -> Result<()> {
+        let link = self.link(module)?;
+        plausible(address)?;
+        if on && !link.view().info.address_is_key {
+            return Err(Error::new(Code::NotPossible, "an address doesn't prove who it is here"));
+        }
+        self.save(|s| s.verify(module, address, on))
     }
 
     pub fn ui_state(&self) -> String {
@@ -397,6 +411,13 @@ impl Hub {
 
 fn place(module: &str, account: &str, conversation: &str) -> Place {
     Place { module: module.into(), account: account.into(), conversation: conversation.into() }
+}
+
+fn plausible(address: &str) -> Result<()> {
+    if address.is_empty() || address.len() > MAX_ADDRESS {
+        return Err(Error::new(Code::Invalid, "not an address"));
+    }
+    Ok(())
 }
 
 fn put(marks: &mut BTreeMap<Place, Mark>, at: Place, mark: Mark) {
@@ -433,6 +454,16 @@ impl Saved {
             None => drop(people.remove(address)),
         }
         self.people.retain(|_, people| !people.is_empty());
+    }
+
+    fn verify(&mut self, module: &str, address: &str, on: bool) {
+        let verified = self.verified.entry(module.into()).or_default();
+        if on {
+            verified.insert(address.into())
+        } else {
+            verified.remove(address)
+        };
+        self.verified.retain(|_, verified| !verified.is_empty());
     }
 }
 

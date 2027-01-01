@@ -23,6 +23,9 @@ pub struct Saved {
     /// By module, then address.
     #[serde(default)]
     pub people: BTreeMap<String, BTreeMap<String, String>>,
+    /// Addresses that were compared with their owners, by module.
+    #[serde(default)]
+    pub verified: BTreeMap<String, BTreeSet<String>>,
     #[serde(default)]
     pub ui_state: String,
     /// Marked unread, where the protocol can't remember that.
