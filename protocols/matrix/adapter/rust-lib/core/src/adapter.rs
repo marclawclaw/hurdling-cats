@@ -580,7 +580,7 @@ impl Provider for Adapter {
             name: None,
             state,
             new_groups: Invites::Addresses,
-            sends_images: false,
+            sends_images: true,
         };
         Ok(match &self.inner.state.lock().unwrap().phase {
             Phase::Empty => vec![],
@@ -608,6 +608,10 @@ impl Provider for Adapter {
 
     fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window> {
         self.session(account)?.window(conversation, before, limit)
+    }
+
+    fn image(&self, account: &str, conversation: &str, key: &str) -> Result<String> {
+        self.session(account)?.image(conversation, key)
     }
 
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>> {

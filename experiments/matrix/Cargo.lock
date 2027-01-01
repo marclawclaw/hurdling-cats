@@ -1324,6 +1324,7 @@ dependencies = [
 name = "hurdling-cats-matrix"
 version = "0.0.1"
 dependencies = [
+ "base64 0.23.1",
  "eyeball-im",
  "futures-util",
  "hurdling-cats-interface",

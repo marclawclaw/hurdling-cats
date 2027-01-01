@@ -9,14 +9,17 @@ use crate::{
     translate::{self, Keys, Rights},
     verify::Current,
 };
+use base64::{Engine as _, prelude::BASE64_STANDARD};
 use eyeball_im::Vector;
 use futures_util::{StreamExt as _, stream};
 use matrix_sdk::{
     Client, EncryptionState, Room, RoomDisplayName, RoomMemberships, RoomState, SessionChange,
+    attachment::{AttachmentConfig, AttachmentInfo, BaseImageInfo},
     deserialized_responses::MemberEvent,
     encryption::VerificationState,
+    media::{MediaFormat, MediaRequestParameters, MediaRetentionPolicy},
     ruma::{
-        EventId, MatrixToUri, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, RoomOrAliasId, UserId,
+        EventId, MatrixToUri, MxcUri, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, RoomOrAliasId, UserId,
         api::{
             client::{
                 device::get_device,
@@ -30,13 +33,18 @@ use matrix_sdk::{
             receipt::ReceiptThread,
             relation::{RelationType, Thread as InThread},
             room::{
+                MediaSource,
                 encryption::RoomEncryptionEventContent,
                 member::MembershipState,
-                message::{AddMentions, ForwardThread, Relation, ReplacementMetadata, ReplyMetadata, RoomMessageEventContent},
+                message::{
+                    AddMentions, ForwardThread, Relation, ReplacementMetadata, ReplyMetadata, RoomMessageEventContent,
+                    TextMessageEventContent,
+                },
             },
         },
         matrix_uri::MatrixId,
     },
+    send_queue::SendHandle,
 };
 use matrix_sdk_base::serde_helpers::{extract_relation, extract_thread_root};
 use matrix_sdk_ui::{
@@ -66,7 +74,7 @@ use tokio::{
 const LOCAL: Duration = Duration::from_secs(2);
 /// How long `window` waits for a timeline to open before it answers from the cache.
 const OPENING: Duration = Duration::from_secs(1);
-/// For the five calls that wait for the server. The hub gives up after a minute.
+/// For the calls that wait for the server. The hub gives up after a minute.
 pub(crate) const REMOTE: Duration = Duration::from_secs(55);
 const RETRY: Duration = Duration::from_secs(10);
 const PAGE: u16 = 50;
@@ -245,6 +253,54 @@ impl Chat {
     }
 }
 
+/// A picture to send, as the SDK takes it.
+struct Attachment {
+    name: String,
+    mime: String,
+    info: BaseImageInfo,
+    data: Vec<u8>,
+}
+
+impl Attachment {
+    fn new(image: NewImage) -> Result<Self> {
+        let invalid = |why: &str| Error::new(Code::Invalid, why);
+        let data = BASE64_STANDARD.decode(image.data).map_err(|_| invalid("The picture is damaged."))?;
+        if data.len() > MAX_IMAGE {
+            return Err(invalid("The picture is too large."));
+        }
+        let info = BaseImageInfo {
+            width: Some(image.width.into()),
+            height: Some(image.height.into()),
+            size: data.len().try_into().ok(),
+            ..Default::default()
+        };
+        Ok(Self { name: image.name, mime: image.mime, info, data })
+    }
+
+    /// Has the room's queue upload it and then send it, with the text, relation and mentions of `content`.
+    async fn send(self, room: &Room, content: RoomMessageEventContent) -> Result<SendHandle> {
+        let mime = self.mime.parse().map_err(|_| Error::new(Code::Invalid, "That kind of picture can't be sent."))?;
+        let mut relation = serde_json::to_value(&content).map_err(failed)?;
+        let relation = relation.as_object_mut().and_then(|c| c.remove_entry("m.relates_to"));
+        let config = AttachmentConfig {
+            info: Some(AttachmentInfo::Image(self.info)),
+            caption: Some(content.body()).filter(|t| !t.trim().is_empty()).map(TextMessageEventContent::plain),
+            mentions: content.mentions.clone(),
+            // Not as `reply`, for which the SDK may have to ask the server for that message first.
+            extra_content: relation.map(|r| [r].into_iter().collect()),
+            ..Default::default()
+        };
+        room.send_queue().send_attachment(self.name, mime, self.data, config).await.map_err(failed)
+    }
+}
+
+fn address(file: &MediaSource) -> &MxcUri {
+    match file {
+        MediaSource::Plain(uri) => uri,
+        MediaSource::Encrypted(file) => &file.url,
+    }
+}
+
 fn failed(e: impl std::fmt::Display) -> Error {
     Error::new(Code::Failed, e.to_string())
 }
@@ -300,6 +356,8 @@ impl Session {
             tasks: Mutex::new(Some(vec![])),
             client,
         });
+        // By default pictures would be kept without end. This keeps 400 MiB, for 60 days after they were last shown.
+        let _ = s.client.media().set_media_retention_policy(MediaRetentionPolicy::new()).await;
         s.hear_verification_requests();
         // Subscribed before the first reading, so nothing falls between them.
         let (rooms, sessions) = (s.client.room_info_notable_update_receiver(), s.client.subscribe_to_session_changes());
@@ -378,7 +436,7 @@ impl Session {
             name: self.name.lock().unwrap().clone(),
             state,
             new_groups: Invites::Addresses,
-            sends_images: false,
+            sends_images: true,
         }
     }
 
@@ -639,6 +697,42 @@ impl Session {
         Some(Window { messages, older: Older::More, read_to: None })
     }
 
+    pub fn image(self: &Arc<Self>, conversation: &str, key: &str) -> Result<String> {
+        let nothing = || Error::new(Code::NotFound, "no such message");
+        if self.joinable(conversation).is_some() {
+            return Err(nothing());
+        }
+        let (at, room, _) = self.find(conversation)?;
+        if room.state() == RoomState::Invited {
+            return Err(nothing());
+        }
+        let chat = self.chat_within(&at, &room, REMOTE)?;
+        let find = |view: &View| {
+            let item = view.get(key)?;
+            let ev = item.as_event().expect("found by its key");
+            let (file, _) = translate::picture(ev.content()).ok_or_else(|| impossible("This message has no picture."))?;
+            Ok((file, ev.event_id().is_none()))
+        };
+        self.remote(async {
+            loop {
+                let (source, sending) = find(&chat.view.lock().unwrap())?;
+                let moved = |v: &View| !matches!(find(v), Ok((file, _)) if address(&file) == address(&source));
+                let file = MediaRequestParameters { source: source.clone(), format: MediaFormat::File };
+                match self.client.media().get_media_content(&file, true).await {
+                    Ok(data) if data.len() > MAX_IMAGE => return Err(impossible("This picture is too large.")),
+                    Ok(data) => return Ok(BASE64_STANDARD.encode(data)),
+                    // Once uploaded, the file has another address. The message says so a moment after the store.
+                    Err(_) if sending && timeout(LOCAL, chat.until(moved)).await.is_ok() => {}
+                    Err(e @ matrix_sdk::Error::Http(_)) => {
+                        let code = if e.client_api_error_kind().is_some() { Code::Failed } else { Code::Unavailable };
+                        return Err(Error::new(code, server_error(e)));
+                    }
+                    Err(e) => return Err(failed(e)),
+                }
+            }
+        })
+    }
+
     /// Where the newest message that was read is: the latest place anyone knows of.
     fn read_to(&self, at: &At, room: &Room, view: &View, receipt: Option<OwnedEventId>) -> Option<usize> {
         let here = self.read.lock().unwrap().get(at).map(|r| r.event.clone());
@@ -684,18 +778,13 @@ impl Session {
             }
         };
         match action {
-            Action::Send { image: Some(_), .. } => return Err(impossible("Pictures can't be sent yet.")),
-            Action::Send { text, reply_to, request, image: None } => {
-                if text.trim().is_empty() {
+            Action::Send { text, reply_to, request, image } => {
+                if text.trim().is_empty() && image.is_none() {
                     return Err(Error::new(Code::Invalid, "The message is empty."));
                 }
                 let reply_to = reply_to.map(|key| find(&key)).transpose()?;
-                let asked = (at.clone(), request);
-                return self.local(async {
-                    let mut requests = self.requests.lock().await;
-                    if let Some(key) = requests.get(&asked) {
-                        return Ok(Some(key.clone()));
-                    }
+                let image = image.map(Attachment::new).transpose()?;
+                let compose = || {
                     if !row.rights.write {
                         return Err(impossible("You can't write here."));
                     }
@@ -713,12 +802,28 @@ impl Session {
                             chat.view.lock().unwrap().rows().filter_map(|(_, e)| e.event_id()).next_back().unwrap_or(root).to_owned();
                         content.relates_to = Some(Relation::Thread(InThread::plain(root.clone(), newest)));
                     }
-                    let key = chat.timeline.send(content.into()).await.map_err(failed)?.transaction_id().to_string();
+                    Ok(content)
+                };
+                let content = compose();
+                let (s, asked) = (self.clone(), (at.clone(), request));
+                // On its own, so that the request is noted even if this call can't wait for it.
+                let sending = self.spawn(async move {
+                    let mut requests = s.requests.lock().await;
+                    if let Some(key) = requests.get(&asked) {
+                        return Ok(Some(key.clone()));
+                    }
+                    let content = content?;
+                    let sent = match image {
+                        Some(image) => image.send(&room, content).await?,
+                        None => chat.timeline.send(content.into()).await.map_err(failed)?,
+                    };
+                    let key = sent.transaction_id().to_string();
                     requests.insert(asked, key.clone());
                     drop(requests);
-                    chat.until(|v| v.position(&key).is_some()).await;
+                    let _ = timeout(LOCAL, chat.until(|v| v.position(&key).is_some())).await;
                     Ok(Some(key))
                 });
+                return self.local(async { sending.await.map_err(failed)? });
             }
             Action::Retry { key } => {
                 let item = find(&key)?;
@@ -1070,10 +1175,18 @@ impl Session {
         self.spawn(async move {
             while let Some(diffs) = changes.next().await {
                 let Some(watched) = watched.upgrade() else { return };
+                let mut deleted = Vec::new();
                 {
                     let mut view = watched.view.lock().unwrap();
                     for diff in diffs {
                         use eyeball_im::VectorDiff::*;
+                        if let Set { index, value } = &diff
+                            && value.as_event().is_some_and(|e| e.content().is_redacted())
+                            && let Some((file, _)) =
+                                view.items.get(*index).and_then(|i| i.as_event()).and_then(|e| translate::picture(e.content()))
+                        {
+                            deleted.push(file);
+                        }
                         match &diff {
                             Append { values } | Reset { values } => values.iter().for_each(|i| view.keys.learn(i)),
                             PushFront { value } | PushBack { value } | Insert { value, .. } | Set { value, .. } => view.keys.learn(value),
@@ -1081,6 +1194,9 @@ impl Session {
                         }
                         diff.apply(&mut view.items);
                     }
+                }
+                for file in deleted {
+                    let _ = s.client.media().remove_media_content_for_uri(address(&file)).await;
                 }
                 watched.moved.send_replace(());
                 s.complete_quotes(&watched);
