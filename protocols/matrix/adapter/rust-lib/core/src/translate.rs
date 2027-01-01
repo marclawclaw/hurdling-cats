@@ -1,7 +1,10 @@
 //! The Matrix SDK's timeline to the common model.
 
-use crate::interface::*;
-use matrix_sdk::ruma::{EventId, OwnedEventId, UserId, events::room::message::MessageType};
+use crate::interface::{contract::MAX_IMAGE, *};
+use matrix_sdk::ruma::{
+    EventId, OwnedEventId, UInt, UserId,
+    events::room::{MediaSource, message::MessageType},
+};
 use matrix_sdk_ui::timeline::{
     EventSendState, EventTimelineItem, MembershipChange, MsgLikeKind, Profile, TimelineDetails, TimelineItem, TimelineItemContent,
 };
@@ -158,15 +161,20 @@ pub(crate) fn body(content: &TimelineItemContent) -> (Body, bool) {
     let body = match content {
         TimelineItemContent::MsgLike(m) => match &m.kind {
             MsgLikeKind::Message(m) => {
-                let media = |kind: &str| Body::Media { kind: kind.into(), name: m.body().into(), media: String::new() };
+                let media = |kind: &str, name: &str, caption: Option<&str>| Body::Media {
+                    kind: kind.into(),
+                    name: name.into(),
+                    caption: caption.filter(|c| !c.trim().is_empty()).map(Into::into),
+                    image: picture(content).map(|p| p.1),
+                };
                 let body = match m.msgtype() {
                     MessageType::Text(t) => Body::Text { plain: t.body.clone(), html: t.formatted.as_ref().map(|f| f.body.clone()) },
                     MessageType::Notice(t) => Body::text(&t.body),
                     MessageType::Emote(t) => Body::Notice(t.body.clone()),
-                    MessageType::Image(_) => media("image"),
-                    MessageType::Video(_) => media("video"),
-                    MessageType::Audio(_) => media("audio"),
-                    MessageType::File(_) => media("file"),
+                    MessageType::Image(m) => media("image", m.filename(), m.caption()),
+                    MessageType::Video(m) => media("video", m.filename(), m.caption()),
+                    MessageType::Audio(m) => media("audio", m.filename(), m.caption()),
+                    MessageType::File(m) => media("file", m.filename(), m.caption()),
                     MessageType::Location(l) => Body::Unsupported(format!("a location: {}", l.body)),
                     MessageType::VerificationRequest(_) => unsupported("a request to verify a device"),
                     other => Body::Unsupported(format!("{}: {}", other.msgtype(), other.body())),
@@ -175,7 +183,9 @@ pub(crate) fn body(content: &TimelineItemContent) -> (Body, bool) {
             }
             MsgLikeKind::Redacted => Body::Deleted,
             MsgLikeKind::UnableToDecrypt(_) => Body::Locked,
-            MsgLikeKind::Sticker(s) => Body::Media { kind: "sticker".into(), name: s.content().body.clone(), media: String::new() },
+            MsgLikeKind::Sticker(s) => {
+                Body::Media { kind: "sticker".into(), name: s.content().body.clone(), caption: None, image: picture(content).map(|p| p.1) }
+            }
             MsgLikeKind::Poll(_) => unsupported("a poll"),
             MsgLikeKind::LiveLocation(_) => unsupported("a live location"),
             MsgLikeKind::Other(_) => unsupported("a custom event"),
@@ -191,6 +201,24 @@ pub(crate) fn body(content: &TimelineItemContent) -> (Body, bool) {
         TimelineItemContent::FailedToParseState { event_type, .. } => Body::Unsupported(event_type.to_string()),
     };
     (body, false)
+}
+
+/// Where the file of a message's picture is, and the picture's size. `None` too if the sender says it is too large.
+pub fn picture(content: &TimelineItemContent) -> Option<(MediaSource, Size)> {
+    let TimelineItemContent::MsgLike(m) = content else { return None };
+    let (source, info) = match &m.kind {
+        MsgLikeKind::Message(m) => match m.msgtype() {
+            MessageType::Image(i) => (i.source.clone(), i.info.as_deref()),
+            _ => return None,
+        },
+        MsgLikeKind::Sticker(s) => (s.content().source.clone().into(), Some(&s.content().info)),
+        _ => return None,
+    };
+    if info.and_then(|i| i.size).is_some_and(|size| u64::from(size) > MAX_IMAGE as u64) {
+        return None;
+    }
+    let pixels = |n: Option<UInt>| n.and_then(|n| n.try_into().ok()).unwrap_or(0);
+    Some((source, Size { width: pixels(info.and_then(|i| i.width)), height: pixels(info.and_then(|i| i.height)) }))
 }
 
 fn membership(change: Option<MembershipChange>) -> &'static str {
@@ -231,7 +259,7 @@ fn setting(event_type: &str) -> String {
 pub fn preview(content: &TimelineItemContent) -> Option<String> {
     let line = match body(content).0 {
         Body::Text { plain, .. } => plain,
-        Body::Media { kind, name, .. } => format!("{kind}: {name}"),
+        Body::Media { kind, name, caption, .. } => format!("{kind}: {}", caption.unwrap_or(name)),
         Body::Notice(what) | Body::Unsupported(what) => what,
         Body::Deleted => "Message deleted".into(),
         Body::Locked => return None,

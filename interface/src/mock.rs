@@ -6,12 +6,17 @@
 //! and `lobby` (not joined).
 
 use crate::contract::*;
-use crate::{Body, Can, Message, Older, Quote, Reaction, Sender, Sent, Thread, Window};
+use crate::{Body, Can, Message, Older, Quote, Reaction, Sender, Sent, Size, Thread, Window};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const ACCOUNT: &str = "main";
+
+/// A cat's head, as a PNG in base64.
+const CAT: &str = "iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAAnElEQVR42u3YMQqAMAwF0ByngyfS83hLj+Hk5FDooFDSn3xNIZBN8/soklLl3L\
+    dQJQnyA5WywMvoe0WfWAvT6HvnBLVEwDTaOyHokThkAnoFSGy5lqf+IEuBIJKmbxL483TcFdMcYpvkMw1xDv0Meodex1qrs3DnnQRRQbEGI8lE\
+    OVwTlINx8rMs4mlvNHFvriSKw1Xa0ZE/G9R1A+LXKqnwaWYkAAAAAElFTkSuQmCC";
 
 /// What tells one mock from another.
 #[derive(Clone, Debug)]
@@ -98,6 +103,8 @@ struct Row {
     edited: bool,
     reactions: Vec<Reaction>,
     sent: Option<Sent>,
+    /// The file of its picture, in base64. `None` is `CAT`.
+    image: Option<String>,
 }
 
 impl Default for Mock {
@@ -234,6 +241,7 @@ impl State {
             reply_to: None,
             edited: false,
             reactions: Vec::new(),
+            image: None,
         }
     }
 
@@ -328,14 +336,24 @@ impl State {
         };
         let c = &self.conversations[at];
         match action {
-            Action::Send { text, reply_to, request } => {
+            Action::Send { text, reply_to, request, image } => {
                 if !joined {
                     return Err(not_possible());
                 }
                 if let Some(key) = &reply_to {
                     find(c, key, Some(Can::Reply))?;
                 }
-                let mut row = self.row(None, Body::text(text));
+                let body = match &image {
+                    Some(i) => Body::Media {
+                        kind: "image".into(),
+                        name: i.name.clone(),
+                        caption: Some(text).filter(|t| !t.is_empty()),
+                        image: Some(Size { width: i.width, height: i.height }),
+                    },
+                    None => Body::text(text),
+                };
+                let mut row = self.row(None, body);
+                row.image = image.map(|i| i.data);
                 row.reply_to = reply_to;
                 row.sent = Some(self.outcome());
                 let key = row.key.clone();
@@ -461,6 +479,7 @@ impl Provider for Mock {
             name: Some("Me".into()),
             state: AccountState::Online,
             new_groups: s.config.invites,
+            sends_images: true,
         }])
     }
 
@@ -534,6 +553,15 @@ impl Provider for Mock {
         let shown = &c.rows[start..end];
         let read_to = read.filter(|read| shown.iter().any(|r| r.key == read.key)).map(|r| r.key.clone());
         Ok(Window { messages: shown.iter().map(|r| s.message(c, r)).collect(), older, read_to })
+    }
+
+    fn image(&self, account: &str, conversation: &str, key: &str) -> Result<String> {
+        let s = self.answer();
+        let row = s.conv(account, conversation)?.rows.iter().find(|r| r.key == key).ok_or_else(|| not_found("message"))?;
+        match row.body {
+            Body::Media { image: Some(_), .. } => Ok(row.image.clone().unwrap_or_else(|| CAT.into())),
+            _ => Err(not_possible()),
+        }
     }
 
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>> {
@@ -727,7 +755,7 @@ fn seed(config: Config) -> State {
     for body in [
         Body::Notice("Bob joined".into()),
         Body::Text { plain: "bold".into(), html: Some("<b>bold</b>".into()) },
-        Body::Media { kind: "image/png".into(), name: "cat.png".into(), media: "mock:cat".into() },
+        Body::Media { kind: "image".into(), name: "cat.png".into(), caption: None, image: Some(Size { width: 48, height: 32 }) },
         Body::Deleted,
         Body::Locked,
         Body::Unsupported("a poll".into()),

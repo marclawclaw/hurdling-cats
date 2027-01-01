@@ -389,8 +389,9 @@ Rectangle {
             Heading { text: "Good to know" }
             Note {
                 objectName: "limits"
-                text: "Messages from before linking stay on your phone. Pictures and files show as their names only; stories and "
-                      + "calls don't show. Disappearing messages are deleted here on time while the adapter runs, or else when it next starts."
+                text: "Messages from before linking stay on your phone. Pictures are kept here with the chat, encrypted. "
+                      + "Videos and other files show as their names only; stories and calls don't show. Disappearing messages are deleted "
+                      + "here on time while the adapter runs, or else when it next starts."
             }
             Note {
                 objectName: "licence"

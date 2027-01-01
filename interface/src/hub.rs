@@ -12,6 +12,8 @@
 //! - `open_chat(module, account, address)`, `create_group(module, account, name)`: `Place`
 //! - `invite(place, addresses)`: as in the contract, with a JSON list of at least one address
 //! - `threads(place)`: as in the contract
+//! - `image(place, key)`: the message's picture as a data URL, in a format and size that Basecamp shows
+//! - `open_image(path)`: `contract::NewImage`, made from a file that the person picked, for the `image` of a `Send`
 //! - `set_mark(place, mark)`: `null`. In a direct chat it marks the person: every chat with them on that
 //!   account has the same mark, and the name is also in `people`
 //! - `set_space_mark(module, account, space, mark)`: `null`

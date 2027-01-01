@@ -283,7 +283,7 @@ fn open(fake: &Arc<Fake>, dir: &std::path::Path) -> (Adapter, Arc<Heard>) {
 }
 
 fn say(text: &str, request: &str) -> Action {
-    Action::Send { text: text.into(), reply_to: None, request: request.into() }
+    Action::Send { text: text.into(), reply_to: None, request: request.into(), image: None }
 }
 
 fn find(a: &Adapter, conversation: &str) -> Conversation {

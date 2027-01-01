@@ -11,7 +11,7 @@ fn all(mock: &Mock, conversation: &str) -> Vec<Message> {
 }
 
 fn send(mock: &Mock, request: &str) -> String {
-    let action = Action::Send { text: "hi".into(), reply_to: None, request: request.into() };
+    let action = Action::Send { text: "hi".into(), reply_to: None, request: request.into(), image: None };
     mock.act(ACCOUNT, "direct", action).unwrap().unwrap()
 }
 

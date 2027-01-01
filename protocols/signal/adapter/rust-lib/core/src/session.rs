@@ -6,8 +6,9 @@ use crate::{
     chats::{Chats, Job, Row, now_ms},
     interface::{contract::*, *},
     network::{Line, Trouble},
-    translate::{self, Event, Name, Quoted, chat_id},
+    translate::{self, Event, Name, Part, Picture, Quoted, chat_id},
 };
+use base64::{Engine as _, prelude::BASE64_STANDARD as BASE64};
 use futures_util::StreamExt as _;
 use presage::{
     libsignal_service::{
@@ -25,7 +26,7 @@ use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     future::pending,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc as blocking},
     time::Duration,
 };
 use tokio::{
@@ -36,6 +37,8 @@ use tokio::{
 /// How long sending may take, and how much longer for each member of a group, as each is sent their own.
 const SEND: Duration = Duration::from_secs(90);
 const SEND_EACH: Duration = Duration::from_secs(5);
+/// How many bytes of a file go through a slow line in a second.
+const SLOW: u64 = 16 << 10;
 /// How often the phone is asked for its contacts until it answers. It may be off.
 const ASK: Duration = Duration::from_secs(300);
 const RETRY: Duration = Duration::from_secs(5);
@@ -61,6 +64,8 @@ pub struct Me {
     pub device: Option<String>,
 }
 
+pub type Fetched = std::result::Result<(), Trouble>;
+
 pub struct Session {
     pub me: Me,
     chats: Chats,
@@ -70,6 +75,8 @@ pub struct Session {
     read_receipts: Mutex<bool>,
     /// The message each `Send` request made. Held while sending, so a repeated request waits for the first.
     requests: Mutex<HashMap<(String, String), String>>,
+    /// Who waits for a picture that is being downloaded, by its row.
+    fetching: Mutex<HashMap<i64, Vec<blocking::Sender<Fetched>>>>,
     queued: Notify,
     expiring: Notify,
     /// Contact lists the phone sent, and whether each has them all. Fetched one after the other.
@@ -142,7 +149,6 @@ impl Session {
         let phone: String = account.phone_number.to_string().chars().filter(|c| c.is_ascii_digit() || *c == '+').collect();
         let me =
             Me { id: ServiceId::from(account.service_ids.aci()).service_id_string(), phone, device: account.device_name().map(Into::into) };
-        chats.expire().map_err(|e| e.message)?;
         let s = Arc::new(Self {
             me,
             chats,
@@ -151,6 +157,7 @@ impl Session {
             people: Mutex::default(),
             read_receipts: Mutex::new(false),
             requests: Mutex::default(),
+            fetching: Mutex::default(),
             queued: Notify::new(),
             expiring: Notify::new(),
             lists: Mutex::default(),
@@ -158,6 +165,8 @@ impl Session {
         });
         s.read_people(store).await;
         s.take_leftovers(store).await;
+        // Not before, or a message whose time ran out meanwhile would come back from presage's store as a new one.
+        s.chats.expire().map_err(|e| e.message)?;
         Ok(s)
     }
 
@@ -190,6 +199,7 @@ impl Session {
             name: self.people.lock().unwrap().name(&self.me.id),
             state,
             new_groups: Invites::None,
+            sends_images: true,
         }
     }
 
@@ -299,6 +309,17 @@ impl Session {
         }
     }
 
+    /// The row of a message with a picture, and its file if that is here.
+    pub fn picture(&self, chat: &str, key: &str) -> Result<(i64, Option<Vec<u8>>)> {
+        self.state(chat)?;
+        let row = self.row(chat, key)?;
+        if !matches!(row.body, Body::Media { image: Some(_), .. }) {
+            return Err(impossible("This message has no picture that can be shown here."));
+        }
+        let picture = self.chats.picture(row.id)?.ok_or_else(|| not_found("no such message"))?;
+        Ok((row.id, picture.file))
+    }
+
     pub fn act(&self, chat: &str, action: Action) -> Result<Option<String>> {
         let state = self.state(chat)?;
         let allowed = |key: &str, wanted: Can| {
@@ -311,8 +332,14 @@ impl Session {
         };
         let not_empty = |text: &str| if text.trim().is_empty() { Err(invalid("The message is empty.")) } else { Ok(()) };
         match action {
-            Action::Send { text, reply_to, request } => {
-                not_empty(&text)?;
+            Action::Send { text, reply_to, request, image } => {
+                let picture = image.map(picture).transpose()?;
+                let parts = if picture.is_some() && text.trim().is_empty() {
+                    vec![]
+                } else {
+                    not_empty(&text)?;
+                    vec![Body::text(text).into()]
+                };
                 let mut requests = self.requests.lock().unwrap();
                 let at = (chat.to_owned(), request);
                 if let Some(key) = requests.get(&at) {
@@ -324,7 +351,7 @@ impl Session {
                     .transpose()?
                     .map(|r| Quoted { text: Some(translate::preview(&r.body)), name: r.name });
                 self.chats.show(chat, self.people.lock().unwrap().groups.get(chat).map(|g| g.key))?;
-                let ts = self.chats.say(chat, &self.me.id, text, quote)?;
+                let ts = self.chats.say(chat, &self.me.id, parts.into_iter().chain(picture).collect(), quote)?;
                 let key = key(&Name { author: self.me.id.clone(), ts }, 0);
                 requests.insert(at, key.clone());
                 drop(requests);
@@ -600,8 +627,8 @@ impl Session {
                 && outsider
                 && new.news
             {
-                new.bodies
-                    .insert(0, Body::Notice("The next message is from someone who isn't in this group, as far as is known here.".into()));
+                let who = "The next message is from someone who isn't in this group, as far as is known here.";
+                new.parts.insert(0, Body::Notice(who.into()).into());
             }
         }
         let mut chats: Vec<String> = Vec::new();
@@ -666,9 +693,9 @@ impl Session {
         let from = from.service_id_string();
         let new = translate::New {
             name: Name { author: from.clone(), ts: now_ms() },
-            bodies: vec![Body::Notice(
-                "A message between you couldn't be decrypted. It may have been in a group. Ask for it again.".into(),
-            )],
+            parts: vec![
+                Body::Notice("A message between you couldn't be decrypted. It may have been in a group. Ask for it again.".into()).into(),
+            ],
             quote: None,
             mentions_me: false,
             expire: None,
@@ -694,7 +721,7 @@ impl Session {
                 _ => now_ms(),
             };
             let done = match &to {
-                Some(to) => timeout(self.patience(&chat), self.carry_out(line, store, to, &chat, &job, ts))
+                Some(to) => timeout(self.patience(&chat, &job), self.carry_out(line, store, to, &chat, &job, ts))
                     .await
                     .unwrap_or_else(|_| Err(Trouble::Other("Signal didn't answer.".into()))),
                 None => Err(Trouble::NoSuchPerson),
@@ -721,8 +748,47 @@ impl Session {
         Name { author: self.me.id.clone(), ts }
     }
 
-    fn patience(&self, chat: &str) -> Duration {
-        patience(self.people.lock().unwrap().groups.get(chat).map_or(1, |g| g.members.len()))
+    fn patience(&self, chat: &str, job: &Job) -> Duration {
+        let bytes = if let Job::Message { ts } = job { self.chats.weight(chat, &self.own(*ts)).unwrap_or(0) } else { 0 };
+        patience(self.people.lock().unwrap().groups.get(chat).map_or(1, |g| g.members.len()), bytes)
+    }
+
+    /// Downloads a picture and keeps it. Whoever asks while that is under way waits for the same download.
+    pub async fn fetch(&self, line: &impl Line, row: i64, answer: blocking::Sender<Fetched>) {
+        {
+            let mut fetching = self.fetching.lock().unwrap();
+            let waiting = fetching.entry(row).or_default();
+            waiting.push(answer);
+            if waiting.len() > 1 {
+                return;
+            }
+        }
+        let fetched = self.download(line, row).await;
+        for answer in self.fetching.lock().unwrap().remove(&row).unwrap_or_default() {
+            let _ = answer.send(fetched.clone());
+        }
+    }
+
+    async fn download(&self, line: &impl Line, row: i64) -> Fetched {
+        let held = |e: Error| Trouble::Other(e.message);
+        let Some(Picture { pointer, file: None }) = self.chats.picture(row).map_err(held)? else { return Ok(()) };
+        let file = timeout(patience(1, pointer.size().into()), line.fetch(&pointer))
+            .await
+            .unwrap_or_else(|_| Err(Trouble::Other("the picture took too long to load.".into())))?;
+        if file.len() > MAX_IMAGE {
+            return Err(Trouble::TooLarge);
+        }
+        self.chats.keep_file(row, &file).map_err(held)
+    }
+
+    /// The text and the quote of a message that is to be sent. `None` if it was deleted while it waited.
+    fn unsent(&self, chat: &str, ts: u64) -> Result<Option<(Option<String>, Option<Quoted>)>> {
+        let Some(row) = self.chats.row(chat, &self.own(ts), 0)? else { return Ok(None) };
+        Ok(match row.body {
+            Body::Text { plain, .. } => Some((Some(plain), row.quote)),
+            Body::Media { .. } => Some((None, row.quote)),
+            _ => None,
+        })
     }
 
     /// presage adds the timer from its own store, where linking leaves it out and a message can fail to change it.
@@ -773,12 +839,20 @@ impl Session {
         }
         match job {
             Job::Message { ts } => {
-                let Some(row) = self.chats.row(chat, &own(*ts), 0).map_err(held)? else { return Ok(()) };
-                // Deleted while it waited.
-                let Body::Text { plain, .. } = row.body else { return Ok(()) };
+                if self.unsent(chat, *ts).map_err(held)?.is_none() {
+                    return Ok(());
+                }
+                let mut files = Vec::new();
+                for (row, picture) in self.chats.pictures(chat, &own(*ts)).map_err(held)? {
+                    let pointer = line.upload(&picture.pointer, picture.file.unwrap_or_default()).await?;
+                    self.chats.keep_pointer(row, &pointer).map_err(held)?;
+                    files.push(pointer);
+                }
+                // Read again, as uploading takes a while.
+                let Some((text, quote)) = self.unsent(chat, *ts).map_err(held)? else { return Ok(()) };
                 let timer = store.expire_timer(to).await.ok().flatten().map(|t| t.0).filter(|&t| t > 0);
                 self.chats.stays(chat, &self.me.id, *ts, timer).map_err(held)?;
-                line.send(to, translate::message(plain, row.quote.as_ref(), *ts).into(), *ts).await?;
+                line.send(to, translate::message(text, files, quote.as_ref(), *ts).into(), *ts).await?;
                 self.chats.sent(chat, &self.me.id, *ts, &Sent::Accepted).map_err(held)?;
                 self.expiring.notify_one();
             }
@@ -798,7 +872,8 @@ impl Session {
                     Thread::Contact(_) => None,
                 };
                 let target = self.chats.revision_before(chat, &own(*ts), *revision).map_err(held)?;
-                line.send(to, translate::edit(target, plain, *revision, timer, group).into(), *revision).await?;
+                let files = self.chats.pictures(chat, &own(*ts)).map_err(held)?.into_iter().map(|(_, p)| p.pointer).collect();
+                line.send(to, translate::edit(target, plain, files, *revision, timer, group).into(), *revision).await?;
             }
             Job::Delete { ts, .. } => line.send(to, translate::delete(*ts).into(), at).await?,
             Job::React { target, emoji, remove, .. } => {
@@ -840,7 +915,7 @@ impl Session {
             if !what.is_empty() {
                 let new = translate::New {
                     name: own(now_ms()),
-                    bodies: vec![Body::Notice(format!("Your last {what} may not have reached everyone here, or anyone."))],
+                    parts: vec![Body::Notice(format!("Your last {what} may not have reached everyone here, or anyone.")).into()],
                     quote: None,
                     mentions_me: false,
                     expire: None,
@@ -989,8 +1064,19 @@ impl Session {
     }
 }
 
-fn patience(members: usize) -> Duration {
-    SEND + SEND_EACH * members as u32
+fn patience(members: usize, bytes: u64) -> Duration {
+    SEND + SEND_EACH * members as u32 + Duration::from_secs(bytes / SLOW)
+}
+
+fn picture(image: NewImage) -> Result<Part> {
+    let file = BASE64.decode(&image.data).unwrap_or_default();
+    if file.is_empty() || !image.mime.starts_with("image/") {
+        return Err(invalid("That isn't a picture."));
+    }
+    if file.len() > MAX_IMAGE {
+        return Err(invalid("The picture is too large."));
+    }
+    Ok(translate::picture(image, file))
 }
 
 /// Removes presage's copy of what was sent at `ts`. Never the whole chat: another may be there that ours doesn't have yet.
@@ -1038,8 +1124,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_big_group_gets_more_time() {
-        assert!(patience(1) < Duration::from_secs(120));
-        assert!(patience(1000) > Duration::from_secs(3600));
+    fn a_big_group_and_a_big_picture_get_more_time() {
+        assert!(patience(1, 0) < Duration::from_secs(120));
+        assert!(patience(1000, 0) > Duration::from_secs(3600));
+        assert!(patience(1, MAX_IMAGE as u64) > Duration::from_secs(600));
     }
 }

@@ -35,6 +35,13 @@
   app heard <user> <text>       until they got this text from alice there: asks the homeserver, not the app
   app told <user> <text>        until their homeserver says that alice has read this message of theirs
   app untold <user> <text>      it doesn't say so now
+  app photo <name> <width> <height>   a picture of a cat at dusk, in Pictures at home. As name.jpg it is as a phone
+                                writes one: turned on its side, with a note of that, of the phone and of the place
+                                With 0 0 it is a file that is no picture
+  app pick <name>               choose that picture in the dialog for files that is open, by typing its path
+  app picture <user> <name> [text] [group]   with Matrix or Signal: they send that picture, with a text or without
+  app pictured <user> [text]    until they got one picture from alice, with this text. Puts it with the evidence, and
+                                fails if it says anything of a camera or a place
   app matrix <user> <method> <path> [json]   any other request to the homeserver as one of them
   app peer say <text>           the peer writes to us in Logos Chat, in the last chat they have with us
   app peer write <text>         the peer starts a new chat with us; needs our address, so connect first
@@ -622,6 +629,85 @@ def heard(run, user, text):
     return got[0]
 
 
+def pictures(run):
+    return Path(run["root"], "home/Pictures")
+
+
+def pick(run, name):
+    """The dialog is Qt's own, in a window that the inspector doesn't see."""
+    windows = lambda: json.loads(sh(str(BUILDS / "sway/bin/swaymsg"), "-t", "get_tree", env=environment(run)))
+    until("no dialog for files is open", lambda: "Choose a picture" in json.dumps(windows()), 10)
+    time.sleep(0.5)
+    key(run, "ctrl+l")
+    tool(run, "wtype", "-d", "25", "--", str(pictures(run) / name))
+    key(run, "Return")
+    until("the dialog stays open", lambda: "Choose a picture" not in json.dumps(windows()), 10)
+
+
+def photo(run, name, width, height):
+    width, height, path = int(width), int(height), pictures(run) / name
+    path.parent.mkdir(exist_ok=True)
+    if not width:
+        return path.write_text("No picture at all")
+    cat, of_phone = REPO / "ui/icons/hurdling_cats_ui.png", path.suffix == ".jpg"
+    sky = f"gradients=s={width}x{height}:c0=0x16324f:c1=0xf4b27a:nb_colors=2:x0=0:y0=0:x1=0:y1={height}:seed=1"
+    draw = f"[0]noise=alls=14:all_seed=1[sky];[1]scale={min(width, height) * 2 // 3}:-1[cat];[sky][cat]overlay=(W-w)/2:H-h*0.85"
+    sh(ffmpeg(), "-y", "-v", "error", "-f", "lavfi", "-i", sky, "-i", str(cat), "-filter_complex", draw + (",transpose=cclock" if of_phone else ""),
+       "-frames:v", "1", "-q:v", "3", str(path))
+    if of_phone:
+        # Two lists of facts, big-endian: the phone, how it was held (6) and where the next one is; and the latitude there.
+        facts = struct.pack(">HHLL", 0x10F, 2, 16, 50) + struct.pack(">HHLHH", 0x112, 3, 1, 6, 0) + struct.pack(">HHLL", 0x8825, 4, 1, 66)
+        place = struct.pack(">HHL4s", 1, 2, 2, b"S") + struct.pack(">HHLL", 2, 5, 3, 96)
+        exif = b"Exif\0\0MM\0*" + struct.pack(">LH", 8, 3) + facts + bytes(4) + b"Verifying Phone\0"
+        exif += struct.pack(">H", 2) + place + bytes(4) + struct.pack(">6L", 33, 1, 51, 1, 24, 1)
+        file = path.read_bytes()
+        path.write_bytes(file[:2] + b"\xff\xe1" + struct.pack(">H", len(exif) + 2) + exif + file[2:])
+    path.with_suffix(".size").write_text(f"{width} {height}")
+    print(f"{path}: {path.stat().st_size // 1024} KB")
+
+
+def media(run, user, path, body=None, kind=None):
+    matrix(run, user, "GET", "/_matrix/client/v3/account/whoami")  # Signs in the first time.
+    headers = {"authorization": f"Bearer {run['tokens'][user]}"} | ({"content-type": kind} if kind else {})
+    with urllib.request.urlopen(urllib.request.Request(run["server"] + path, data=body, headers=headers), timeout=30) as r:
+        return r.read()
+
+
+def picture(run, user, name, text="", group=None):
+    path = pictures(run) / name
+    width, height = map(int, path.with_suffix(".size").read_text().split())
+    if "signal" in run:
+        return ask_phone(run, "picture", who=user, file=str(path), text=text or None, group=group, width=width, height=height)
+    file, kind = path.read_bytes(), "image/jpeg" if path.suffix == ".jpg" else f"image/{path.suffix[1:]}"
+    uri = json.loads(media(run, user, f"/_matrix/media/v3/upload?filename={urllib.parse.quote(name)}", file, kind))["content_uri"]
+    to = f"/_matrix/client/v3/rooms/{urllib.parse.quote(run['room'])}/send/m.room.message/{time.time_ns()}"
+    matrix(run, user, "PUT", to, {"msgtype": "m.image", "body": text or name, "filename": name, "url": uri,
+                                  "info": {"mimetype": kind, "size": len(file), "w": width, "h": height}})
+
+
+def pictured(run, user, text=""):
+    def test():
+        if "signal" in run:
+            return [base64.b64decode(f) for f in ask_phone(run, "pictured", who=user, text=text, files=True)]
+        path = f"/_matrix/client/v3/rooms/{urllib.parse.quote(run['room'])}/messages?dir=b&limit=50"
+        said = [e["content"] for e in matrix(run, user, "GET", path)["chunk"] if e["sender"] == "@alice:localhost"]
+        ours = [c for c in said if c.get("msgtype") == "m.image" and (c["body"] == text if text else c["body"] == c.get("filename", c["body"]))]
+        return [media(run, user, "/_matrix/client/v1/media/download/" + c["url"].removeprefix("mxc://")) for c in ours]
+    got = until(f"{user} didn't get a picture from alice" + (f" with {text!r}" if text else ""), test, 30)
+    if len(got) > 1:
+        raise Failed(f"{user} got {len(got)} pictures like that")
+    file = got[0]
+    if b"Exif" in file or b"Verifying Phone" in file:
+        raise Failed("the picture still says where and with what it was taken")
+    run |= {"shots": run["shots"] + 1}
+    save(run)
+    path = Path(run["evidence"], f"{run['feature']}-{run['shots']:02}-{user}-got." + ("jpg" if file[:2] == b"\xff\xd8" else "png"))
+    path.write_bytes(file)
+    size = sh(str(BUILDS / "ffmpeg-bin/bin/ffprobe"), "-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", str(path))
+    print(path)
+    return f"{size}, {len(file) // 1024} KB, {path.name}"
+
+
 def has_read(run, user, text):
     """Whether alice's read receipt in the last room made is at this message or a later one."""
     if "signal" in run:
@@ -1103,6 +1189,10 @@ def main():
         elif command == "untold":
             if has_read(run, *args):
                 raise Failed("alice's read receipt is there")
+        elif command == "photo": photo(run, *args)
+        elif command == "pick": pick(run, *args)
+        elif command == "picture": picture(run, *args)
+        elif command == "pictured": result = pictured(run, *args)
         elif command == "heard": result = heard(run, *args)
         elif command == "wait":
             handle, text = args[0], args[1] if len(args) > 1 else ""

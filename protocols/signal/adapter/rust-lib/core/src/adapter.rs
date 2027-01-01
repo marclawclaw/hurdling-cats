@@ -11,8 +11,9 @@ use crate::{
     interface::{contract::*, *},
     network::{Line, Network, Trouble},
     secrets::{self, Key, KeyIn},
-    session::{Link, Session},
+    session::{Fetched, Link, Session},
 };
+use base64::{Engine as _, prelude::BASE64_STANDARD as BASE64};
 use presage::{libsignal_service::protocol::ServiceId, store::Store as _};
 use presage_store_sqlite::{OnNewIdentity, SqliteConnectOptions, SqliteStore};
 use serde::{Deserialize, Serialize};
@@ -45,9 +46,20 @@ pub struct Adapter {
 
 enum Order {
     Link(String),
-    Unlink { force: bool },
+    Unlink {
+        force: bool,
+    },
     Reopen,
-    Find { username: String, answer: blocking::Sender<std::result::Result<Option<ServiceId>, Trouble>> },
+    Find {
+        username: String,
+        answer: blocking::Sender<std::result::Result<Option<ServiceId>, Trouble>>,
+    },
+    /// Downloads a picture into the chats, under its row.
+    Fetch {
+        session: Arc<Session>,
+        row: i64,
+        answer: blocking::Sender<Fetched>,
+    },
     Stop,
 }
 
@@ -317,8 +329,14 @@ impl Provider for Adapter {
     }
 
     fn accounts(&self) -> Result<Vec<Account>> {
-        let shut =
-            |a: &Known, state| Account { id: a.user.clone(), address: a.phone.clone(), name: None, state, new_groups: Invites::None };
+        let shut = |a: &Known, state| Account {
+            id: a.user.clone(),
+            address: a.phone.clone(),
+            name: None,
+            state,
+            new_groups: Invites::None,
+            sends_images: true,
+        };
         Ok(match &self.shared.state.lock().unwrap().phase {
             Phase::Empty => vec![],
             Phase::Opening(a) => vec![shut(a, AccountState::Connecting)],
@@ -345,6 +363,26 @@ impl Provider for Adapter {
 
     fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window> {
         self.session(account)?.window(conversation, before, limit)
+    }
+
+    fn image(&self, account: &str, conversation: &str, key: &str) -> Result<String> {
+        let session = self.session(account)?;
+        let (row, mut file) = session.picture(conversation, key)?;
+        if file.is_none() {
+            let (answer, fetched) = blocking::channel();
+            self.order(Order::Fetch { session: session.clone(), row, answer })?;
+            match fetched.recv_timeout(SERVER) {
+                Ok(Ok(())) => {}
+                Ok(Err(Trouble::TooLarge)) => return Err(impossible("This picture is too large to show here.")),
+                Ok(Err(trouble)) if session.link() == Link::Online => return Err(Error::new(Code::Failed, say(trouble))),
+                Ok(Err(trouble)) => return Err(unavailable(say(trouble))),
+                // The download goes on.
+                Err(_) => return Err(unavailable("This picture takes a while to load. Try again later.")),
+            }
+            // Its message may be gone by now.
+            (_, file) = session.picture(conversation, key)?;
+        }
+        file.map(|f| BASE64.encode(f)).ok_or_else(|| Error::new(Code::NotFound, "no such message"))
     }
 
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>> {
@@ -400,6 +438,7 @@ fn say(trouble: Trouble) -> String {
         Trouble::Unlinked => "Signal refused this device.".into(),
         Trouble::Outdated => "Signal no longer accepts this version. Update the Signal adapter.".into(),
         Trouble::NoSuchPerson => "This person has no Signal account any more.".into(),
+        Trouble::TooLarge => "This file is too large.".into(),
         Trouble::Other(why) => format!("Signal: {why}"),
     }
 }
@@ -462,6 +501,11 @@ impl Shared {
                         };
                         let _ = answer.send(found);
                     });
+                }
+                Order::Fetch { session, row, answer } => {
+                    if let Some(line) = running.as_ref().map(|r| r.line.clone()) {
+                        spawn_local(async move { session.fetch(&line, row, answer).await });
+                    }
                 }
                 Order::Stop => break,
             }

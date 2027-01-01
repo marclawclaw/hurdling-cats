@@ -538,6 +538,7 @@ impl State {
                 name: self.name(a),
                 state: self.connection(),
                 new_groups: Invites::Addresses,
+                sends_images: false,
             })
             .collect()
     }
@@ -1148,7 +1149,8 @@ impl Provider for Adapter {
                 });
                 Ok(None)
             }
-            Action::Send { text, reply_to, request } => {
+            Action::Send { image: Some(_), .. } => Err(not_possible("Logos Chat sends no pictures")),
+            Action::Send { text, reply_to, request, image: None } => {
                 writable()?;
                 if reply_to.is_some() {
                     return Err(not_possible("Logos Chat has no replies"));

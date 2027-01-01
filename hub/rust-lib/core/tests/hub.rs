@@ -100,6 +100,9 @@ impl Provider for Module {
         let more = if *self.oversized.lock().unwrap() { 1 } else { 0 };
         self.mock()?.window(account, conversation, before, limit + more)
     }
+    fn image(&self, account: &str, conversation: &str, key: &str) -> Result<String> {
+        self.mock()?.image(account, conversation, key)
+    }
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>> {
         self.mock()?.act(account, conversation, action)
     }
@@ -234,7 +237,7 @@ fn place(module: &str, conversation: &str) -> Place {
 }
 
 fn send(text: &str) -> Action {
-    Action::Send { text: text.into(), reply_to: None, request: number().to_string() }
+    Action::Send { text: text.into(), reply_to: None, request: number().to_string(), image: None }
 }
 
 #[track_caller]
@@ -532,6 +535,20 @@ fn spaces_keep_only_channels_that_are_listed() {
     s.hub().accept_invite(&place(A, "lobby")).unwrap();
     s.hub().disconnect_adapter(B).unwrap();
     assert_eq!(s.hub().spaces().len(), 1);
+}
+
+#[test]
+fn a_message_answers_its_picture_as_a_data_url() {
+    let s = Setup::connected();
+    let at = place(A, "group");
+    let image = NewImage { name: "a.txt".into(), mime: "image/png".into(), width: 1, height: 1, data: "bm8=".into() };
+    let sent = s.hub().act(&at, Action::Send { text: "".into(), reply_to: None, request: "broken".into(), image: Some(image) });
+    assert_eq!(s.hub().image(&at, &sent.unwrap().unwrap()).unwrap_err().code, Code::NotPossible);
+    let all = s.hub().window(&at, None, 200).unwrap().messages;
+    let cat = all.iter().find(|m| matches!(&m.body, Body::Media { name, .. } if name == "cat.png")).unwrap();
+    assert!(s.hub().image(&at, &cat.key).unwrap().starts_with("data:image/png;base64,"));
+    let text = all.iter().find(|m| matches!(m.body, Body::Text { .. })).unwrap();
+    assert_eq!(s.hub().image(&at, &text.key).unwrap_err().code, Code::NotPossible);
 }
 
 #[test]

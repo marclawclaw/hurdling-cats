@@ -137,7 +137,9 @@ fn a_message_is_sent_once() {
     let node = Node::new();
     let mut alice = online(&node);
     alice.open_chat(ACCOUNT, PIA).unwrap();
-    let send = |alice: &Person| alice.act(ACCOUNT, PIA, Action::Send { text: "only once".into(), reply_to: None, request: "r-1".into() });
+    let send = |alice: &Person| {
+        alice.act(ACCOUNT, PIA, Action::Send { text: "only once".into(), reply_to: None, request: "r-1".into(), image: None })
+    };
     // The node took it, but we never hear.
     node.lose("send_lxmf_message");
     assert_eq!(send(&alice).unwrap_err().code, Code::Unavailable);
@@ -232,7 +234,7 @@ fn misses_nothing_when_the_node_goes_away() {
     node.down(true);
     alice.becomes(AccountState::Connecting);
     assert_eq!(alice.texts(PIA), ["before"], "what we have can be read meanwhile");
-    let refused = alice.act(ACCOUNT, PIA, Action::Send { text: "x".into(), reply_to: None, request: "r".into() });
+    let refused = alice.act(ACCOUNT, PIA, Action::Send { text: "x".into(), reply_to: None, request: "r".into(), image: None });
     assert_eq!(refused.unwrap_err().code, Code::Unavailable);
     node.arrives_unnoticed(PIA, "while away");
     node.down(false);

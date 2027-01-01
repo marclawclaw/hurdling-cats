@@ -6,6 +6,7 @@
 
 mod kept;
 mod link;
+mod pictures;
 mod store;
 
 pub use kept::{Key, Keyring, SystemKeyring};
@@ -281,6 +282,15 @@ impl Hub {
         }
         check::window(&window).map_err(broken)?;
         Ok(window)
+    }
+
+    pub fn image(&self, place: &Place, key: &str) -> Result<String> {
+        let file = self.link(&place.module)?.call(|p| p.image(&place.account, &place.conversation, key))?;
+        pictures::shown(&file)
+    }
+
+    pub fn open_image(&self, path: &str) -> Result<NewImage> {
+        pictures::to_send(Path::new(path))
     }
 
     pub fn act(&self, place: &Place, action: Action) -> Result<Option<String>> {

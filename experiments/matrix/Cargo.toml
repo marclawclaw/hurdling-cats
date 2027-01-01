@@ -14,6 +14,7 @@ matrix-sdk = { path = "../../protocols/matrix/adapter/rust-lib/matrix-sdk" }
 hurdling-cats-matrix = { path = "../../protocols/matrix/adapter/rust-lib/core" }
 
 [dev-dependencies]
+base64 = "0.23"
 eyeball-im = "0.9"
 futures-util = "0.3"
 # By the path the adapter uses, or Cargo takes it for another crate.

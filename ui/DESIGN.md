@@ -197,17 +197,28 @@ The info button says: "This network doesn't tell Hurdling Cats whether a message
 account, "as fry" also stays above the field while you type. The sender is fixed by the chat; to write as another account, open that account's chat. Drafts
 are kept per chat and per thread. See "What survives quitting".
 
+**Pictures** show in the chat, up to 360 by 280, with their caption under them. Their place is kept from the size that the sender gives, so nothing moves when
+they come. One that can't be shown says why, with "Try again". A click, or Enter on the message, shows it over the whole app; a click or Esc closes that. The
+button left of the field picks a file. It lies above the field, and in the draft, until it is sent, with what is written as its caption or alone. The button is
+only there where the account has `sends_images`.
+
+- The app's sandbox can't read files or reach the network, so the hub does both (`image`, `open_image`), and makes every picture anew: upright, as JPEG or PNG,
+  within 2048 px and 1 MiB to show, 2560 px and 3 MiB to send. What a file says of the camera and the place is gone then.
+- `Pictures` loads two at a time, the last one that came into view first, and keeps the last 40 that were on screen.
+- A moving GIF stands still. Videos and other files show as their names.
+
 **In place of the composer.** Invited: "You're invited to this chat.", Accept, Decline. Joinable: "You haven't joined this channel.", Join. Read-only and
 ended: the adapter's reason, and on an ended direct chat the button "Continue in a new chat".
 
 ## What survives quitting
 Drafts, and every message that isn't sent, for whatever reason. The hub keeps them in a file of their own, encrypted, with the key in the system keyring, or in a
-file beside it if there is no keyring. What was typed over a sent message isn't kept.
+file beside it if there is no keyring. What was typed over a sent message isn't kept, and neither is a picture, which can be larger than all of the rest.
 - After a restart their rows say "Draft: …" and "Not sent", as before. In the chat, the draft is in the field, and the message has its old reason, "Send again" and
   "Discard". Nothing is sent by itself.
 - A message that was on its way says "Closed while sending. It may or may not have been sent." Each one has the warning that sending again may repeat it, because
   adapters forget what they have sent when they stop.
 - If the message that it answers can't be found any more, it says so, and "Send again" sends it without the quote.
+- Where a picture was, its name stays, and that it wasn't kept. "Send again" then sends the words alone, and isn't there if there were none.
 - What is sent, discarded or emptied is removed at once. So is what belongs to a chat that was left or to an account that was signed out, ten seconds later. What belongs to an account that
   isn't running, or whose protocol was disconnected, stays.
 - If nothing can be kept, such as with a locked keyring, everything else works, and sending waits for nothing. Settings > Chats says so.
@@ -342,7 +353,7 @@ Sentence case, contractions, no exclamation marks. Say "chat" for direct chats a
 | Ctrl+, and Ctrl+/ | Settings, keyboard list |
 | Enter, Shift+Enter | Send, new line (swapped by the setting: Ctrl+Enter sends, Enter is a new line) |
 | Up, in an empty composer | Edit your last message, if `can` has `edit` |
-| Shift+Tab, in the composer | To the messages. Then Up/Down moves, R reply, T thread, E edit, Del delete, C copy, Menu the menu, Esc back |
+| Shift+Tab, in the composer | To the messages. Then Up/Down moves, R reply, T thread, E edit, Del delete, C copy, Enter the picture, Menu the menu, Esc back |
 | Up/Down, Enter, Menu, in the list | Move, open, row menu. In Spaces, Left/Right close and open |
 | Esc | The first that applies: close the menu or dialog, stop editing or replying, clear the search, close the panel, go back (narrow), go to the newest message |
 
@@ -362,7 +373,7 @@ All in the local clone and in what Basecamp 0.4.2 ships:
   `LogosLink`, `LogosDialog`, `LogosWarningDialog` (leave, delete), `LogosNotice`, `LogosToast`, `LogosStateView`, `LogosSpinner`, `LogosInfoButton`,
   `LogosToolTip`, `LogosCopyableText`, `LogosCopyButton`, `LogosTextArea`, `LogosTextField`, `LogosComboBox`, `LogosScrollBar`.
 - Ours, in `qml/HurdlingCats/`: `Avatar`, `Glyph`, `Tints`, `ChatRow`, `TreeRow`, `CountBadge`, `StatusLine`, `Timeline`, `MessageSearch`, `MessageRow`,
-  `Composer`, `DetailsPanel`, `ThreadPanel`, `AccountPicker`, `VerifiedMark`. `Chip` goes.
+  `Picture`, `PictureView`, `Composer`, `DetailsPanel`, `ThreadPanel`, `AccountPicker`, `VerifiedMark`. `Chip` goes.
   `LogosListRow` is too tall (52 to 64) for the sidebar.
 - `LogosIcons` has info, more, search, copy, close, back, arrows, check, warning, trash and refresh. Ship our own SVGs for plus, pin, mute, reply, thread,
   react, arrow-down, send, chat, channel, person, group, pencil, envelope, archive, clock, two checks, check in a ring, paperclip and lock in `qml/icons/`: 20 by 20, white, strokes
@@ -379,7 +390,7 @@ Same order in each, on one `LogosFormLayout` page with headings, so that the sec
 | Security | Is this device trusted; how messages are kept on this computer | Recovery key, verified or not, keyring warning; later emoji verification and device list | "Messages are kept here without real encryption." |
 | Privacy | What others learn from you | "Send read receipts" (on). Off sends private ones | Nothing yet: say that no read receipts exist |
 | Network | Where it connects | Homeserver | Network, with "Everyone you talk to must be on the same one." |
-| Limits | What will surprise you, in two or three sentences | Images show as names only; one account | After a restart, write first; restarts end groups; if the other person restarted, what you send is lost until they write; groups only with Hurdling Cats users; separate from the Logos Chat app's account |
+| Limits | What will surprise you, in two or three sentences | Videos and other files show as names only; one account | After a restart, write first; restarts end groups; if the other person restarted, what you send is lost until they write; groups only with Hurdling Cats users; separate from the Logos Chat app's account |
 | Leave | Sign out, and what is lost | As now | "Delete all ended chats"; stopping the account |
 
 For later apps: **Signal** needs linking by QR code, the linked device's name and safety numbers.
@@ -418,7 +429,7 @@ Hub:
 11. Settings apps: the common order, "Connected" state, Matrix read receipts, Logos limits and deleting ended chats.
 
 **Later:**
-- Images and avatars (spike S3), files, link opening. Desktop notifications and a count on Basecamp's icon: neither turned up in Basecamp's source. Raise it upstream.
+- Avatars, files, pasting and dropping a picture, saving one, link opening. Desktop notifications and a count on Basecamp's icon: neither turned up in Basecamp's source. Raise it upstream.
 - "Mark space as read", sending from an ended chat straight into a new one, `@` completion (needs mentions in `Send`), a full emoji picker, search further back
   and in threads (needs a contract method), renaming a group and removing people from it (need contract methods).
 
@@ -426,6 +437,6 @@ Hub:
 1. The same person on two protocols stays two rows.
 2. Channels show no unread number, only bold text. Muted chats still show `@1` on their row, but never on a tab.
 3. The account you send as is always visible only if a protocol has several accounts; else only in the placeholder. PLAN.md says always.
-4. No avatars until images work.
+4. No avatars yet.
 5. Drafts and unsent messages are on disk, encrypted, rather than lost when the app closes.
 6. Thread replies never show in the chat itself.

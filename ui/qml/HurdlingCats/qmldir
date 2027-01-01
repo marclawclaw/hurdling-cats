@@ -4,6 +4,9 @@ singleton Tints 1.0 Tints.qml
 Glyph 1.0 Glyph.qml
 Avatar 1.0 Avatar.qml
 Store 1.0 Store.qml
+Pictures 1.0 Pictures.qml
+Picture 1.0 Picture.qml
+PictureView 1.0 PictureView.qml
 Timeline 1.0 Timeline.qml
 MessageSearch 1.0 MessageSearch.qml
 Sidebar 1.0 Sidebar.qml

@@ -12,6 +12,7 @@ description = "What hurdling_cats_matrix_module does, without Logos."
 matrix-sdk = { path = "../matrix-sdk" }
 
 [dependencies]
+base64 = "0.23"
 eyeball-im = "0.9"
 futures-util = "0.3"
 hurdling-cats-interface = { path = "../interface" }

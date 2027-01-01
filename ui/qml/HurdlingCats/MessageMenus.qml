@@ -80,9 +80,9 @@ Item {
         }
         MenuEntry {
             objectName: "menuCopy"
-            offered: !!root.message && root.message.body.type === "text"
+            offered: !!root.message && Logic.said(root.message.body) !== ""
             text: "Copy text"
-            onTriggered: root.copy(root.message.body.value.plain)
+            onTriggered: root.copy(Logic.said(root.message.body))
         }
         MenuEntry {
             objectName: "menuEdit"

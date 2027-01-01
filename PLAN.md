@@ -1,7 +1,7 @@
 # Hurdling Cats: plan
 
 A chat app for privacy-focused and peer-to-peer messengers, on Basecamp. Status, 2026-12-30: the hub, the chat app and
-five adapters exist, on contract 0.4. Logos Chat works on `logos.dev`, Matrix on local servers, Freenet on nodes that only
+five adapters exist, on contract 0.5. Logos Chat works on `logos.dev`, Matrix on local servers, Freenet on nodes that only
 find each other, Ratspeak between nodes on one computer, Signal with Signal's own mock server. How the chat app behaves is in [ui/DESIGN.md](ui/DESIGN.md).
 
 ## Goal
@@ -128,15 +128,15 @@ What it changed:
 
 **Verdict:** the abstraction holds for reading and writing chats, and for making groups and inviting to
 them, but not for identity and trust. Not yet tried: sending through the contract, the merged conversation
-list, media, and any of it across module boundaries.
+list, and any of it across module boundaries.
 
 ## The `chat_provider` contract
 
 | Group | Methods |
 |---|---|
 | Info | `provider_info`: interface version, protocol name, settings app name |
-| Read | `accounts`, `conversations`, `window(conversation, before, limit)`, `members`, `spaces`, `threads`. Fetching media waits for S3 |
-| Write | `act`: send, retry, edit, delete, react, start a thread, mark read or unread |
+| Read | `accounts`, `conversations`, `window(conversation, before, limit)`, `members`, `spaces`, `threads`. `image(conversation, key)` fetches a picture |
+| Write | `act`: send, with a picture or not, retry, edit, delete, react, start a thread, mark read or unread |
 | Start | `open_chat(address)`, `accept_invite`, `leave`, `create_group(name)`, `invite(conversation, addresses)`, `invite_link(conversation)`. A conversation says in `invites` which of the two it takes, if any, and an account in `new_groups` what a group it makes will take: addresses in Logos Chat and Matrix, a link in Freenet, when it is there |
 | Events | `changed(conversation)`, `conversations_changed(account)`, `accounts_changed`. What needs attention is part of an account's state |
 
@@ -198,7 +198,7 @@ Its `HURDLING-CATS.md` says when to drop it.
   settings app. Without
   them, encrypted history looks broken on a new login.
 - **First version:** direct chats, rooms, text, replies, edits, reactions, deletions, images.
-  Images are still to do.
+  Videos and other files show as their names.
 
 ### Signal
 
@@ -244,8 +244,9 @@ libraries, and its relay model stresses different parts of the contract. None ha
   composer always shows which account is sending.
 - Show the native address next to display names. Logos names are self-chosen, so they prove nothing.
 - Use `"backend": "module"`. The older `ui-host` backend is deprecated.
-- **Media:** Basecamp blocks network access and out-of-folder files for QML apps, so images must come
-  through the modules. How they reach QML is spike S3.
+- **Media:** Basecamp blocks network access and out-of-folder files for QML apps, so pictures come
+  through the modules, as data URLs that Basecamp's own `SandboxImages` shows. The hub makes each one anew, in a
+  size and format Basecamp takes; see [ui/DESIGN.md](ui/DESIGN.md).
 
 ## Milestones
 
@@ -258,7 +259,7 @@ Each one ends with something you can run.
 | **M2** | **Done.** UI on the mock adapter | List, thread, send and failed send work in Basecamp; the mock settings app connects its adapter through the confirmation; the other intents reach it |
 | **M3** | **Done**, with a headless second peer instead of a second Basecamp. Logos adapter and settings app | Two Basecamp profiles chat on `logos.dev`; a restart keeps chats with one person, and shows old groups as read-only |
 | **M4** | **Works on a local server; next, a real account.** Matrix adapter (sync, text, encryption) and settings app (login, verification by recovery key) | An encrypted room works both ways with Element, including after a restart |
-| **M5** | **Mostly done.** Matrix replies, edits, reactions, threads, spaces. Images and contract 1.0 are left | Every adapter passes conformance |
+| **M5** | **Mostly done.** Matrix replies, edits, reactions, threads, spaces, images. Contract 1.0 is left | Every adapter passes conformance |
 | **M5b** | **Written,** and tried with Signal's own mock server. Signal adapter and settings app | It holds a conversation with the real service |
 | **M6** | **Pipeline done**, nothing released. Packaging and first release | A clean Basecamp installs it from a catalogue |
 | **M7** | **Written**, and tried with real nodes that have no network. Freenet adapter and settings app | A River room works with **no chat UI change**. That is the test of the design |
@@ -273,7 +274,7 @@ M3 and M4 can run in parallel after M1.
 | **S0** | Can one message model fit all three? **Done: yes, for reading and writing chats.** | |
 | **S1** | Does `matrix-sdk` 0.21 build as a module under Nix, and run its async runtime inside one? **Done: yes.** See below. | |
 | **S2** | Can the hub start adapters it was not built with? **Answered from the source: no.** See below. | |
-| **S3** | Can images get from a module to sandboxed QML at acceptable speed? | Ask Basecamp for an image provider; ship text first |
+| **S3** | Can images get from a module to sandboxed QML at acceptable speed? **Done: yes.** Basecamp 0.4.2 has `SandboxImages` for it. | |
 | **S4** | Where does the key protecting the Matrix store live? **Answered: in the system keyring, else in a private file, with a warning.** | |
 | **S5** | Is re-reading a window on every change fast enough, and the list with hundreds of rooms? | Batch change events; page the list |
 

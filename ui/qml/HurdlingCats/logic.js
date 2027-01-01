@@ -1,7 +1,7 @@
 .pragma library
 
 // The contract this app was written against. While it is 0.x, the first two numbers must match.
-var CONTRACT = "0.4"
+var CONTRACT = "0.5"
 
 function compatible(version) {
     var v = String(version)
@@ -49,7 +49,7 @@ function cut(text) {
 var KEEP = Math.floor((1 << 20) / 3)
 
 // Drafts and messages that aren't sent, as the text that the hub keeps, or "" for none. Messages go first, and what no
-// longer fits is left out: then `all` is false.
+// longer fits is left out: then `all` is false. Of a picture only the name is kept, as `lost`.
 function toKeep(drafts, outbox) {
     var left = KEEP - 100, all = true
     var fits = function (what) {
@@ -66,18 +66,29 @@ function toKeep(drafts, outbox) {
                 return
             // No note: nobody knows yet whether it went out.
             var kept = { request: e.request, place: e.place, text: e.text, replyTo: e.replyTo, chat: e.chat, parent: e.parent,
-                         note: e.state === "failed" ? e.note : "" }
+                         lost: lost(e), note: e.state === "failed" ? e.note : "" }
             if (fits(kept))
                 messages.push(kept)
         })
     })
     var written = {}
     Object.keys(drafts).forEach(function (k) {
-        if (fits([k, drafts[k]]))
-            written[k] = drafts[k]
+        var draft = Object.assign({}, drafts[k], { image: undefined, lost: lost(drafts[k]) })
+        if (fits([k, draft]))
+            written[k] = draft
     })
     var none = !messages.length && !Object.keys(written).length
     return { text: none ? "" : JSON.stringify({ drafts: written, outbox: messages }), all: all }
+}
+
+// The name of the picture that a draft or a message has, or had before the app closed.
+function lost(written) {
+    return written.image ? written.image.name : written.lost || undefined
+}
+
+// What a message that wasn't sent says of its picture.
+function lostNote(entry) {
+    return !entry.lost ? "" : (/[.!?]$/.test(entry.note) ? " " : ". ") + clean(entry.lost) + " wasn't kept" + (entry.text ? ", so sent again, it goes without it." : ".")
 }
 
 function fromKept(text) {
@@ -360,7 +371,8 @@ function chatRow(x, l, o) {
     var b = badge(l, l.mark.muted)
     var protocol = protocolLabel(x.adapters, l.place.module, l.place.account, l.protocol)
     var preview = x.previews ? clean(c.preview) : ""
-    var draft = k !== o.selected && o.drafts[k] ? clean(o.drafts[k].text).trim() : ""
+    var kept = k !== o.selected && o.drafts[k]
+    var draft = kept ? clean(kept.text).trim() || (kept.image || kept.lost ? "Picture" : "") : ""
     var says = isInvited(l) ? preview || "Invited you" : isEnded(l) ? "Ended" : preview
     var mark = o.failed[k] ? "failed" : draft ? "draft" : isInvited(l) ? "invited" : isEnded(l) ? "ended" : ""
     return {
@@ -583,7 +595,7 @@ function words(query) {
 // What a message can be found by, "" for nothing.
 function searchable(body) {
     return body.type === "text" ? clean(body.value.plain, true).slice(0, MAX_SHOWN)
-         : body.type === "media" ? clean(body.value.name) : ""
+         : body.type === "media" ? clean([body.value.name, said(body)].filter(Boolean).join(": "), true).slice(0, MAX_SHOWN) : ""
 }
 
 // How much of a message a row has room for, and how much of that comes before what was found.
@@ -788,8 +800,12 @@ function sentLabel(sent, newest) {
 function bodyNote(body) {
     switch (body.type) {
     case "text": return ""
-    case "media": return "Attachment: " + (clean(body.value.name) || "no name") + " (" + clean(body.value.kind) + ")"
-                         + "\nAttachments can't be shown yet."
+    case "media": {
+        var name = clean(body.value.name) || "no name"
+        // One that is too large, or still on its way.
+        return body.value.image ? "Picture" : body.value.kind === "image" ? "Picture not shown: " + name
+                                : "Attachment: " + name + " (" + clean(body.value.kind) + ")\nOnly pictures can be shown here."
+    }
     case "notice": return clean(body.value)
     case "deleted": return "Message deleted"
     case "locked": return "Encrypted. This device can't read it."
@@ -802,9 +818,37 @@ function bodyIcon(body) {
     return { media: "clip", deleted: "trash", locked: "lock" }[body.type] || "info"
 }
 
+// What the sender wrote, with a picture or alone.
+function said(body) {
+    return body.type === "text" ? body.value.plain : body.type === "media" && body.value.caption || ""
+}
+
+function hasPicture(body) {
+    return body.type === "media" && !!body.value.image
+}
+
 function preview(body) {
-    var text = body.type === "text" ? body.value.plain : bodyNote(body)
+    var text = body.type === "text" ? body.value.plain : [bodyNote(body), said(body)].filter(Boolean).join(": ")
     return clean(text).slice(0, 120)
+}
+
+// A message's picture, as Pictures takes it. An edit may bring another one.
+function pictureOf(place, message) {
+    var v = message.body.value
+    return { id: JSON.stringify([key(place), message.key, v.name, v.image.width, v.image.height]), place: place, key: message.key }
+}
+
+// The size to show a picture at: as large as it is, if there is room. One whose size isn't known gets some.
+function fit(size, room) {
+    var known = size.width > 0 && size.height > 0
+    var w = known ? size.width : 240, h = known ? size.height : 160
+    var scale = Math.min(1, room.width / w, room.height / h)
+    return Qt.size(Math.max(24, Math.round(w * scale)), Math.max(24, Math.round(h * scale)))
+}
+
+// The path in the URL of a file that the person picked.
+function path(url) {
+    return decodeURIComponent(String(url).replace(/^file:\/\//, ""))
 }
 
 function plural(n, one, many) {

@@ -4,10 +4,11 @@
 //
 //   node phone.mjs <directory>    writes server.json there for the adapter's test build, then ready.json with the
 //                                 address that takes commands: POST {"do": ..., ...} answers {"ok"} or {"error"}
+import { createDecipheriv, createHash, createHmac, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const require = createRequire(import.meta.url);
@@ -15,6 +16,9 @@ const { Server, StorageState, Proto, ReceiptType } = require('@signalapp/mock-se
 const home = join(require.resolve('@signalapp/mock-server'), '../..');
 const { Connection } = require(join(home, 'src/server/ws'));
 const { parseAuthHeader, getDevicesKeysResult } = require(join(home, 'src/util.js'));
+const { EMPTY_DATA_MESSAGE } = require(join(home, 'src/api/primary-device.js'));
+const { encryptAttachment } = require(join(home, 'src/crypto.js'));
+const { attachmentToPointer } = require(join(home, 'src/data/attachment.js'));
 const { authenticatedGrpcRoute } = require(join(home, 'src/server/grpc/utils/route.js'));
 const { fromServiceIdentifier } = require(join(home, 'src/server/grpc/utils/serviceId.js'));
 const { WebSocketServer } = require('ws');
@@ -76,6 +80,35 @@ const commands = {
     const options = { timestamp, withProfileKey: true, sealed: true, group: group && find(groups, group) };
     for (const device of await linked()) await (await introduced(find(people, who), device)).sendText(device, text, options);
   },
+  // They send the picture in this file, with the text or without.
+  async picture({ who, file, text, group, width, height }) {
+    const timestamp = now();
+    if (text) said.set(`${who} ${text}`, timestamp);
+    const contents = readFileSync(file);
+    const uploaded = encryptAttachment(Buffer.concat([contents, Buffer.alloc(padded(contents.length) - contents.length)]));
+    const cdnKey = randomUUID();
+    await server.storeAttachmentOnCdn(3, cdnKey, uploaded.blob);
+    const contentType = `image/${extname(file).slice(1).toLowerCase().replace('jpg', 'jpeg')}`;
+    const attachments = [{
+      ...attachmentToPointer(cdnKey, { ...uploaded, size: contents.length }),
+      contentType, cdnNumber: 3, fileName: basename(file), width: width ?? null, height: height ?? null,
+    }];
+    const person = find(people, who);
+    const options = { timestamp, sealed: true, group: group && find(groups, group) };
+    const content = { content: { dataMessage: {
+      ...EMPTY_DATA_MESSAGE, body: text || null, attachments, timestamp: BigInt(timestamp),
+      groupV2: options.group?.toContext() ?? null, profileKey: person.profileKey.serialize(),
+    } }, pniSignatureMessage: null, senderKeyDistributionMessage: null };
+    for (const device of await linked()) await (await introduced(person, device)).sendRaw(device, content, options);
+  },
+  // The SHA-256 of each picture they got from Alice with this text, or without any, or the files in base64.
+  async pictured({ who, text, files }) {
+    return got[who].messages
+      .filter((m) => from(m, alice) && m.body === (text ?? ''))
+      .flatMap((m) => m.dataMessage.attachments)
+      .filter((a) => a.contentType?.startsWith('image/'))
+      .map((a) => (files ? download(a).toString('base64') : sha256(download(a)).toString('hex')));
+  },
   // Alice writes on her phone, which tells her other devices.
   async phone({ to, text }) {
     const timestamp = now();
@@ -128,6 +161,25 @@ console.log('ready');
 function find(things, name) {
   if (!Object.hasOwn(things, name)) throw new Error(`no ${name} among ${Object.keys(things).join(', ')}`);
   return things[name];
+}
+
+function sha256(bytes) {
+  return createHash('sha256').update(bytes).digest();
+}
+
+// As Signal's apps do, so that a file's length tells less.
+function padded(length) {
+  return Math.max(541, Math.floor(1.05 ** Math.ceil(Math.log(length) / Math.log(1.05))));
+}
+
+// What their app would show: refuses a file that isn't the one the message describes.
+function download({ attachmentIdentifier, key, digest, size }) {
+  const file = readFileSync(join(directory, 'cdn/attachments', attachmentIdentifier.cdnKey));
+  const [iv, encrypted, mac] = [file.subarray(0, 16), file.subarray(16, -32), file.subarray(-32)];
+  const wanted = createHmac('sha256', key.subarray(32)).update(iv).update(encrypted).digest();
+  if (!wanted.equals(mac) || !sha256(file).equals(Buffer.from(digest))) throw new Error('the picture is damaged');
+  const decipher = createDecipheriv('aes-256-cbc', key.subarray(0, 32), iv);
+  return Buffer.concat([decipher.update(encrypted), decipher.final()]).subarray(0, size);
 }
 
 // Alice's devices besides her phone.
@@ -223,6 +275,12 @@ function speakAsPresage(server) {
   https.on('request', async (request, response) => {
     const { pathname, search } = new URL(request.url, 'https://localhost');
     if (pathname === '/org.signal.chat.keys.Keys/GetPreKeys') return getPreKeys(request, response, '');
+    // Signal's CDN has what is uploaded at the same path as the rest.
+    if (pathname.startsWith('/attachments/') && !(await server.fetchAttachment(pathname.split('/')[2]))) {
+      request.url = `/cdn3${pathname}`;
+    }
+    // presage begins an upload and then sends the file, which the mock looks for without the directory in its name.
+    if (['HEAD', 'PATCH'].includes(request.method)) request.url = pathname.replace('/cdn3/attachments/', '/cdn3/attachments%2F');
     if (request.httpVersionMajor === 2 || pathname.startsWith('/attachments/') || pathname.startsWith('/cdn3/')) {
       return mock(request, response);
     }

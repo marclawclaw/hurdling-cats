@@ -2,6 +2,7 @@ import QtQuick
 import QtTest
 
 import "../qml/HurdlingCats"
+import "../qml/HurdlingCats/logic.js" as Logic
 
 TestCase {
     name: "Store"
@@ -333,9 +334,10 @@ TestCase {
         const text = s => ({ type: "text", value: { plain: s, html: null } })
         bridge.history = { x: [say("a", text("The café is open")), say("b", text("OPEN the door\nat the Cafe")), say("c", text("open")),
                                say("d", { type: "media", value: { kind: "image/png", name: "cafe-open.png", media: "m" } }),
+                               say("i", { type: "media", value: { kind: "image", name: "1.jpg", caption: "Café, still\nopen", image: null } }),
                                say("e", { type: "deleted" }), say("f", { type: "locked" }), say("g", { type: "unsupported", value: "open cafe" }),
                                say("h", { type: "notice", value: "open cafe" })] }
-        compare(search("open CAFÉ"), ["x: d b a"])
+        compare(search("open CAFÉ"), ["x: i d b a"])
         compare(search("nothing"), [])
     }
 
@@ -660,7 +662,7 @@ TestCase {
         compare([back.text, back.note, back.state], ["keep me", "Not sent: no", "failed"])
         verify(store.mayDuplicate(back))
         store.sendAgain(back)
-        compare(sends(), [{ type: "send", text: "keep me", reply_to: "m1", request: request }])
+        compare(sends(), [{ type: "send", text: "keep me", reply_to: "m1", request: request, image: null }])
         restart()
         compare(unsent(0), [])
     }
@@ -712,6 +714,26 @@ TestCase {
         store.sendAgain(store.main.pending[0])
         restart()
         compare(unsent(0)[0].note, "Closed while sending. It may or may not have been sent.")
+    }
+
+    function test_of_a_picture_the_words_and_the_name_survive_quitting() {
+        const cat = { name: "cat.png", mime: "image/png", data: "QUJD", width: 2, height: 1 }
+        store.open(place(0))
+        bridge.failures = { act: "not_possible" }
+        store.send(store.main, "my cat", null, cat)
+        store.send(store.main, "", null, cat)
+        store.setDraft(JSON.stringify(Object.values(place(1))), { text: "", replyTo: null, image: cat })
+        store.keep()
+        bridge.failures = {}
+        verify(bridge.kept.indexOf("QUJD") < 0, "too large to keep")
+        // Twice, as nothing is there to take the name from the second time.
+        for (let i = 0; i < 2; ++i) {
+            restart()
+            compare(unsent(0).map(Logic.lostNote), [". cat.png wasn't kept, so sent again, it goes without it.", ". cat.png wasn't kept."])
+            compare(rows().find(r => r.title === "Chat y").line, "Draft: Picture")
+        }
+        store.sendAgain(unsent(0)[0])
+        compare([sends()[0].text, sends()[0].image], ["my cat", null])
     }
 
     function test_a_message_that_was_sent_is_not_offered_again() {

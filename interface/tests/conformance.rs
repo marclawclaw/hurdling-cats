@@ -37,6 +37,9 @@ enum Fault {
     InvitesOtherwise,
     RepeatsALink,
     HidesWhatALinkMeans,
+    ImagesUnoffered,
+    SendsAnotherImage,
+    LosesTheCaption,
 }
 
 struct Broken {
@@ -135,6 +138,13 @@ impl Provider for Broken {
         Ok(w)
     }
 
+    fn image(&self, account: &str, conversation: &str, key: &str) -> Result<String> {
+        match self.fault {
+            Fault::ImagesUnoffered => Ok("x".into()),
+            _ => self.mock.image(account, conversation, key),
+        }
+    }
+
     fn act(&self, account: &str, conversation: &str, mut action: Action) -> Result<Option<String>> {
         match (self.fault, &mut action) {
             (Fault::SendsAgain, Action::Send { request, .. }) => {
@@ -148,6 +158,8 @@ impl Provider for Broken {
             (Fault::ThreadsLeak, Action::Send { .. }) => {
                 return self.mock.act(account, conversation.split('/').next().unwrap(), action);
             }
+            (Fault::SendsAnotherImage, Action::Send { image: Some(image), .. }) => image.data.push('='),
+            (Fault::LosesTheCaption, Action::Send { text, image: Some(_), .. }) => text.clear(),
             (Fault::EditDoesNothing, Action::Edit { text, .. }) => text.clear(),
             (Fault::RetriesAnything, Action::Retry { .. }) => return Ok(None),
             _ => {}
@@ -259,6 +271,7 @@ catches! {
     makes_unoffered_groups: MakesUnofferedGroups, refused_groups, "wanted NotPossible, but it succeeded";
     invites_unoffered: InvitesUnoffered, refused_groups, "which it doesn't offer";
     hides_the_bad_address: HidesTheBadAddress, refused_groups, "which address is bad";
+    images_unoffered: ImagesUnoffered, images, "which it doesn't have";
     links_unoffered: LinksUnoffered, refused_groups, "invite_link, which it doesn't offer";
 }
 
@@ -308,6 +321,8 @@ catches_sending! {
     sends_again: SendsAgain, send_once, "the same request";
     acts_without_offering: ActsWithoutOffering, can_matches_act, "but it succeeded";
     offers_without_acting: OffersWithoutActing, can_matches_act, "which can offers";
+    sends_another_image: SendsAnotherImage, image, "another file";
+    loses_the_caption: LosesTheCaption, image, "is lost";
     edit_does_nothing: EditDoesNothing, can_matches_act, "still reads";
     threads_leak: ThreadsLeak, thread, "not in the next window";
     retries_anything: RetriesAnything, can_matches_act, "didn't fail";

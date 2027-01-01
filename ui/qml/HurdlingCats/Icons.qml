@@ -15,6 +15,7 @@ QtObject {
     readonly property url react: Qt.resolvedUrl("../icons/react.svg")
     readonly property url down: Qt.resolvedUrl("../icons/down.svg")
     readonly property url send: Qt.resolvedUrl("../icons/send.svg")
+    readonly property url image: Qt.resolvedUrl("../icons/image.svg")
     readonly property url chat: Qt.resolvedUrl("../icons/chat.svg")
     readonly property url channel: Qt.resolvedUrl("../icons/channel.svg")
     readonly property url person: Qt.resolvedUrl("../icons/person.svg")

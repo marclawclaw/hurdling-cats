@@ -36,7 +36,8 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
 - Verify it with your recovery key, or by comparing emoji with another of your devices. Until then, old
   encrypted messages stay unreadable. Emoji verification hasn't been tried with Element yet.
 - Reading a chat sends read receipts, unless you make them private in Matrix Settings.
-- Images and files show as their name only. One account at a time.
+- Pictures show and can be sent, made smaller and without the place and camera in their files. Videos and other files
+  show as their name only. One account at a time.
 - What you have written and not sent is kept on this computer too, encrypted in the same way. Settings > Chats says where its key is.
 - To leave, use "Log out" in Matrix Settings. "Remove anyway" can leave the session open on the server.
 - Module names aren't signed in Basecamp, so any module you install could pose as Hurdling Cats.
