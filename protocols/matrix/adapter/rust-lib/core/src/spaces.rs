@@ -2,7 +2,7 @@
 //! that aren't.
 
 use crate::{
-    interface::contract::{Conversation, ConversationState, Invites, Kind, Section, Space},
+    interface::contract::{Conversation, ConversationState, Invites, Kind, Leaving, Section, Space},
     session::{ENCRYPTED, UNKNOWN},
 };
 use matrix_sdk::{
@@ -218,5 +218,8 @@ fn conversation(chunk: &SpaceHierarchyRoomsChunk) -> Conversation {
         activity_ms: 0,
         preview: None,
         invites: Invites::None,
+        can: vec![],
+        inviters: None,
+        leaving: Leaving::None,
     }
 }
