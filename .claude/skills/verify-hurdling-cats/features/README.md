@@ -61,7 +61,9 @@ Leave out how it is built. Never weaken a journey to make it pass: a journey tha
 - [Logos Chat](./logos-chat.md): starting an account, writing first, being written to, going on in the same chat after a restart, with somebody on Logos' own module.
 - [Logos Chat: delivery, replies and reactions](./logos-delivery.md): delivered, not sent, sending again, answering, reacting, restarts on both sides.
 - [Logos Chat identities](./logos-identities.md): a second one, a throwaway and what is left of it, whose chat it is, removing one.
+- [One Logos Chat identity on several computers](./logos-computers.md): a backup, using it on another computer, talking on both, taking one off and bringing it back.
 - [Logos Chat: hide where you write from](./logos-mix.md): when it takes effect, writing, no route, sending again.
+- [Logos Chat on a private network](./logos-private-network.md): joining a family's network with its invitation, chatting there, after a restart, passing the invitation on, going back to Logos' network and returning.
 - [Freenet](./freenet.md): adding the account, another node, making a River room, inviting with a link, talking, taking an invitation, after a restart.
 - [Ratspeak](./ratspeak.md): making an address, a server, writing first, a reaction, somebody who is away, unread, after a restart.
 - [Signal](./signal.md): linking with the QR code, reading, answering, a group, writing on the phone, after a restart, unlinking.

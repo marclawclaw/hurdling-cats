@@ -28,9 +28,10 @@ const SAID: &[(&[&str], &str)] = &[
     (&["too large to send with anonymity"], "it is too long to send while you hide where you write from"),
     (&["anonymity is required", "anonymity required"], "where you write from can't be hidden right now, so nothing is sent"),
     // What is around it.
+    (&["on another network", "for another network", "on the private network"], "Logos Chat is still on another network. Restart Basecamp"),
     (
         &["read account log", "publishing the account's log", "error sending request", "http: ", "server returned status"],
-        "Logos' directory can't be reached. Check your internet connection and try again",
+        "the directory of contacts can't be reached. Check your internet connection and try again",
     ),
     (&["persistence path"], "Basecamp gave it no folder to keep its files in"),
     (
@@ -64,7 +65,10 @@ mod tests {
     fn a_person_reads_plain_words() {
         for (text, said) in [
             ("participant resolution failed: No account was found for address 12ab", "nobody has this address"),
-            ("participant resolution failed: http: error sending request for url (https://x)", "Logos' directory can't be reached"),
+            (
+                "participant resolution failed: http: error sending request for url (https://x)",
+                "the directory of contacts can't be reached",
+            ),
             ("the message cannot be sent again: message 9f can't be sent again as it was", "the others could no longer read it"),
             ("the message cannot be sent again: it is still being sent", "it is still being sent"),
             ("a display name is limited to 64 bytes of UTF-8, and this one is 70", "this name is too long"),
@@ -74,7 +78,7 @@ mod tests {
                 "where you write from can't be hidden",
             ),
             ("the account did not start: read account from chat.db failed: disk I/O error", "its files on this computer"),
-            ("the account did not start: read account log failed: server returned status 502: bad", "Logos' directory"),
+            ("the account did not start: read account log failed: server returned status 502: bad", "the directory of contacts"),
             ("mls error: GroupStateError(UseAfterEviction)", "something went wrong inside Logos Chat"),
         ] {
             assert!(plain(text).starts_with(said), "{text}: {}", plain(text));

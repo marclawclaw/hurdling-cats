@@ -1,6 +1,16 @@
   ; For the settings app. All but `settings` answer at once; `settings` shows how the work goes.
   method settings() -> tstr
+  ; `preset` names one of Logos' networks. It doesn't matter while a private one is chosen.
   method start(preset: tstr) -> tstr
+  ; What an invitation to a private network says, with its text. Nothing is done with it yet.
+  method read_invitation(text: tstr) -> tstr
+  method open_invitation(path: tstr) -> tstr
+  ; Goes to the private network that the invitation is for: at once, or if Logos Chat runs, when Basecamp starts next.
+  method join(text: tstr) -> tstr
+  ; The same for one that was joined before, or for Logos' own if `id` is empty.
+  method use_network(id: tstr) -> tstr
+  ; The invitation to the private network that was chosen, as text.
+  method invitation() -> tstr
   method set_name(account: tstr, name: tstr) -> tstr
   ; Makes another identity. A throwaway one is never written to disk, and is gone when Basecamp closes.
   method new_identity(name: tstr, throwaway: bool) -> tstr

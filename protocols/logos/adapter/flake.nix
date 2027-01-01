@@ -5,7 +5,7 @@
     logos-module-builder.url = "github:logos-co/logos-module-builder/0.4.0";
     # The input's name is the dependency's name, which is how the builder finds it. It keeps its own
     # builder, so it is built as released.
-    phi_chat_module.url = "github:marclawclaw/logos-chat-module/234a58d45e67b2a37e797169495c2670e88ef697";
+    phi_chat_module.url = "github:marclawclaw/logos-chat-module/4d656a028f6413bde77253a642e0b7f846064b11";
   };
 
   outputs = inputs@{ logos-module-builder, phi_chat_module, ... }:
@@ -35,7 +35,11 @@
           adapter = build system { src = source system; configFile = ./metadata.json; flakeInputs = inputs; };
           chat = phi_chat_module.packages.${system};
           delivery = phi_chat_module.inputs.logos-delivery-module;
+          needed = (builtins.head (nixpkgs.lib.importJSON ./metadata.json).dependencies).version;
+          pinned = (nixpkgs.lib.importJSON "${phi_chat_module}/metadata.json").version;
         in
+        # Basecamp doesn't open the adapter otherwise.
+        assert nixpkgs.lib.assertMsg (needed == pinned) "metadata.json needs phi_chat_module ${needed}, but ${pinned} is pinned";
         adapter // {
           test-ui-lgx = (build system {
             src = ./test-ui;
@@ -63,6 +67,6 @@
             delivery_module = delivery;
             inherit (delivery.inputs) logos-delivery rln_module rln_lez_module membership_allocation_client_module;
           }));
-        });
+        } // nixpkgs.lib.optionalAttrs (chat ? community-server) { inherit (chat) community-server; });
     };
 }

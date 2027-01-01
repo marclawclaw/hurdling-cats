@@ -11,7 +11,7 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
 | Protocol | State |
 |---|---|
 | Matrix | Works, on local test servers. Not tried yet with a real account |
-| Logos Chat | Works on `logos.dev` |
+| Logos Chat | Works on `logos.dev`, and on a network that you run yourself |
 | Signal | Works with Signal's own mock server. Not tried yet with a real account. See [its README](protocols/signal/README.md) first; AGPL-3.0 |
 | Freenet (River) | Works with nodes that only find each other. Not tried yet on the real Freenet. See [its README](protocols/freenet/README.md) first |
 | Ratspeak | Works between nodes on one computer. Not tried yet on a real Reticulum network. See [its README](protocols/ratspeak/README.md) first; its node is for non-commercial use only |
@@ -78,6 +78,7 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
   after it starts if another of your computers is on, and about ten if only the people you write with are. What they write
   before that doesn't reach it. In a group with somebody on an older Hurdling Cats, an admin's app has to let it in, and a chat
   with somebody on Logos' own Chat app has to be started again.
+- A backup of an identity on a private network only opens on that network, so use the network's invitation on the other computer first.
 - Your computers don't share what you read, your drafts and the names you give people. "Delivered" only shows where you
   wrote, and a link to your group only works while the computer that made it is on. Anybody can see how many you use.
 - **You can take a computer off an identity**, for example one that you gave away. It can't read or write from then on, but it
@@ -90,6 +91,12 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
   start a chat with people on other apps while it is on, and it starts and stops when you restart Basecamp.
 - Message history and keys are stored by Logos Chat itself, under a key derived from the file's path. Treat them as
   unencrypted.
+- **A family or community can run its own network**, with [one program on one Linux computer](https://github.com/marclawclaw/logos-chat-module/blob/master/community/README.md).
+  It writes an invitation, which members open in Logos Chat Settings. They reach only each other there. Each network has
+  its own address and chats, and you are on one at a time: changing it takes a restart of Basecamp. Whoever runs the network sees
+  members' IP addresses, whom they look up and when they write, but not what. Whoever has the invitation can join, and nobody
+  can be put out again. It works well with up to about 14 people online at once. With more, messages may come late.
+  "Hide where you write from" isn't available there.
 - **Pictures, files and voice messages only work with people who use Hurdling Cats**, in this version or a later one. At most
   40 KB fits through Logos' mixnet, so pictures arrive small, and a voice message has up to 50 seconds. Logos' own Chat app
   can't show them, so none are sent to it. An older Hurdling Cats shows nothing of a file or a voice message.

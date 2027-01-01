@@ -29,6 +29,8 @@ Rectangle {
     property bool accountWasThere: false
 
     readonly property bool ready: settings !== null && settings.running && settings.identities.length > 0
+    readonly property var networks: settings ? settings.networks : { private: null, joined: [], after_restart: false }
+    readonly property string networkName: networks.private ? clean(networks.private.name) : "Logos' public network"
     readonly property var identities: settings ? settings.identities : []
     // Whether one of them has to be started again.
     readonly property bool broken: identities.some(function (i) { return !!i.error })
@@ -67,8 +69,10 @@ Rectangle {
             unreachable = reply.ok === undefined && !(reply.error && reply.error.message)
             if (reply.ok !== undefined)
                 done(reply.ok)
-            else
-                refused = unreachable ? "" : clean(reply.error.message)
+            else {
+                const why = unreachable ? "" : clean(reply.error.message)
+                refused = why.charAt(0).toUpperCase() + why.slice(1)
+            }
         }, 20000)
     }
 
@@ -485,7 +489,7 @@ Rectangle {
                     Layout.fillWidth: true
                     severity: LogosNotice.Error
                     message: root.unreachable ? "The Logos Chat adapter is not answering."
-                           : root.refused || (root.settings ? root.clean(root.settings.error) : "")
+                           : (!joining.visible && root.refused) || (root.settings ? root.clean(root.settings.error) : "")
                     shown: message !== ""
                 }
 
@@ -691,13 +695,24 @@ Rectangle {
                     Layout.topMargin: Theme.spacing.medium
                     text: "Network"
                 }
+                LogosNotice {
+                    objectName: "afterRestart"
+                    Layout.fillWidth: true
+                    shown: root.networks.after_restart
+                    title: "Restart Basecamp to go to " + root.networkName
+                    message: "Until then you stay where you are. Each network has its own address and chats: those you have now are "
+                             + "here again when you come back to this one."
+                }
                 LogosFormLayout {
                     visible: root.ready
                     Layout.fillWidth: true
                     Fact {
                         objectName: "network"
                         label: "Network"
-                        text: !root.settings ? "" : root.settings.preset ? root.clean(root.settings.preset) : "Chosen by another app"
+                        // While another one still runs, the notice above says which comes next.
+                        visible: !root.networks.after_restart
+                        text: !root.settings ? "" : root.networks.private ? root.networkName + " (private)"
+                            : root.settings.preset ? root.clean(root.settings.preset) : "Chosen by another app"
                     }
                     Fact {
                         objectName: "connection"
@@ -711,7 +726,8 @@ Rectangle {
                 }
 
                 LogosFormLayout {
-                    visible: root.settings !== null && (!root.settings.running || root.settings.connection.type === "offline" || root.broken)
+                    visible: root.settings !== null && !root.networks.after_restart
+                             && (!root.settings.running || root.settings.connection.type === "offline" || root.broken)
                     Layout.fillWidth: true
                     rightActions: [
                         LogosButton {
@@ -723,6 +739,7 @@ Rectangle {
                         }
                     ]
                     LogosFormField {
+                        visible: !root.networks.private
                         label: "Network"
                         help: "logos.test also needs an RLN membership. Everyone you talk to has to be on the same one."
                         LogosComboBox {
@@ -738,8 +755,165 @@ Rectangle {
                     }
                 }
 
+                Note {
+                    objectName: "privateText"
+                    visible: !!root.networks.private && !root.networks.after_restart
+                    text: "You reach only people on this network, and nobody outside can reach you. Whoever runs it sees your IP address, whom "
+                          + "you look up and when you write, but not what. Whoever has the invitation can join."
+                }
+                Flow {
+                    visible: root.settings !== null && !joining.visible
+                    Layout.fillWidth: true
+                    spacing: Theme.spacing.small
+                    LogosButton {
+                        objectName: "joinNetwork"
+                        text: "Join a private network…"
+                        enabled: !root.busy
+                        onClicked: joining.open()
+                    }
+                    LogosButton {
+                        id: passOn
+                        objectName: "copyInvitation"
+                        property bool copied: false
+                        visible: !!root.networks.private
+                        text: copied ? "Copied" : "Copy the invitation"
+                        onClicked: {
+                            root.refused = ""
+                            root.ask("invitation", [], function (text) {
+                                clipboard.text = text
+                                clipboard.selectAll()
+                                clipboard.copy()
+                                clipboard.text = ""
+                                copied = true
+                                copiedFor.restart()
+                            })
+                        }
+                        Timer { id: copiedFor; interval: 3000; onTriggered: passOn.copied = false }
+                        TextEdit { id: clipboard; visible: false; textFormat: TextEdit.PlainText }
+                    }
+                    Repeater {
+                        // The networks to go to from here, Logos' own among them.
+                        model: [{ id: "", name: "Logos' public network" }].concat(root.networks.joined)
+                            .filter(function (n) { return n.id !== (root.networks.private ? root.networks.private.id : "") })
+                        LogosButton {
+                            required property var modelData
+                            objectName: "useNetwork"
+                            text: "Go to " + root.clean(modelData.name)
+                            enabled: !root.busy
+                            onClicked: root.act("use_network", [modelData.id])
+                        }
+                    }
+                }
+                LogosFormLayout {
+                    id: joining
+                    objectName: "joining"
+                    // What the invitation says, once it was read.
+                    property var found: null
+
+                    function open() {
+                        root.refused = ""
+                        found = null
+                        pasted.text = ""
+                        visible = true
+                    }
+
+                    function read(method, from) {
+                        root.refused = ""
+                        root.ask(method, [from], function (preview) { joining.found = preview })
+                    }
+
+                    visible: false
+                    Layout.fillWidth: true
+                    rightActions: [
+                        LogosButton {
+                            objectName: "cancelJoining"
+                            text: "Cancel"
+                            onClicked: { root.refused = ""; joining.visible = false }
+                        },
+                        LogosButton {
+                            objectName: "openInvitation"
+                            visible: !joining.found
+                            text: "Open a file…"
+                            onClicked: invitationFile.open()
+                        },
+                        LogosButton {
+                            objectName: "readInvitation"
+                            visible: !joining.found
+                            text: "Continue"
+                            variant: LogosButton.Variant.Primary
+                            enabled: pasted.text.trim() !== ""
+                            onClicked: joining.read("read_invitation", pasted.text)
+                        },
+                        LogosButton {
+                            objectName: "join"
+                            visible: !!joining.found
+                            text: "Join"
+                            variant: LogosButton.Variant.Primary
+                            enabled: !root.busy
+                            onClicked: {
+                                root.refused = ""
+                                root.ask("join", [joining.found.text], function () {
+                                    joining.visible = false
+                                    root.refresh()
+                                })
+                            }
+                        }
+                    ]
+
+                    Heading {
+                        objectName: "joiningTitle"
+                        text: joining.found ? "Join " + root.clean(joining.found.name) + "?" : "Join a private network"
+                    }
+                    Note {
+                        visible: !joining.found
+                        text: "A family or community can run a network of its own. Whoever runs it gives you an invitation."
+                    }
+                    LogosFormField {
+                        visible: !joining.found
+                        label: "Invitation"
+                        help: "Paste its text here, or open the file."
+                        LogosTextField {
+                            id: pasted
+                            objectName: "invitation"
+                        }
+                    }
+                    LogosNotice {
+                        // Here, as the top of the page can be out of sight.
+                        objectName: "joiningError"
+                        Layout.fillWidth: true
+                        severity: LogosNotice.Error
+                        message: root.refused
+                        shown: message !== ""
+                    }
+                    Fact {
+                        objectName: "hosts"
+                        visible: !!joining.found
+                        label: "Runs on"
+                        text: joining.found ? root.clean(joining.found.hosts.join(", ")) : ""
+                    }
+                    Note {
+                        objectName: "joiningText"
+                        visible: !!joining.found
+                        text: !joining.found ? "" : [
+                            joining.found.known
+                                ? "You joined this network before, and your address and chats there are still here. If the computers above are new "
+                                  + "to you, make sure that the invitation comes from whoever runs it."
+                                : "You get a new address there, and reach only people on that network.",
+                            "Whoever runs it sees your IP address, whom you look up and when you write, but not what. "
+                                + (joining.found.private_lookups ? "" : "So do others on the way, such as your internet provider."),
+                            "You are on one network at a time. Your chats elsewhere stay on this computer until you go back."
+                        ].join("\n\n")
+                    }
+                }
+                FileDialog {
+                    id: invitationFile
+                    title: "Choose an invitation"
+                    nameFilters: ["Invitations (*.json)", "All files (*)"]
+                    onAccepted: joining.read("open_invitation", decodeURIComponent(String(selectedFile).replace(/^file:\/\//, "")))
+                }
+
                 RowLayout {
-                    visible: root.settings !== null
+                    visible: root.settings !== null && (!root.networks.private || root.settings.hide)
                     Layout.fillWidth: true
                     spacing: Theme.spacing.medium
                     LogosText {
@@ -782,7 +956,7 @@ Rectangle {
                 Note {
                     id: hideText
                     objectName: "hideText"
-                    visible: root.settings !== null
+                    visible: hide.visible
                     text: "While it is on, your messages take a route through other computers, so that it is hard to see which IP address they "
                           + "come from. They arrive more slowly, and if no route is free they aren't sent. You can't start a chat with people who "
                           + "use other chat apps, or invite them.\n\n"
