@@ -29,6 +29,16 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
 | `protocols/<name>/` | An adapter module and its settings app |
 | `experiments/` | Test harnesses that run without Logos |
 
+## Notifications
+
+- While you do something else, your desktop tells you of new messages. They name the chat, not what was written, unless you
+  choose so in Settings > Chats. Muted chats stay silent.
+- **Basecamp has to run, with Hurdling Cats open in it.** Closing its window is fine, as it goes on in the tray. After
+  quitting Basecamp, or closing Hurdling Cats in it, nothing arrives.
+- A click opens the chat. Some desktops, such as GNOME on Wayland, may only say that Basecamp is ready instead of showing it.
+- The number of chats with something new is on Basecamp's icon in KDE Plasma and Ubuntu's dock. GNOME as Fedora has it
+  shows no numbers. The desktop also has to know Basecamp as an app, which `dogfood.sh` leaves out.
+
 ## Before you use a real Matrix account
 
 - Your login and messages are encrypted on disk. The key goes in the system keyring; without one it lies in

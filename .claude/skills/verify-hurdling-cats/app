@@ -14,6 +14,8 @@
                                 at {node} and is reached at the address {peer}: the peer
                                 "signal" adds Signal, with the mock server that Signal Desktop's tests use, our
                                 own phone, and bob and carol, whom alice knows there
+                                With NOTIFY=1 before it, the display is a desktop that shows notifications, and a
+                                session bus without a keyring. Else there is neither
   app doctor                    is this run worth driving? Changes nothing
   app film <feature>            start the video; the next screenshots belong to this feature
   app cut                       end the video, check it, and make a sheet of stills from it
@@ -75,6 +77,10 @@
   app freeze mock|matrix|hub    its adapter, or the hub, hangs: it is there, and answers nothing, until `app thaw`
                                 or `app restart`
   app thaw mock|matrix|hub      it goes on, with all that it was asked meanwhile
+  app popup <text>              with NOTIFY=1: until a notification on the display has this text, or none if given as '!text'
+  app popup click               click the one at the top
+  app icon <n>                  until the desktop was told to show this number on Basecamp's icon
+  app hide                      close Basecamp's window, which goes on running without one
   app crash mock|matrix|hub     its process ends at once. Whoever needs it next starts it again
   app restart                   quit Basecamp with Ctrl+Q and start it again on the same profile
   app quit, app open            the two halves of it, for what happens in between
@@ -116,7 +122,7 @@ NETWORK = "logos.dev"
 BOOT_KEY, BOOT_ID = "3e6fd28987c2b18facafd2a81b973d4834c3313c93dcd1c02463ce349d8f843f", "16Uiu2HAmFpYD9dAW3AUx2ym8SxUgyQfERRGw2tVv7YDqKR5o9D9K"
 TOOLS = {"sway": "sway-unwrapped", "wtype": "wtype", "grim": "grim", "wf-recorder": "wf-recorder",
          "ffmpeg": "ffmpeg-headless^bin", "tuwunel": "matrix-tuwunel", "emoji": "noto-fonts-color-emoji",
-         "symbols": "unifont^out"}
+         "symbols": "unifont^out", "mako": "mako", "dbus": "dbus^out"}
 
 
 class Failed(Exception):
@@ -164,7 +170,7 @@ def environment(run):
         keep["HC_SIGNAL_TEST_SERVER"] = f"{root}/signal/server.json"
     return keep | {
         "HC_VERIFY_RUN": run["id"], "HOME": f"{root}/home", "TMPDIR": f"{root}/tmp", "XDG_RUNTIME_DIR": f"{root}/x",
-        "DBUS_SESSION_BUS_ADDRESS": f"unix:path={root}/no-bus",
+        "DBUS_SESSION_BUS_ADDRESS": f"unix:path={root}/{'bus' if run.get('notify') else 'no-bus'}",
         "WAYLAND_DISPLAY": run.get("display", ""), "SWAYSOCK": f"{root}/x/sway",
     } | run.get("network", {})
 
@@ -429,6 +435,8 @@ def start(what=""):
         spawn(run, "keyboard", [exe("wtype"), "-s", "2000000000"])
         spawn(run, "homeserver", ["bash", str(REPO / "experiments/matrix/homeserver.sh"), "sleep", "infinity"], TUWUNEL=exe("tuwunel"), PORT=str(server_port),
               TUWUNEL_DB_POOL_WORKERS="8", TUWUNEL_DB_POOL_MAX_WORKERS="64")  # Else it takes a thousand threads.
+        if os.environ.get("NOTIFY"):
+            desktop_start(run)
         if what == "freenet":
             node_start(run, node_port)
         if what == "logos" and os.environ.get("LOCAL"):
@@ -452,6 +460,50 @@ def start(what=""):
         print(f"Starting failed. Logs: {evidence}. Run app stop to clean up.", file=sys.stderr)
         raise
     print(f"Ready: {run['source']}\nEvidence: {evidence}")
+
+
+def desktop_start(run):
+    """A session bus that starts nothing by itself, so no keyring, and a program that shows notifications."""
+    run["notify"] = True
+    save(run)
+    conf = Path(run["root"], "bus.conf")
+    conf.write_text(f"""<busconfig><type>session</type><listen>unix:path={run['root']}/bus</listen><auth>EXTERNAL</auth>
+<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>""")
+    spawn(run, "bus", [str(BUILDS / "dbus/bin/dbus-daemon"), "--nofork", f"--config-file={conf}"])
+    until("no session bus; see bus.log", lambda: Path(run["root"], "bus").exists(), 10)
+    spawn(run, "icon", [str(BUILDS / "dbus/bin/dbus-monitor"), "--session", "type=signal,interface=com.canonical.Unity.LauncherEntry"])
+    spawn(run, "mako", [exe("mako"), "--default-timeout", "0"])
+    until("nothing shows notifications; see mako.log", lambda: popups(run) is not None, 10)
+
+
+def popups(run):
+    """What the notifications on the display say, the newest first."""
+    if not run.get("notify"):
+        raise Failed("this run has no notifications. Start it with NOTIFY=1")
+    got = subprocess.run([str(BUILDS / "mako/bin/makoctl"), "list", "-j"], env=environment(run), capture_output=True, text=True)
+    return None if got.returncode else [f"{n['summary']} | {n['body']}" for n in json.loads(got.stdout)]
+
+
+def popup(run, text):
+    if text == "click":
+        until("no notification is on the display", lambda: popups(run), 5)
+        swaymsg(run, f"seat - cursor set {int(SIZE.split('x')[0]) - 160} 35")
+        time.sleep(0.25)
+        swaymsg(run, "seat - cursor press button1; seat - cursor release button1")
+        return time.sleep(0.5)
+    def test():
+        return [p for p in popups(run) if text.removeprefix("!") in p]
+    if text.startswith("!"):
+        until("there is a notification with it", lambda: not test(), 20)
+    else:
+        return until("no notification has it", test, 20)[0]
+
+
+def icon(run, number):
+    def last():
+        counts = re.findall(r'string "count"\s+variant\s+int64 (\d+)', Path(run["evidence"], "icon.log").read_text())
+        return counts[-1] if counts else "0"
+    until(f"the number isn't {number}, but {last()}", lambda: last() == number, 20)
 
 
 def matrix(run, user, method, path, body=None, token=False):
@@ -1372,6 +1424,9 @@ def main():
         elif command == "quit": leave_basecamp(run)
         elif command == "open": basecamp(run)
         elif command == "network": network(run, *args)
+        elif command == "popup": result = popup(run, *args) or ""
+        elif command == "icon": icon(run, *args)
+        elif command == "hide": swaymsg(run, '[app_id="logos-basecamp"] kill')
         elif command in ("freeze", "thaw", "crash"):
             # Frozen is as on a computer that is out of memory.
             signal_to(run, *args, {"freeze": signal.SIGSTOP, "thaw": signal.SIGCONT, "crash": signal.SIGKILL}[command])

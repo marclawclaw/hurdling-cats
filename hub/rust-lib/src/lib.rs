@@ -2,7 +2,7 @@
 
 mod ipc;
 
-use hurdling_cats_hub::{Event, Hub, Pace, SystemKeyring};
+use hurdling_cats_hub::{bring_forward, Desktop, Event, Hub, Pace, SystemKeyring};
 use hurdling_cats_interface::contract::{self, argument, Code, Error, Result};
 use hurdling_cats_interface::hub::Place;
 use logos_rust_sdk::{current_caller, LogosCaller};
@@ -53,6 +53,12 @@ pub trait HurdlingCatsModule: Send + Sync + 'static {
     fn set_ui_state(&self, state: String) -> String;
     fn kept(&self) -> String;
     fn set_kept(&self, text: String) -> String;
+    /// Shows a notification of the desktop for a chat, in place of an earlier one for it.
+    fn notify(&self, place: String, title: String, text: String) -> String;
+    fn withdraw(&self, place: String) -> String;
+    fn set_count(&self, count: i64) -> String;
+    /// Takes all notifications away, and the number.
+    fn clear_notifications(&self) -> String;
     fn on_context_ready(&self, _ctx: &RustModuleContext) {}
 }
 
@@ -62,12 +68,14 @@ pub trait HurdlingCatsModuleEvents {
     fn conversations_changed(&self);
     /// The place is JSON, as in the calls.
     fn changed(&self, place: String);
+    /// The person clicked the notification for this chat.
+    fn notification_clicked(&self, place: String);
 }
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/generated/provider_gen.rs"));
 
 #[derive(Default)]
-struct Module(OnceLock<Hub>);
+struct Module(OnceLock<Hub>, OnceLock<Desktop>);
 
 fn emit(event: Event) {
     match event {
@@ -88,6 +96,10 @@ impl Module {
     }
 }
 
+fn no_desktop() -> Error {
+    Error::new(Code::Unavailable, "the hub is still starting")
+}
+
 fn place(json: &str) -> Result<Place> {
     argument(json)
 }
@@ -96,6 +108,13 @@ impl HurdlingCatsModule for Module {
     fn on_context_ready(&self, ctx: &RustModuleContext) {
         if !ctx.instance_persistence_path.is_empty() {
             let dir = Path::new(&ctx.instance_persistence_path);
+            let inside = dir.to_owned();
+            self.1.get_or_init(|| {
+                Desktop::new(Box::new(move |place| {
+                    emit_notification_clicked(&serde_json::json!(place).to_string());
+                    bring_forward(&inside);
+                }))
+            });
             self.0.get_or_init(|| Hub::start(dir, Box::new(ipc::Modules), Box::new(SystemKeyring), Pace::default(), Box::new(emit)));
         }
     }
@@ -211,6 +230,22 @@ impl HurdlingCatsModule for Module {
 
     fn set_kept(&self, text: String) -> String {
         self.answer(|h| h.set_kept(text))
+    }
+
+    fn notify(&self, at: String, title: String, text: String) -> String {
+        self.answer(|_| self.1.get().ok_or_else(no_desktop)?.notify(&place(&at)?, &title, &text))
+    }
+
+    fn withdraw(&self, at: String) -> String {
+        self.answer(|_| self.1.get().ok_or_else(no_desktop)?.withdraw(&place(&at)?))
+    }
+
+    fn set_count(&self, count: i64) -> String {
+        self.answer(|_| self.1.get().ok_or_else(no_desktop)?.set_count(count.clamp(0, u32::MAX.into()) as u32))
+    }
+
+    fn clear_notifications(&self) -> String {
+        self.answer(|_| self.1.get().ok_or_else(no_desktop)?.clear())
     }
 }
 
