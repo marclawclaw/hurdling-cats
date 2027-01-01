@@ -30,6 +30,8 @@ const CUT_OFF: &str = "Older messages from here are no longer available.";
 const STOPPED: &str = "Logos Chat is stopped. Start it again in Logos Chat Settings.";
 const HIDE_LATER: &str =
     "Hiding where you write from starts when you restart Basecamp. Until then, what you write in Logos Chat isn't sent.";
+/// After why a message couldn't be sent again.
+const INSTEAD: &str = " If trying once more doesn't help, copy it into a new message. Anyone who did get this one then sees both.";
 const LEAVING: &str = "You're leaving this group. That can take a few minutes.";
 
 /// How long to wait. Shorter in tests.
@@ -780,7 +782,11 @@ impl State {
             invites: if runs && may_invite { Invites::Addresses } else { Invites::None },
             can: if admin { vec![GroupCan::Rename, GroupCan::SetInviters] } else { vec![] },
             inviters: t.info().inviters.filter(|_| t.group()),
-            leaving: if t.group() && !ended { Leaving::Kept } else { Leaving::Forgotten },
+            leaving: match self.pending(t).any(|w| *w == What::Leave) {
+                _ if ended || !t.group() => Leaving::Forgotten,
+                true => Leaving::None,
+                false => Leaving::Kept,
+            },
             changing: self.pending(t).filter_map(|w| if let What::Change(c) = w { Some(c.clone()) } else { None }).collect(),
         }
     }
@@ -1194,15 +1200,18 @@ impl Inner {
     /// Sends a message that failed once more. chat_module says what came of it, also if there was no answer.
     fn resend(&self, at: &At, session: String, id: String) {
         // Looked at again, as switching on hiding stops it at once.
-        let result = self.lock().can_send(&at.account).map_err(|e| Fail::Refused(e.message));
-        let result = result.and_then(|()| self.chat.resend(&session, &id));
+        let result = self.lock().can_send(&at.account).map_err(|e| (e.message, ""));
+        let result = result.and_then(|()| match self.chat.resend(&session, &id) {
+            Err(Fail::Refused(why)) => Err((why, INSTEAD)),
+            _ => Ok(()),
+        });
         self.sync(Some(&session), false);
         self.update(&[at], |s| {
-            if let Err(Fail::Refused(why)) = result {
+            if let Err((why, instead)) = result {
                 s.tell(
                     session.clone(),
                     format!("unsent-{id}"),
-                    format!("A message couldn't be sent again: {}.", why.trim_end_matches('.')),
+                    format!("A message couldn't be sent again: {}.{instead}", why.trim_end_matches('.')),
                 );
             }
             s.resending.remove(&(session, id));
@@ -1749,7 +1758,7 @@ impl Provider for Adapter {
             let s = self.inner.lock();
             let t = s.conv(account, conversation)?;
             if s.pending(&t).any(|w| *w == What::Leave) {
-                return Ok(());
+                return Err(not_possible("you're already leaving this group"));
             }
             if t.group() && !t.ended() {
                 s.can_send(account)?;

@@ -1312,7 +1312,9 @@ fn a_group_that_we_left_or_were_put_out_of_stays_to_be_read() {
     a.changed(None);
     until("heard", || shown(&a, &id) == ["hello"]);
     a.leave(ME, &id).unwrap();
-    a.leave(ME, &id).unwrap();
+    assert_eq!(find(&a, &id).leaving, Leaving::None);
+    assert_eq!(a.leave(ME, &id).unwrap_err().code, Code::NotPossible);
+    conformance::reading(&a).unwrap();
     assert_eq!(fake.held.lock().unwrap().taken.len(), 1);
     assert!(matches!(find(&a, &id).state, ConversationState::ReadOnly(why) if why.contains("leaving")));
     assert!(fake.held.lock().unwrap().deleted.is_empty());

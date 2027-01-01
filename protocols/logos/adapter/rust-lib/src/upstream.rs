@@ -175,8 +175,12 @@ impl Chat for Module {
 
     fn manage(&self, conversation: &str, change: &Change) -> Result<()> {
         verdict(match change {
-            // No description here, as this app shows none.
-            Change::Rename { name } => ask(NETWORK, |c, f| c.set_group_metadata_async_with_timeout(conversation, name, "", NETWORK, f))?,
+            Change::Rename { name } => {
+                // Set together, and another app may have given it a description.
+                let all = ask(QUICK, |c, f| c.list_conversations_async_with_timeout(QUICK, f))?;
+                let about = all.into_iter().find(|c| c.convo_id == conversation).and_then(|c| c.description).unwrap_or_default();
+                ask(NETWORK, |c, f| c.set_group_metadata_async_with_timeout(conversation, name, &about, NETWORK, f))?
+            }
             Change::SetInviters { who } => {
                 let policy = if *who == Inviters::Admins { "admins" } else { "everyone" };
                 ask(NETWORK, |c, f| c.set_invite_policy_async_with_timeout(conversation, policy, NETWORK, f))?
