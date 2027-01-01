@@ -48,16 +48,13 @@ LogosDialog {
             text: root.address
             Accessible.name: "QR code of your address"
         }
-        RowLayout {
+        LogosCopyableText {
+            objectName: "codeAddress"
             Layout.fillWidth: true
-            spacing: Theme.spacing.small
-            AddressBlocks {
-                objectName: "codeAddress"
-                Layout.fillWidth: true
-                address: root.address
-                grouped: !!root.adapter && !!root.adapter.info.address_is_key
-            }
-            LogosCopyButton { objectName: "copyCode"; value: root.address }
+            text: Logic.clean(root.address)
+            copyText: root.address
+            textItem.wrapMode: TextEdit.WrapAnywhere
+            textItem.font.family: Theme.typography.mono
         }
         LogosText {
             Layout.fillWidth: true

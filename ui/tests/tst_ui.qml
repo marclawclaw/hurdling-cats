@@ -1117,9 +1117,14 @@ TestCase {
         compare(all("emptyAddress").length + all("emptyCode").length, 0)
     }
 
-    // The groups of an address as a dialog shows it.
-    function inBlocks(name) {
-        return all("block", child(name)).map(b => b.text)
+    // A dialog shows an address whole, and selecting or copying it takes exactly that.
+    function isOneString(name, address) {
+        const item = child(name)
+        item.textItem.selectAll()
+        compare(item.textItem.selectedText, address)
+        item.textItem.deselect()
+        compare(item.copyButtonItem.value, address)
+        tryVerify(() => item.textItem.contentWidth <= item.textItem.width)
     }
 
     function keysAreAddresses() {
@@ -1139,9 +1144,7 @@ TestCase {
             // Exactly that, as what reads it takes it all.
             compare(child("myCode").text, address)
             verify(child("myCode").fits)
-            compare(inBlocks("codeAddress").join(""), address)
-            compare(inBlocks("codeAddress").length, 16)
-            compare(child("copyCode").value, address)
+            isOneString("codeAddress", address)
             mouseClick(child("codeClose"))
             tryVerify(() => !child("myCode").visible)
         }
@@ -1183,8 +1186,8 @@ TestCase {
 
         mouseClick(one("detailsVerify"))
         tryVerify(() => child("verifyYes").visible)
-        compare(inBlocks("verifyAddress"), ["@the", "m"])
-        compare(inBlocks("verifyOwn"), ["@me"])
+        isOneString("verifyAddress", "@them")
+        isOneString("verifyOwn", "@me")
         // A stray key is not an answer.
         keyClick(Qt.Key_Return)
         keyClick(Qt.Key_Space)
