@@ -135,6 +135,8 @@ ColumnLayout {
             image = null
             lost = ""
             field.text = ""
+            // Changing the text saves, but a picture can be sent without any.
+            _save()
             store.send(timeline, value, to, picture)
         }
     }

@@ -178,6 +178,10 @@ TestCase {
         mouseClick(one("sendButton"))
         compare([sends()[0].text, sends()[0].image.data], ["", bridge.cat])
         verify(!one("attached").visible && !composer.sendable)
+        open(1)
+        open(0)
+        verify(!one("attached").visible, "what was sent is no draft")
+        compare(app.store.drafts, {})
         composer.attach("/home/me/my cat.png")
         one("messageField").text = "my cat"
         keyClick(Qt.Key_Return)
