@@ -124,7 +124,7 @@ QtObject {
     function adapter(module, state) {
         return { module: module, state: state || "running", accounts: [{ id: "a", address: "@me", name: null,
                  state: { type: "online" }, new_groups: "none" }],
-                 info: { contract: "0.4.0", protocol: "P-" + module, settings_app: module + "_ui", address_hint: "@x" } }
+                 info: { contract: "0.5.0", protocol: "P-" + module, settings_app: module + "_ui", address_hint: "@x" } }
     }
 
     function chat(module, id, unread) {

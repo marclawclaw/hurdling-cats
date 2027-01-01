@@ -294,7 +294,7 @@ impl Reading<'_> {
         }
         if let Some(s) = &m.sticker {
             return Some((
-                vec![Body::Media { kind: "sticker".into(), name: s.emoji.clone().unwrap_or("Sticker".into()), media: String::new() }],
+                vec![Body::Media { kind: "sticker".into(), name: s.emoji.clone().unwrap_or("Sticker".into()), caption: None, image: None }],
                 true,
             ));
         }
@@ -363,7 +363,7 @@ fn file(a: &AttachmentPointer) -> Body {
         "audio" => "Voice message".into(),
         _ => "File".into(),
     });
-    Body::Media { kind: kind.into(), name, media: String::new() }
+    Body::Media { kind: kind.into(), name, caption: None, image: None }
 }
 
 fn conversation(c: &ConversationIdentifier) -> Option<String> {

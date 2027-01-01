@@ -378,6 +378,7 @@ impl Session {
             name: self.name.lock().unwrap().clone(),
             state,
             new_groups: Invites::Addresses,
+            sends_images: false,
         }
     }
 
@@ -683,7 +684,8 @@ impl Session {
             }
         };
         match action {
-            Action::Send { text, reply_to, request } => {
+            Action::Send { image: Some(_), .. } => return Err(impossible("Pictures can't be sent yet.")),
+            Action::Send { text, reply_to, request, image: None } => {
                 if text.trim().is_empty() {
                     return Err(Error::new(Code::Invalid, "The message is empty."));
                 }

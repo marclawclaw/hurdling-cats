@@ -54,7 +54,7 @@ fn an_encrypted_chat_survives_a_restart() {
     alice.see(&chat, "that bob read it", |m| m.key == hello && m.sent == Some(Sent::Delivered));
 
     // Everything that can be done to a message, seen from the other side.
-    let reply = Action::Send { text: "a reply".into(), reply_to: Some(seen.key.clone()), request: "r".into() };
+    let reply = Action::Send { text: "a reply".into(), reply_to: Some(seen.key.clone()), request: "r".into(), image: None };
     let key = bob.act(&chat, reply.clone());
     assert_eq!(bob.act(&chat, reply), key, "the same request sent twice");
     let got = alice.see_text(&chat, "a reply");
@@ -549,7 +549,7 @@ fn a_message_the_server_refuses_and_a_room_that_may_only_be_read() {
     assert_eq!(bob.adapter.invite(&bob.me, &news, &["@carol:localhost".into()]).unwrap_err().code, Code::NotPossible);
     let heard = bob.see_text(&news, "hear ye");
     assert_eq!(heard.can, []);
-    let send = Action::Send { text: "me too".into(), reply_to: None, request: "x".into() };
+    let send = Action::Send { text: "me too".into(), reply_to: None, request: "x".into(), image: None };
     assert_eq!(bob.adapter.act(&bob.me, &news, send).unwrap_err().code, Code::NotPossible);
     conformance::closed_offer_nothing(&bob.adapter).unwrap();
 }
@@ -591,7 +591,7 @@ fn threads_are_conversations_of_their_own() {
     assert_eq!(alice.window(&thread).read_to, Some(reply.key.clone()));
     bob.see(&thread, "that alice read it", |m| m.sent == Some(Sent::Delivered));
 
-    alice.act(&thread, Action::Send { text: "thank you".into(), reply_to: Some(reply.key.clone()), request: "r".into() });
+    alice.act(&thread, Action::Send { text: "thank you".into(), reply_to: Some(reply.key.clone()), request: "r".into(), image: None });
     let answer = bob.see_text(&thread, "thank you");
     assert!(answer.reply_to.is_some_and(|q| q.key.is_some()), "a reply in a thread lost what it replies to");
     for d in [&bob, &bob2] {
@@ -756,7 +756,7 @@ fn spaces_hold_what_is_joined_and_what_could_be() {
         assert!(alice.window(open).messages.is_empty());
     }
     assert_eq!(alice.conversation(&lobby).unwrap().name, "lobby");
-    let send = Action::Send { text: "hi".into(), reply_to: None, request: "x".into() };
+    let send = Action::Send { text: "hi".into(), reply_to: None, request: "x".into(), image: None };
     assert_eq!(alice.adapter.act(&alice.me, &lobby, send).unwrap_err().code, Code::NotPossible);
     for c in alice.adapter.conversations(&alice.me).unwrap() {
         read_all(&alice, &c.id);

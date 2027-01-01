@@ -339,7 +339,7 @@ impl World {
     }
 
     fn say(&self, chat: &str, text: &str) -> String {
-        self.act(chat, Action::Send { text: text.into(), reply_to: None, request: format!("{text}{}", now_ms()) }).unwrap()
+        self.act(chat, Action::Send { text: text.into(), reply_to: None, request: format!("{text}{}", now_ms()), image: None }).unwrap()
     }
 
     fn message(&self, chat: &str, key: &str) -> Message {
@@ -621,7 +621,7 @@ fn what_we_send() {
     w.arrive(EVE, t, in_group(text("meow?")));
     w.reads(&g, &["meow?"]);
     let theirs = w.window(&g)[0].key.clone();
-    let key = w.act(&g, Action::Send { text: "meow".into(), reply_to: Some(theirs.clone()), request: "1".into() }).unwrap();
+    let key = w.act(&g, Action::Send { text: "meow".into(), reply_to: Some(theirs.clone()), request: "1".into(), image: None }).unwrap();
     until("accepted", || w.message(&g, &key).sent == Some(Sent::Accepted));
     w.act(&g, Action::Edit { key: key.clone(), text: "purr".into() });
     w.act(&g, Action::Edit { key: key.clone(), text: "purr!".into() });
@@ -802,7 +802,9 @@ fn nothing_is_sent_before_the_timer_is_known() {
     w.link();
     assert!(w.a().settings().account.unwrap().waiting);
     let bob = w.a().open_chat(&id(ME), &id(BOB)).unwrap();
-    let send = |chat: &str, text: &str| w.a().act(&id(ME), chat, Action::Send { text: text.into(), reply_to: None, request: text.into() });
+    let send = |chat: &str, text: &str| {
+        w.a().act(&id(ME), chat, Action::Send { text: text.into(), reply_to: None, request: text.into(), image: None })
+    };
     assert!(matches!(w.conversation(&bob).state, ConversationState::ReadOnly(why) if why.contains("your phone")));
     assert_eq!(send(&bob, "too early").unwrap_err().code, Code::NotPossible);
     // Groups bring theirs with them.
@@ -1069,7 +1071,7 @@ fn a_device_signal_no_longer_knows() {
     until("attention", || matches!(&w.a().accounts().unwrap()[0].state, AccountState::Attention(why) if why.contains("link it again")));
     // What there is can still be read.
     assert!(w.window(&bob)[0].can.is_empty());
-    let send = Action::Send { text: "x".into(), reply_to: None, request: "x".into() };
+    let send = Action::Send { text: "x".into(), reply_to: None, request: "x".into(), image: None };
     assert_eq!(w.a().act(&id(ME), &bob, send).unwrap_err().code, Code::NotPossible);
     w.a().unlink(false).unwrap();
     until("gone", || w.a().settings().account.is_none() && w.a().settings().busy.is_none());

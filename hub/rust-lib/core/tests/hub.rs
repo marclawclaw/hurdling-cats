@@ -100,6 +100,9 @@ impl Provider for Module {
         let more = if *self.oversized.lock().unwrap() { 1 } else { 0 };
         self.mock()?.window(account, conversation, before, limit + more)
     }
+    fn image(&self, account: &str, conversation: &str, key: &str) -> Result<String> {
+        self.mock()?.image(account, conversation, key)
+    }
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>> {
         self.mock()?.act(account, conversation, action)
     }
@@ -222,7 +225,7 @@ fn place(module: &str, conversation: &str) -> Place {
 }
 
 fn send(text: &str) -> Action {
-    Action::Send { text: text.into(), reply_to: None, request: number().to_string() }
+    Action::Send { text: text.into(), reply_to: None, request: number().to_string(), image: None }
 }
 
 #[track_caller]

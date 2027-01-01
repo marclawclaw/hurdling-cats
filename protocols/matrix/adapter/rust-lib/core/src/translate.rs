@@ -158,7 +158,7 @@ pub(crate) fn body(content: &TimelineItemContent) -> (Body, bool) {
     let body = match content {
         TimelineItemContent::MsgLike(m) => match &m.kind {
             MsgLikeKind::Message(m) => {
-                let media = |kind: &str| Body::Media { kind: kind.into(), name: m.body().into(), media: String::new() };
+                let media = |kind: &str| Body::Media { kind: kind.into(), name: m.body().into(), caption: None, image: None };
                 let body = match m.msgtype() {
                     MessageType::Text(t) => Body::Text { plain: t.body.clone(), html: t.formatted.as_ref().map(|f| f.body.clone()) },
                     MessageType::Notice(t) => Body::text(&t.body),
@@ -175,7 +175,7 @@ pub(crate) fn body(content: &TimelineItemContent) -> (Body, bool) {
             }
             MsgLikeKind::Redacted => Body::Deleted,
             MsgLikeKind::UnableToDecrypt(_) => Body::Locked,
-            MsgLikeKind::Sticker(s) => Body::Media { kind: "sticker".into(), name: s.content().body.clone(), media: String::new() },
+            MsgLikeKind::Sticker(s) => Body::Media { kind: "sticker".into(), name: s.content().body.clone(), caption: None, image: None },
             MsgLikeKind::Poll(_) => unsupported("a poll"),
             MsgLikeKind::LiveLocation(_) => unsupported("a live location"),
             MsgLikeKind::Other(_) => unsupported("a custom event"),

@@ -72,6 +72,10 @@ impl HurdlingCatsMockModule for Module {
         contract::write(self.0.window(&account, &conversation, before, limit))
     }
 
+    fn image(&mut self, account: String, conversation: String, key: String) -> String {
+        contract::write(self.0.image(&account, &conversation, &key))
+    }
+
     fn act(&mut self, account: String, conversation: String, action_json: String) -> String {
         let act = || -> Result<Option<String>> {
             self.0.act(&account, &conversation, contract::argument::<Action>(&action_json)?)

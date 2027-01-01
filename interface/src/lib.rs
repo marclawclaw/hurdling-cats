@@ -71,9 +71,13 @@ pub enum Body {
         html: Option<String>,
     },
     Media {
+        /// `image`, `video`, `audio`, `file` or `sticker`.
         kind: String,
         name: String,
-        media: String,
+        /// What was written with it.
+        caption: Option<String>,
+        /// Set where `contract::Provider::image` answers this message's picture.
+        image: Option<Size>,
     },
     /// Something that happened, such as a join.
     Notice(String),
@@ -82,6 +86,13 @@ pub enum Body {
     Locked,
     /// Not in this model. The text says what it is, so nothing goes missing silently.
     Unsupported(String),
+}
+
+/// In pixels, as the sender says. 0 where they don't.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Size {
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

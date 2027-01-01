@@ -87,6 +87,10 @@ impl HurdlingCatsMatrixModule for Matrix {
         self.answer(HUB, |a| a.window(&account, &conversation, before, limit))
     }
 
+    fn image(&self, account: String, conversation: String, key: String) -> String {
+        self.answer(HUB, |a| a.image(&account, &conversation, &key))
+    }
+
     fn act(&self, account: String, conversation: String, action_json: String) -> String {
         self.answer(HUB, |a| a.act(&account, &conversation, argument(&action_json)?))
     }

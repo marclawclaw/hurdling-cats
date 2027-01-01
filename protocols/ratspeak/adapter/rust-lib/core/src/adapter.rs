@@ -630,6 +630,7 @@ impl Provider for Adapter {
             name: world.me.as_ref().map(|m| m.name.clone()).filter(|n| !n.is_empty()),
             state: self.inner.state(&world),
             new_groups: Invites::None,
+            sends_images: false,
         }])
     }
 
@@ -665,7 +666,8 @@ impl Provider for Adapter {
             _ => Err(impossible("This can't be done to that message.")),
         };
         match action {
-            Action::Send { text, reply_to, request } => {
+            Action::Send { image: Some(_), .. } => Err(impossible("Pictures can't be sent here yet.")),
+            Action::Send { text, reply_to, request, image: None } => {
                 if text.trim().is_empty() {
                     return Err(invalid("There is nothing to send."));
                 }

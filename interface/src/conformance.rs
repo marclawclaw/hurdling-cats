@@ -27,6 +27,7 @@ pub fn reading(p: &dyn Provider) -> std::result::Result<(), Vec<String>> {
         names(p),
         threads(p),
         refused_groups(p),
+        images(p),
     ])
 }
 
@@ -36,6 +37,7 @@ pub fn sending(p: &dyn Provider, account: &str, conversation: &str) -> std::resu
         send_once(p, account, conversation),
         can_matches_act(p, account, conversation),
         thread(p, account, conversation),
+        image(p, account, conversation),
         group(p, account),
     ])
 }
@@ -139,6 +141,21 @@ pub fn threads(p: &dyn Provider) -> Check {
             ensure!(!all.iter().any(|(b, c)| (a, &t.conversation) == (b, &c.id)), "{at} is listed as a conversation");
             let w = newest(p, a, &t.conversation).map_err(|e| format!("{at}: {e}"))?;
             ensure!(w.messages.iter().all(|r| r.key != m.key), "{at} repeats the message it hangs from");
+        }
+    }
+    Ok(())
+}
+
+/// The newest messages have a picture's file where they say so, and nowhere else.
+pub fn images(p: &dyn Provider) -> Check {
+    for (a, c) in everything(p)? {
+        for m in newest(p, &a, &c.id)?.messages {
+            let at = format!("{a}/{}: image of {}", c.id, m.key);
+            if matches!(m.body, Body::Media { image: Some(_), .. }) {
+                ensure!(!p.image(&a, &c.id, &m.key).context(&at)?.is_empty(), "{at}: an empty file");
+            } else {
+                expect_code(p.image(&a, &c.id, &m.key), Code::NotPossible, &format!("{at}, which it doesn't have"))?;
+            }
         }
     }
     Ok(())
@@ -292,7 +309,7 @@ fn unique() -> String {
 }
 
 fn say(text: &str, reply_to: Option<&str>) -> Action {
-    Action::Send { text: text.into(), reply_to: reply_to.map(Into::into), request: unique() }
+    Action::Send { text: text.into(), reply_to: reply_to.map(Into::into), request: unique(), image: None }
 }
 
 /// The newest messages, checked.
@@ -322,6 +339,35 @@ pub fn send_once(p: &dyn Provider, account: &str, conversation: &str) -> Check {
     let copies =
         newest(p, account, conversation)?.messages.iter().filter(|m| matches!(&m.body, Body::Text { plain, .. } if *plain == text)).count();
     ensure!(copies == 1, "send: one request made {copies} messages");
+    Ok(())
+}
+
+/// One black pixel, as a PNG in base64.
+const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mNgAAAAAgAB5Sfe/AAAAABJRU5ErkJggg==";
+
+/// Where the account sends images, one comes back as it was, with what was written with it or as a message of its own.
+pub fn image(p: &dyn Provider, account: &str, conversation: &str) -> Check {
+    let (a, c) = (account, conversation);
+    let sends = p.accounts().context("accounts")?.iter().any(|x| x.id == a && x.sends_images);
+    let image = NewImage { name: "pixel.png".into(), mime: "image/png".into(), width: 1, height: 1, data: PIXEL.into() };
+    let send = |text: &str| Action::Send { text: text.into(), reply_to: None, request: unique(), image: Some(image.clone()) };
+    if !sends {
+        return expect_code(p.act(a, c, send("conformance: image")), Code::NotPossible, "an image, which the account doesn't send");
+    }
+    let text = unique();
+    for text in ["", &text] {
+        send_and_read(p, a, c, send(text))?;
+        let all = newest(p, a, c)?.messages;
+        let shown = all.iter().rev().find(|m| matches!(m.body, Body::Media { image: Some(_), .. })).ok_or("image: not shown")?;
+        ensure!(shown.sender.me, "image: the newest is not ours");
+        ensure!(p.image(a, c, &shown.key).context("image, just sent")? == PIXEL, "image: another file came back");
+        let said = all.iter().any(|m| match &m.body {
+            Body::Text { plain, .. } => plain == text,
+            Body::Media { caption, .. } => caption.as_deref() == Some(text),
+            _ => false,
+        });
+        ensure!(text.is_empty() || said, "image: what was written with it is lost");
+    }
     Ok(())
 }
 

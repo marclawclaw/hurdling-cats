@@ -375,7 +375,14 @@ impl<N: Node> Provider for Adapter<N> {
     }
 
     fn accounts(&self) -> Result<Vec<Account>> {
-        let account = |name, state| Account { id: ACCOUNT.into(), address: String::new(), name, state, new_groups: Invites::Link };
+        let account = |name, state| Account {
+            id: ACCOUNT.into(),
+            address: String::new(),
+            name,
+            state,
+            new_groups: Invites::Link,
+            sends_images: false,
+        };
         Ok(vec![match &*self.inner.phase.lock().unwrap() {
             Phase::Opening => account(None, AccountState::Connecting),
             Phase::Shut(why) => account(None, AccountState::Attention(why.clone())),
@@ -505,7 +512,8 @@ impl<N: Node> Provider for Adapter<N> {
         let target = |row: Option<Row>| row.map(|r| r.river).ok_or_else(|| not_found("message"));
         let some_text = |text: &str| if text.trim().is_empty() { Err(invalid("There is nothing to send.")) } else { Ok(()) };
         match action {
-            Action::Send { text, reply_to, request } => {
+            Action::Send { image: Some(_), .. } => Err(impossible("River has no pictures.")),
+            Action::Send { text, reply_to, request, image: None } => {
                 some_text(&text)?;
                 let make =
                     |room: &Room, row: Option<Row>| Ok((Act::Say { text: text.clone(), reply: row.map(|r| answer(room, &r)) }, None));

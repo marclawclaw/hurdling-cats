@@ -16,16 +16,19 @@ use crate::{Message, Sender, Window};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// The contract's version. While it is 0.x, hub and adapter must agree on the first two numbers.
-pub const VERSION: &str = "0.4.0";
+pub const VERSION: &str = "0.5.0";
 
 /// The most messages one window holds. A larger `limit` is treated as this.
 pub const MAX_WINDOW: u32 = 200;
 
 pub const MAX_THREADS: usize = 50;
 
+/// The largest file, in bytes, that `image` answers and `Send` takes.
+pub const MAX_IMAGE: usize = 10 << 20;
+
 /// One protocol. Implemented by adapters, by the mock, and by the hub's calls to another module.
 ///
-/// Calls answer from what the adapter holds and do not wait for the network, `open_chat`, `create_group`,
+/// Calls answer from what the adapter holds and do not wait for the network, `image`, `open_chat`, `create_group`,
 /// `invite`, `invite_link`, `accept_invite` and `leave` excepted: give those a minute. Ids are the adapter's own and mean
 /// nothing to the hub.
 pub trait Provider: Send + Sync {
@@ -39,6 +42,11 @@ pub trait Provider: Send + Sync {
     fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>>;
     /// The newest `limit` messages, or the newest that come before the message `before`.
     fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window>;
+    /// The file of a message's picture in base64, in whatever format it was sent. `NotPossible` unless the message is
+    /// `Body::Media` with an `image`, and where the file is larger than `MAX_IMAGE`.
+    fn image(&self, _account: &str, _conversation: &str, _key: &str) -> Result<String> {
+        Err(Error::new(Code::NotPossible, "no pictures here"))
+    }
     /// `Send` answers with the new message's key, which is in the next window, and `Thread` with the
     /// thread's conversation id. The rest answer `None`.
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>>;
@@ -84,6 +92,8 @@ pub struct Account {
     pub state: AccountState,
     /// How people are invited to a group made with `create_group`. `None` where the account can't make one.
     pub new_groups: Invites,
+    /// Whether `Send` takes an image. Where it doesn't, one with an image is `NotPossible`.
+    pub sends_images: bool,
 }
 
 /// How people can be invited to a conversation.
@@ -190,11 +200,13 @@ pub enum ConversationState {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
     Send {
+        /// Empty only with an image.
         text: String,
         reply_to: Option<String>,
         /// Chosen by the asker. A second `Send` to the conversation with the same id sends nothing and answers the first
         /// one's key, so asking again after no answer is safe while the adapter runs.
         request: String,
+        image: Option<NewImage>,
     },
     /// Sends again a message whose state is `Failed { retry: true }`.
     Retry {
@@ -226,6 +238,18 @@ pub enum Action {
     Thread {
         key: String,
     },
+}
+
+/// A picture to send. The hub made it: upright, without what the file said of the place and the camera.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewImage {
+    pub name: String,
+    /// `image/jpeg` or `image/png`.
+    pub mime: String,
+    pub width: u32,
+    pub height: u32,
+    /// The file, in base64.
+    pub data: String,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

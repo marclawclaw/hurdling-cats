@@ -1,7 +1,7 @@
 .pragma library
 
 // The contract this app was written against. While it is 0.x, the first two numbers must match.
-var CONTRACT = "0.4"
+var CONTRACT = "0.5"
 
 function compatible(version) {
     var v = String(version)

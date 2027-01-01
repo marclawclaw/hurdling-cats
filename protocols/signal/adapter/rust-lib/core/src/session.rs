@@ -190,6 +190,7 @@ impl Session {
             name: self.people.lock().unwrap().name(&self.me.id),
             state,
             new_groups: Invites::None,
+            sends_images: false,
         }
     }
 
@@ -311,7 +312,8 @@ impl Session {
         };
         let not_empty = |text: &str| if text.trim().is_empty() { Err(invalid("The message is empty.")) } else { Ok(()) };
         match action {
-            Action::Send { text, reply_to, request } => {
+            Action::Send { image: Some(_), .. } => return Err(impossible("Pictures can't be sent yet.")),
+            Action::Send { text, reply_to, request, image: None } => {
                 not_empty(&text)?;
                 let mut requests = self.requests.lock().unwrap();
                 let at = (chat.to_owned(), request);

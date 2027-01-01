@@ -266,7 +266,7 @@ fn an_invitation_from_before_a_new_key_waits_for_the_owner() {
     let ConversationState::ReadOnly(why) = cat.room(&room).state else { panic!("Cat can't have the key yet") };
     assert!(why.contains("key"), "{why}");
     assert!(cat.messages(&room).iter().any(|m| m.body == Body::Locked));
-    let refused = cat.act(ACCOUNT, &room, Action::Send { text: "hi".into(), reply_to: None, request: "x".into() });
+    let refused = cat.act(ACCOUNT, &room, Action::Send { text: "hi".into(), reply_to: None, request: "x".into(), image: None });
     assert_eq!(refused.unwrap_err().code, Code::NotPossible);
     ann.start();
     cat.joined(&room);
@@ -316,7 +316,7 @@ fn a_text_that_river_would_drop_is_refused() {
     let ann = Person::new(&node, "Ann");
     ann.online();
     let room = ann.create_group(ACCOUNT, "Garden").unwrap();
-    let long = Action::Send { text: "a".repeat(1000), reply_to: None, request: "x".into() };
+    let long = Action::Send { text: "a".repeat(1000), reply_to: None, request: "x".into(), image: None };
     let refused = ann.act(ACCOUNT, &room, long).unwrap_err();
     assert_eq!(refused.code, Code::Invalid);
     assert!(refused.message.contains("1000 bytes"), "{refused}");
@@ -440,7 +440,7 @@ fn stops_writing_once_river_has_moved_on() {
     });
     assert!(why.contains("Update Hurdling Cats"), "{why}");
     assert!(ann.settings().outdated);
-    let refused = ann.act(ACCOUNT, &room, Action::Send { text: "hi".into(), reply_to: None, request: "x".into() });
+    let refused = ann.act(ACCOUNT, &room, Action::Send { text: "hi".into(), reply_to: None, request: "x".into(), image: None });
     assert_eq!(refused.unwrap_err().code, Code::NotPossible);
     assert_eq!(ann.create_group(ACCOUNT, "Another").unwrap_err().code, Code::NotPossible);
     // Reading goes on.
