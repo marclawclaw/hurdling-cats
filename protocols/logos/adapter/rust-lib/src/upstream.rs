@@ -6,8 +6,8 @@
 //! app may share it.
 
 use crate::modules;
-use hurdling_cats_interface::contract::Change;
-use hurdling_cats_logos::chat::{self, Chat, Fail, Progress, Result};
+use hurdling_cats_interface::contract::{Change, Inviters, Role};
+use hurdling_cats_logos::chat::{self, Chat, Fail, Out, Progress, Result};
 use hurdling_cats_logos::Adapter;
 use logos_rust_sdk::{EventData, EventSubscription, LogosError, SubStatus};
 use serde_json::Value;
@@ -22,9 +22,6 @@ type Callback<T> = Box<dyn FnOnce(std::result::Result<T, LogosError>) + Send>;
 const QUICK: Duration = Duration::from_secs(10);
 /// For what waits for its registry or its network. Less than the hub's minute.
 const NETWORK: Duration = Duration::from_secs(50);
-
-/// For running a group.
-const CANT_YET: &str = "Logos Chat can't do that yet";
 
 fn ask<T: Send + 'static>(timeout: Duration, call: impl FnOnce(&Client, Callback<T>)) -> Result<T> {
     let (tell, answer) = sync_channel(1);
@@ -49,6 +46,16 @@ fn id(value: Value) -> Result<String> {
 
 fn non_empty(s: Option<String>) -> Option<String> {
     s.filter(|s| !s.is_empty())
+}
+
+/// A conversation that is over without having been left is one that somebody removed us from.
+fn out(c: &crate::phi_chat_module::Conversation) -> Option<Out> {
+    if c.left {
+        return Some(Out::Left);
+    }
+    let asks = c.kind == "group" && !c.history_only;
+    let over = asks && ask(QUICK, |m, f| m.get_conversation_status_async_with_timeout(&c.convo_id, QUICK, f)).is_ok_and(|s| s == "closed");
+    over.then_some(Out::Removed)
 }
 
 pub struct Module;
@@ -97,6 +104,7 @@ impl Chat for Module {
         Ok(all
             .into_iter()
             .map(|c| chat::Conversation {
+                out: out(&c),
                 id: c.convo_id,
                 account: c.account,
                 nickname: non_empty(c.nickname),
@@ -108,9 +116,12 @@ impl Chat for Module {
                 peer: non_empty(c.peer),
                 name: non_empty(c.name),
                 history_only: c.history_only,
-                admin: false,
-                inviters: None,
-                out: None,
+                admin: c.own_role == "admin",
+                inviters: match c.invite_policy.as_str() {
+                    "everyone" => Some(Inviters::Everyone),
+                    "admins" => Some(Inviters::Admins),
+                    _ => None,
+                },
             })
             .collect())
     }
@@ -139,7 +150,7 @@ impl Chat for Module {
 
     fn members(&self, conversation: &str) -> Result<Vec<chat::Member>> {
         let all = ask(QUICK, |c, f| c.list_group_members_async_with_timeout(conversation, QUICK, f))?;
-        Ok(all.into_iter().map(|m| chat::Member { address: m.address, pending: m.pending, admin: false }).collect())
+        Ok(all.into_iter().map(|m| chat::Member { address: m.address, pending: m.pending, admin: m.role == "admin" }).collect())
     }
 
     fn set_display_name(&self, account: &str, name: &str) -> Result<()> {
@@ -174,12 +185,32 @@ impl Chat for Module {
         verdict(ask(NETWORK, |c, f| c.set_reaction_async_with_timeout(conversation, message, emoji, on, NETWORK, f))?).map(drop)
     }
 
-    fn manage(&self, _: &str, _: &Change) -> Result<()> {
-        Err(Fail::Refused(CANT_YET.into()))
+    fn manage(&self, conversation: &str, change: &Change) -> Result<()> {
+        verdict(match change {
+            Change::Rename { name } => {
+                // Set together, and another app may have given it a description.
+                let all = ask(QUICK, |c, f| c.list_conversations_async_with_timeout(QUICK, f))?;
+                let about = all.into_iter().find(|c| c.convo_id == conversation).and_then(|c| c.description).unwrap_or_default();
+                ask(NETWORK, |c, f| c.set_group_metadata_async_with_timeout(conversation, name, &about, NETWORK, f))?
+            }
+            Change::SetInviters { who } => {
+                let policy = if *who == Inviters::Admins { "admins" } else { "everyone" };
+                ask(NETWORK, |c, f| c.set_invite_policy_async_with_timeout(conversation, policy, NETWORK, f))?
+            }
+            Change::SetRole { address, role } => {
+                let role = if *role == Role::Admin { "admin" } else { "member" };
+                ask(NETWORK, |c, f| c.set_member_role_async_with_timeout(conversation, address, role, NETWORK, f))?
+            }
+            Change::Remove { address } => {
+                let them = std::slice::from_ref(address);
+                ask(NETWORK, |c, f| c.remove_group_members_async_with_timeout(conversation, them, NETWORK, f))?
+            }
+        })
+        .map(drop)
     }
 
-    fn leave(&self, _: &str) -> Result<()> {
-        Err(Fail::Refused(CANT_YET.into()))
+    fn leave(&self, conversation: &str) -> Result<()> {
+        verdict(ask(NETWORK, |c, f| c.leave_group_async_with_timeout(conversation, NETWORK, f))?).map(drop)
     }
 
     fn delete(&self, conversation: &str) -> Result<()> {
