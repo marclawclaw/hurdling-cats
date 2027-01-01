@@ -202,12 +202,11 @@ ListView {
                 readonly property var choices: Logic.spans(seconds)
                 visible: !!offer && offer.can_set
                 Layout.fillWidth: true
-                title: "Disappearing messages"
-                subtitle: chosen ? "Changing…" : seconds ? "New messages go for everyone, this long after they're read" : ""
+                title: "Messages disappear"
+                subtitle: chosen ? "Changing…" : ""
                 accessory: LogosComboBox {
                     objectName: "disappearing"
-                    // Narrower than its like above, for the longer title.
-                    implicitWidth: 120
+                    implicitWidth: 134
                     enabled: !disappearingRow.chosen
                     model: disappearingRow.choices.map(function (s) { return s ? Logic.span(s) : "Off" })
                     currentIndex: disappearingRow.choices.indexOf(disappearingRow.seconds)

@@ -50,6 +50,7 @@ Leave out how it is built. Never weaken a journey to make it pass: a journey tha
 - [Pictures](./pictures.md): receiving, enlarging, picking, sending and finding, and quitting before one is sent, in Matrix.
 - [Pictures in Signal](./signal-pictures.md): receiving and sending, with a friend and in a group.
 - [Pictures in Logos Chat](./logos-pictures.md): sending and receiving, in pieces that fit the mixnet, and after a restart.
+- [Files and voice messages in Logos Chat](./logos-files-and-voice.md): recording, listening, sending, playing and saving.
 - [Unread chats](./unread.md): when the mark comes and goes, being away, marking by hand, what the other side is told.
 - [Notifications](./notifications.md): while the app is closed into the tray, a click that opens the chat, taken away when read, what they show, the number on the icon.
 - [Search](./search.md): finding a message by its words, old ones and in Matrix, going to it, no match, what a search doesn't mark as read.

@@ -5,10 +5,13 @@
 //! held while an adapter is asked.
 
 mod desktop;
+mod files;
 mod kept;
 mod link;
 mod pictures;
+mod sound;
 mod store;
+mod voice;
 
 pub use desktop::{Desktop, bring_forward};
 pub use kept::{Key, Keyring, SystemKeyring};
@@ -18,6 +21,7 @@ use hurdling_cats_interface::hub::*;
 use hurdling_cats_interface::{Message, Older, Window, check};
 use kept::Keeper;
 use link::{Link, View};
+use sound::Sounds;
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -83,6 +87,7 @@ struct Shared {
     pace: Pace,
     store: Store,
     kept: Keeper,
+    sounds: Sounds,
     state: Mutex<State>,
 }
 
@@ -150,6 +155,7 @@ impl Hub {
             pace,
             store,
             kept,
+            sounds: Sounds::default(),
             state: Mutex::new(State { saved, links, temporary: BTreeSet::new() }),
         }));
         hub.links().into_iter().for_each(|link| hub.spawn(link));
@@ -306,6 +312,47 @@ impl Hub {
 
     pub fn open_image(&self, path: &str) -> Result<NewImage> {
         pictures::to_send(Path::new(path))
+    }
+
+    pub fn open_file(&self, path: &str, most: u64) -> Result<NewFile> {
+        files::to_send(Path::new(path), most)
+    }
+
+    pub fn save_file(&self, place: &Place, key: &str, folder: &str, name: &str) -> Result<String> {
+        files::save(Path::new(folder), name, &self.file(place, key)?)
+    }
+
+    fn file(&self, place: &Place, key: &str) -> Result<Vec<u8>> {
+        files::read(&self.link(&place.module)?.call(|p| p.image(&place.account, &place.conversation, key))?)
+    }
+
+    pub fn record(&self, most: usize) -> Result<()> {
+        self.0.sounds.record(most)
+    }
+
+    pub fn recorded(&self, most: usize) -> Result<NewFile> {
+        let (file, duration_ms) = self.0.sounds.recorded(most)?;
+        Ok(files::voice(&file, duration_ms))
+    }
+
+    pub fn discard_recording(&self) {
+        self.0.sounds.discard()
+    }
+
+    pub fn play(&self, place: &Place, key: &str) -> Result<()> {
+        self.0.sounds.play(&self.file(place, key)?)
+    }
+
+    pub fn play_file(&self, data: &str) -> Result<()> {
+        self.0.sounds.play(&files::read(data)?)
+    }
+
+    pub fn stop_playing(&self) {
+        self.0.sounds.stop()
+    }
+
+    pub fn sound(&self) -> Sound {
+        self.0.sounds.now()
     }
 
     pub fn act(&self, place: &Place, action: Action) -> Result<Option<String>> {

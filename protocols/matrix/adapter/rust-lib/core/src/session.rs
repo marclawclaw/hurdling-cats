@@ -454,6 +454,7 @@ impl Session {
             new_groups: Invites::Addresses,
             temporary: false,
             sends_images: true,
+            max_file: 0,
             run: self.run.clone(),
         }
     }
@@ -776,7 +777,7 @@ impl Session {
         action.meant_for(&self.run)?;
         let closed = |action| {
             Err(match action {
-                Action::Send { .. } => impossible("You aren't in this conversation."),
+                Action::Send { .. } | Action::SendFile { .. } => impossible("You aren't in this conversation."),
                 Action::MarkUnread { .. } => impossible("Only conversations you are in can be marked."),
                 _ => Error::new(Code::NotFound, "no such message"),
             })
@@ -806,6 +807,7 @@ impl Session {
             }
         };
         match action {
+            Action::SendFile { .. } => return Err(impossible("Files can't be sent here yet.")),
             Action::Send { text, reply_to, request, image, .. } => {
                 if text.trim().is_empty() && image.is_none() {
                     return Err(Error::new(Code::Invalid, "The message is empty."));

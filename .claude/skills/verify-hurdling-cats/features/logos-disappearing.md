@@ -12,7 +12,7 @@ Somebody sets how long new messages stay. Each goes from a person's computer tha
 
 ## How to get to it (user POV)
 
-- The chat's details, "Disappearing messages".
+- The chat's details, "Messages disappear".
 - "Message info" in a message's menu says when it disappears.
 
 ## Driving it with app

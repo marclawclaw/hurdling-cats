@@ -76,8 +76,12 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
   start a chat with people on other apps while it is on, and it starts and stops when you restart Basecamp.
 - Message history and keys are stored by Logos Chat itself, under a key derived from the file's path. Treat them as
   unencrypted.
-- **Pictures only work with people who use Hurdling Cats**, and arrive small, at most 40 KB, because that is what fits
-  through Logos' mixnet. Logos' own Chat app can't show them, so none are sent to it.
+- **Pictures, files and voice messages only work with people who use Hurdling Cats**, in this version or a later one. At most
+  40 KB fits through Logos' mixnet, so pictures arrive small, and a voice message has up to 50 seconds. Logos' own Chat app
+  can't show them, so none are sent to it. An older Hurdling Cats shows nothing of a file or a voice message.
+- **Files are sent as they are**, with all that is in them, such as the author of a document. Only pictures are made anew,
+  without the place and the camera.
+- Recording and playing need PipeWire or PulseAudio, which Fedora and most other desktops have.
 - **Editing, deleting and disappearing messages only work with people who use Hurdling Cats**, and are a request, not a
   guarantee. Everybody's app is asked to follow. Someone may have seen or copied the message before, and somebody whose app is
   off keeps it until they are back. You can edit and delete your own messages only. Whoever gets an edit or a deletion can

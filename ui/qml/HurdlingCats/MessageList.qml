@@ -200,7 +200,14 @@ Item {
             case Qt.Key_C: if (words) rowMenus.copy(words); break
             case Qt.Key_Return:
             case Qt.Key_Enter:
-            case Qt.Key_Space: if (m && Logic.hasPicture(m.body)) root.store.viewing = { place: root.timeline.place, message: m }; break
+            case Qt.Key_Space:
+                if (m && Logic.hasPicture(m.body))
+                    root.store.viewing = { place: root.timeline.place, message: m }
+                else if (m && Logic.isVoice(m.body))
+                    root.store.sounds.toggle(JSON.stringify([Logic.key(root.timeline.place), m.key]), { place: root.timeline.place, key: m.key })
+                else if (m && Logic.hasFile(m.body))
+                    root.store.save(root.timeline.place, m)
+                break
             case Qt.Key_Menu: if (m) rowMenus.show(m, currentItem, null); break
             default: return
             }
@@ -240,8 +247,8 @@ Item {
                     spacing: 3
                     Timer { running: true; interval: 2000; onTriggered: pending.late = true }
                     Loader {
-                        readonly property var image: pending.modelData.image
-                        active: !!image
+                        readonly property var image: pending.modelData.attached
+                        active: Logic.isPicture(image)
                         visible: active
                         Layout.topMargin: 4
                         sourceComponent: Picture {
@@ -250,6 +257,21 @@ Item {
                             size: Qt.size(parent.image.width, parent.image.height)
                             room: Qt.size(Math.min(360, pending.width), 280)
                             name: parent.image.name
+                            opacity: 0.6
+                        }
+                    }
+                    Loader {
+                        readonly property var file: pending.modelData.attached
+                        active: !!file && !Logic.isPicture(file)
+                        visible: active
+                        Layout.topMargin: 4
+                        sourceComponent: FileCard {
+                            sounds: root.store.sounds
+                            soundId: "sending:" + pending.modelData.request
+                            what: parent.file
+                            name: parent.file.name
+                            bytes: Logic.bytesOf(parent.file.data)
+                            duration: parent.file.duration_ms
                             opacity: 0.6
                         }
                     }
@@ -289,7 +311,7 @@ Item {
                         spacing: Theme.spacing.medium
                         LogosLink {
                             objectName: "sendAgain"
-                            visible: pending.modelData.text !== "" || !!pending.modelData.image
+                            visible: pending.modelData.text !== "" || !!pending.modelData.attached
                             text: "Send again"
                             onActivated: root.store.sendAgain(pending.modelData)
                         }
