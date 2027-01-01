@@ -1,6 +1,9 @@
 //! Signal's messages into what the chat history understands, and back. Pure: no store, no network.
 
-use crate::interface::{Body, Can};
+use crate::interface::{
+    Body, Can, Size,
+    contract::{MAX_IMAGE, NewImage},
+};
 use presage::{
     libsignal_service::{
         content::{ContentBody, sync_message},
@@ -87,7 +90,7 @@ pub enum Event {
 pub struct New {
     pub name: Name,
     /// The first is what can be answered; the rest are its further attachments.
-    pub bodies: Vec<Body>,
+    pub parts: Vec<Part>,
     pub quote: Option<Quoted>,
     pub mentions_me: bool,
     /// Seconds from being read, or sent, until it disappears.
@@ -96,6 +99,28 @@ pub struct New {
     pub expire_from: Option<u64>,
     /// Whether it counts as unread.
     pub news: bool,
+}
+
+/// What a message shows as one row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    pub body: Body,
+    /// Set where the body has an `image`.
+    pub picture: Option<Picture>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    /// Where Signal has the file and how to decrypt it. Of ours it only describes the file, until that is uploaded.
+    pub pointer: AttachmentPointer,
+    /// `None` until it was fetched.
+    pub file: Option<Vec<u8>>,
+}
+
+impl From<Body> for Part {
+    fn from(body: Body) -> Self {
+        Part { body, picture: None }
+    }
 }
 
 /// How long messages stay in a chat with one person, which each of them says.
@@ -167,7 +192,7 @@ pub fn arrived(content: &Content, me: &str, name_of: &dyn Fn(&str) -> Option<Str
         ContentBody::CallMessage(c) if c.offer.is_some() => {
             let new = New {
                 name: Name { author: from, ts },
-                bodies: vec![Body::Notice("Called you. Calls only work in Signal itself.".into())],
+                parts: vec![Body::Notice("Called you. Calls only work in Signal itself.".into()).into()],
                 quote: None,
                 mentions_me: false,
                 expire: None,
@@ -242,7 +267,7 @@ impl Reading<'_> {
             let emoji = r.emoji.clone().filter(|e| !r.remove.unwrap_or(false) && !e.is_empty());
             return Some(Event::React { by: author, target, emoji });
         }
-        let (bodies, news) = self.bodies(m)?;
+        let (parts, news) = self.parts(m)?;
         let quote = m.quote.as_ref().and_then(|q| {
             Some(Quoted {
                 name: Name { author: id(q.parse_author_aci()?), ts: q.id? },
@@ -256,7 +281,7 @@ impl Reading<'_> {
         });
         Some(Event::Message(Box::new(New {
             name: Name { author, ts },
-            bodies,
+            parts,
             quote,
             news,
             mentions_me: m.body_ranges.iter().any(|r| mentioned(r).as_deref() == Some(self.me)),
@@ -266,10 +291,10 @@ impl Reading<'_> {
     }
 
     /// What a message shows, and whether it counts as unread. `None` for what only machines read.
-    fn bodies(&self, m: &DataMessage) -> Option<(Vec<Body>, bool)> {
+    fn parts(&self, m: &DataMessage) -> Option<(Vec<Part>, bool)> {
         let flag = |f: Flags| m.flags.unwrap_or(0) & f as u32 != 0;
-        let other = |what: &str| Some((vec![Body::Unsupported(what.into())], true));
-        let notice = |what: String| Some((vec![Body::Notice(what)], false));
+        let other = |what: &str| Some((vec![Body::Unsupported(what.into()).into()], true));
+        let notice = |what: String| Some((vec![Body::Notice(what).into()], false));
         if flag(Flags::ExpirationTimerUpdate) {
             return notice(match m.expire_timer.unwrap_or(0) {
                 0 => "Messages no longer disappear.".into(),
@@ -290,13 +315,11 @@ impl Reading<'_> {
             return other("an answer to a story");
         }
         if let Some(p) = &m.poll_create {
-            return Some((vec![Body::Unsupported(format!("a poll: {}", p.question.as_deref().unwrap_or("?")))], true));
+            return other(&format!("a poll: {}", p.question.as_deref().unwrap_or("?")));
         }
         if let Some(s) = &m.sticker {
-            return Some((
-                vec![Body::Media { kind: "sticker".into(), name: s.emoji.clone().unwrap_or("Sticker".into()), caption: None, image: None }],
-                true,
-            ));
+            let name = s.emoji.clone().unwrap_or("Sticker".into());
+            return Some((vec![Body::Media { kind: "sticker".into(), name, caption: None, image: None }.into()], true));
         }
         if !m.contact.is_empty() {
             return other("a shared contact");
@@ -313,12 +336,12 @@ impl Reading<'_> {
         if m.pin_message.is_some() || m.unpin_message.is_some() || m.poll_vote.is_some() || m.poll_terminate.is_some() {
             return None;
         }
-        let text = m.body.as_deref().filter(|b| !b.is_empty()).map(|b| Body::text(self.text(b, &m.body_ranges)));
+        let text = m.body.as_deref().filter(|b| !b.is_empty()).map(|b| Body::text(self.text(b, &m.body_ranges)).into());
         // A long text travels as a file too, which presage has already read.
         let files = m.attachments.iter().filter(|a| a.content_type() != "text/x-signal-plain").map(file);
-        let bodies: Vec<Body> = text.into_iter().chain(files).collect();
-        if !bodies.is_empty() {
-            return Some((bodies, true));
+        let parts: Vec<Part> = text.into_iter().chain(files).collect();
+        if !parts.is_empty() {
+            return Some((parts, true));
         }
         match &m.group_v2 {
             Some(g) if g.group_change.is_some() => notice("The group was changed.".into()),
@@ -355,7 +378,30 @@ fn mentioned(r: &BodyRange) -> Option<String> {
     }
 }
 
-fn file(a: &AttachmentPointer) -> Body {
+fn file(a: &AttachmentPointer) -> Part {
+    let picture = (a.content_type().starts_with("image/") && fetchable(a)).then(|| Picture { pointer: a.clone(), file: None });
+    Part { body: media(a, picture.is_some()), picture }
+}
+
+/// Whether it says where the file is and how to decrypt it, and doesn't claim to be too large.
+fn fetchable(a: &AttachmentPointer) -> bool {
+    a.attachment_identifier.is_some() && a.key().len() == 64 && a.digest.is_some() && (1..=MAX_IMAGE).contains(&(a.size() as usize))
+}
+
+/// A picture of ours.
+pub fn picture(image: NewImage, file: Vec<u8>) -> Part {
+    let pointer = AttachmentPointer {
+        content_type: Some(image.mime),
+        file_name: Some(image.name).filter(|n| !n.is_empty()),
+        width: Some(image.width),
+        height: Some(image.height),
+        size: Some(file.len() as u32),
+        ..Default::default()
+    };
+    Part { body: media(&pointer, true), picture: Some(Picture { pointer, file: Some(file) }) }
+}
+
+fn media(a: &AttachmentPointer, picture: bool) -> Body {
     let kind = a.content_type().split('/').next().filter(|k| matches!(*k, "image" | "video" | "audio")).unwrap_or("file");
     let name = a.file_name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| match kind {
         "image" => "Photo".into(),
@@ -363,7 +409,8 @@ fn file(a: &AttachmentPointer) -> Body {
         "audio" => "Voice message".into(),
         _ => "File".into(),
     });
-    Body::Media { kind: kind.into(), name, caption: None, image: None }
+    let image = picture.then(|| Size { width: a.width(), height: a.height() });
+    Body::Media { kind: kind.into(), name, caption: None, image }
 }
 
 fn conversation(c: &ConversationIdentifier) -> Option<String> {
@@ -431,9 +478,10 @@ pub fn preview(body: &Body) -> String {
 
 // What we send.
 
-pub fn message(text: String, quote: Option<&Quoted>, ts: u64) -> DataMessage {
+pub fn message(text: Option<String>, attachments: Vec<AttachmentPointer>, quote: Option<&Quoted>, ts: u64) -> DataMessage {
     DataMessage {
-        body: Some(text),
+        body: text,
+        attachments,
         timestamp: Some(ts),
         quote: quote.map(|q| Quote {
             id: Some(q.name.ts),
@@ -447,12 +495,21 @@ pub fn message(text: String, quote: Option<&Quoted>, ts: u64) -> DataMessage {
     }
 }
 
-/// `timer` and `group` are what presage adds to a new message, but not to an edit.
-pub fn edit(target: u64, text: String, ts: u64, timer: Option<(u32, u32)>, group: Option<GroupContextV2>) -> EditMessage {
+/// `attachments` are those it had: an edit replaces the whole message. `timer` and `group` are what presage adds to a new
+/// message, but not to an edit.
+pub fn edit(
+    target: u64,
+    text: String,
+    attachments: Vec<AttachmentPointer>,
+    ts: u64,
+    timer: Option<(u32, u32)>,
+    group: Option<GroupContextV2>,
+) -> EditMessage {
     EditMessage {
         target_sent_timestamp: Some(target),
         data_message: Some(DataMessage {
             body: Some(text),
+            attachments,
             timestamp: Some(ts),
             expire_timer: timer.map(|t| t.0).filter(|&t| t > 0),
             expire_timer_version: timer.map(|t| t.1),
