@@ -78,6 +78,11 @@ ListView {
                 text: !root.peer ? "Rename for me" : root.listed.mark.name ? "Change the name" : "Name this person"
                 onActivated: root.nameRequested(root.listed)
             }
+            RenameGroup {
+                Layout.fillWidth: true
+                store: root.store
+                listed: root.listed
+            }
         }
 
         ColumnLayout {
@@ -118,9 +123,15 @@ ListView {
             Fact { label: "Protocol"; text: root.listed ? Logic.clean(root.listed.protocol) : "" }
             Fact {
                 label: "Your account"
-                text: root.account ? [Logic.clean(root.account.name), Logic.short(root.account.address)].filter(Boolean).join(" · ") : ""
+                text: root.account ? [Logic.clean(root.account.name), Logic.short(root.account.address), root.account.temporary ? "throwaway" : ""]
+                                     .filter(Boolean).join(" · ") : ""
             }
             Fact { label: "Who can read this"; text: Logic.clean(root.chat.security) }
+            Fact {
+                objectName: "invitersFact"
+                label: "Who can invite"
+                text: invitersRow.visible || !root.chat.inviters || root.chat.state.type === "ended" ? "" : invitersRow.choices[root.chat.inviters === "admins" ? 1 : 0]
+            }
             Fact {
                 label: "In spaces"
                 text: root.listed ? (root.store.index.spacesOf[Logic.key(root.listed.place)] || []).map(Logic.spaceTitle).join(", ") : ""
@@ -157,6 +168,31 @@ ListView {
                 showChevron: true
                 onClicked: root.store.showPanel("threads")
             }
+            LogosListRow {
+                id: invitersRow
+                objectName: "invitersRow"
+                readonly property var choices: ["Everyone", "Only admins"]
+                // What was just chosen, until it is so.
+                readonly property var chosen: root.listed ? root.store.changing(root.listed.place, "set_inviters")[0] : undefined
+                readonly property string who: chosen ? chosen.who : root.chat.inviters || ""
+                visible: Logic.can(root.chat, "set_inviters")
+                Layout.fillWidth: true
+                title: "Who can invite"
+                subtitle: chosen ? "Changing…" : ""
+                accessory: LogosComboBox {
+                    objectName: "inviters"
+                    implicitWidth: 140
+                    enabled: !invitersRow.chosen
+                    model: invitersRow.choices
+                    currentIndex: ["everyone", "admins"].indexOf(invitersRow.who)
+                    Accessible.name: invitersRow.title
+                    onActivated: function (index) {
+                        var who = index ? "admins" : "everyone"
+                        if (who !== invitersRow.who)
+                            root.store.manage(root.listed.place, { type: "set_inviters", who: who }, "Couldn't change who can invite")
+                    }
+                }
+            }
         }
 
         RowLayout {
@@ -164,9 +200,11 @@ ListView {
             Layout.leftMargin: Theme.spacing.large
             Layout.rightMargin: Theme.spacing.large
             LogosText {
+                objectName: "membersTitle"
                 visible: root.store.members.length > 0
                 Layout.fillWidth: true
-                text: "Members (" + root.store.members.length + ")"
+                // Who is in it now, nobody tells us once it is over.
+                text: (Logic.isEnded(root.listed) ? "Who was here (" : "Members (") + root.store.members.length + ")"
                 font.weight: Theme.typography.weightBold
             }
             LogosButton {
@@ -224,6 +262,9 @@ ListView {
                     LogosText {
                         objectName: "memberName"
                         width: Math.min(implicitWidth, parent.width - (mark.visible ? mark.width + parent.spacing : 0))
+                        // Somebody who is still joining has that after the name.
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
                         elide: Text.ElideRight
                         text: member.who.name
                     }
@@ -242,6 +283,24 @@ ListView {
                     font.pixelSize: 11
                     text: member.modelData.me ? Logic.short(member.modelData.address) : member.who.address
                 }
+            }
+            LogosText {
+                objectName: "memberChanging"
+                readonly property var place: root.listed ? root.listed.place : null
+                readonly property var mine: function (c) { return c.address === member.modelData.address }
+                visible: text !== ""
+                color: Theme.palette.textSecondary
+                font.pixelSize: Theme.typography.secondaryText
+                text: root.store.changing(place, "remove").some(mine) ? "Removing…"
+                      : root.store.changing(place, "set_role").some(mine) ? "Changing…" : ""
+            }
+            LogosBadge {
+                objectName: "memberRole"
+                visible: member.modelData.role === "admin"
+                text: "Admin"
+                color: Theme.palette.textSecondary
+                // Under each other, though we have no menu.
+                Layout.rightMargin: memberMore.visible ? 0 : memberMore.size + Theme.spacing.small
             }
             LogosIconButton {
                 id: memberMore
@@ -263,10 +322,12 @@ ListView {
         LogosButton {
             id: leave
             objectName: "detailsLeave"
-            visible: root.inside && !!root.store.current
+            readonly property bool busy: root.store.waiting[root.store.selectedKey] === "leave"
+            visible: root.inside && !!root.store.current && Logic.canLeave(root.listed)
             anchors.centerIn: parent
-            text: root.chat.state.type === "ended" ? "Delete chat…" : "Leave…"
+            text: !root.listed ? "" : !busy ? Logic.leaveLabel(root.listed) : root.chat.state.type === "ended" ? "Deleting…" : "Leaving…"
             compact: true
+            enabled: !busy
             onClicked: root.leaveRequested(root.listed)
         }
     }

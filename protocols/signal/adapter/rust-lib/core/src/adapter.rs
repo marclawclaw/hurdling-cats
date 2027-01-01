@@ -335,6 +335,7 @@ impl Provider for Adapter {
             name: None,
             state,
             new_groups: Invites::None,
+            temporary: false,
             sends_images: true,
             run: String::new(),
         };
@@ -358,7 +359,7 @@ impl Provider for Adapter {
         self.session(account)?.state(conversation).map(|_| vec![])
     }
 
-    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
+    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Member>> {
         self.session(account)?.members(conversation)
     }
 

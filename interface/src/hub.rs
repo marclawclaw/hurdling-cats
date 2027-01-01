@@ -10,6 +10,7 @@
 //!   `accept_invite(place)`, `leave(place)`: as in the contract, with a `Place` as JSON for the account and conversation. `MarkUnread`
 //!   always works: what the protocol can't keep, the hub does
 //! - `open_chat(module, account, address)`, `create_group(module, account, name)`: `Place`
+//! - `manage(place, change)`: as in the contract, with a `Change` as JSON
 //! - `invite(place, addresses)`: as in the contract, with a JSON list of at least one address
 //! - `threads(place)`: as in the contract
 //! - `image(place, key)`: the message's picture as a data URL, in a format and size that Basecamp shows

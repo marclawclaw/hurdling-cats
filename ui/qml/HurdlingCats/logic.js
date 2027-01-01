@@ -1,7 +1,7 @@
 .pragma library
 
 // The contract this app was written against. While it is 0.x, the first two numbers must match.
-var CONTRACT = "0.6"
+var CONTRACT = "0.7"
 
 function compatible(version) {
     var v = String(version)
@@ -50,7 +50,9 @@ var KEEP = Math.floor((1 << 20) / 3)
 
 // Drafts and messages that aren't sent, as the text that the hub keeps, or "" for none. Messages go first, and what no
 // longer fits is left out: then `all` is false. Of a picture only the name is kept, as `lost`.
-function toKeep(drafts, outbox) {
+// Nothing of accounts that are `gone` with Basecamp, which are starts of keys.
+function toKeep(drafts, outbox, gone) {
+    var goes = function (k) { return !!k && (gone || []).some(function (start) { return k.indexOf(start) === 0 }) }
     var left = KEEP - 100, all = true
     var fits = function (what) {
         var size = JSON.stringify(what).length + 1
@@ -62,7 +64,7 @@ function toKeep(drafts, outbox) {
     var messages = []
     Object.keys(outbox).forEach(function (k) {
         outbox[k].forEach(function (e) {
-            if (e.state === "sent")
+            if (e.state === "sent" || goes(k) || goes(e.chat))
                 return
             // No note: nobody knows yet whether it went out.
             var kept = { request: e.request, place: e.place, text: e.text, replyTo: e.replyTo, chat: e.chat, parent: e.parent,
@@ -74,7 +76,7 @@ function toKeep(drafts, outbox) {
     var written = {}
     Object.keys(drafts).forEach(function (k) {
         var draft = Object.assign({}, drafts[k], { image: undefined, lost: lost(drafts[k]) })
-        if (fits([k, draft]))
+        if (!goes(k) && !goes(drafts[k].chat) && fits([k, draft]))
             written[k] = draft
     })
     var none = !messages.length && !Object.keys(written).length
@@ -238,13 +240,26 @@ function accountName(account) {
     return account ? named(account.name) || short(account.address) : ""
 }
 
+// The same where several are in sight: two with one name also have their addresses.
+function accountCalled(accounts, account) {
+    var name = accountName(account)
+    var twin = accounts.some(function (a) { return a.id !== account.id && accountName(a) === name })
+    return twin ? name + " " + short(account.address) : name
+}
+
+// An account to choose from: its name, and whether it is gone when Basecamp closes.
+function accountLabel(accounts, account, protocol) {
+    return [accountCalled(accounts, account), account.temporary ? "throwaway" : "", clean(protocol)].filter(Boolean).join(" · ")
+}
+
 // The protocol as rows show it: nothing while there is only one, and with the account if it has several.
 function protocolLabel(adapters, module, accountId, protocol) {
     var a = adapters.find(function (x) { return x.module === module })
     var accounts = a ? a.accounts : []
     if (accounts.length < 2)
         return adapters.length > 1 ? clean(protocol) : ""
-    return clean(protocol) + " (" + accountName(accounts.find(function (x) { return x.id === accountId })) + ")"
+    var account = accounts.find(function (x) { return x.id === accountId })
+    return clean(protocol) + (account ? " (" + accountCalled(accounts, account) + ")" : "")
 }
 
 // --- rows of the list ---
@@ -412,7 +427,8 @@ function tellApart(x, rows) {
 
 function accountOf(adapters, place) {
     var a = adapters.find(function (x) { return x.module === place.module })
-    return a ? accountName(a.accounts.find(function (y) { return y.id === place.account })) : ""
+    var account = a && a.accounts.find(function (y) { return y.id === place.account })
+    return account ? accountCalled(a.accounts, account) : ""
 }
 
 function passes(l, filter, selected) {
@@ -860,6 +876,43 @@ function threadLine(thread, now) {
                                                                                                 : time(thread.activity_ms, now))
 }
 
+// --- groups ---
+
+// Whether the adapter offers `what` for a chat, a member or a message.
+function can(thing, what) {
+    return (thing.can || []).indexOf(what) >= 0
+}
+
+// Whether a chat stays, ended, once it is left.
+function keptWhenLeft(listed) {
+    return listed.conversation.leaving === "kept" && ["invited", "joinable", "ended"].indexOf(listed.conversation.state.type) < 0
+}
+
+function canLeave(listed) {
+    return listed.conversation.leaving !== "none" || isEnded(listed)
+}
+
+function leaveLabel(listed) {
+    return isEnded(listed) ? "Delete chat…" : listed.conversation.kind === "group" ? "Leave group…" : "Leave…"
+}
+
+// What leaving does, which differs by protocol.
+function leaveNote(listed) {
+    switch (listed.conversation.leaving) {
+    case "kept": return "You get nothing new from it, and need an invitation to come back. What was said stays here to read, "
+                        + "until you delete it."
+    case "forgotten": return "Its messages are removed from this computer. Nobody else is told."
+    }
+    return "You may need an invitation to come back."
+}
+
+// Whether we are the only admin among people of whom we could make another one.
+function onlyAdmin(members) {
+    return members.some(function (m) { return m.me && m.role === "admin" })
+           && !members.some(function (m) { return !m.me && m.role === "admin" })
+           && members.some(function (m) { return !m.me && can(m, "set_role") })
+}
+
 // --- accounts ---
 
 // Every account and adapter that is not working, as {text, module, fix: "settings", "reconnect" or ""}.
@@ -872,7 +925,7 @@ function troubles(adapters) {
         if (a.state !== "running")
             return all.concat([say(name + " needs an update", "")])
         return all.concat(a.accounts.filter(function (x) { return x.state.type !== "online" }).map(function (x) {
-            var who = a.accounts.length > 1 ? name + " (" + accountName(x) + ")" : name
+            var who = a.accounts.length > 1 ? name + " (" + accountCalled(a.accounts, x) + ")" : name
             return say(x.state.type === "connecting" ? who + ": connecting…"
                        : x.state.type === "offline" ? who + ": offline" : who + " needs attention", "settings")
         }))

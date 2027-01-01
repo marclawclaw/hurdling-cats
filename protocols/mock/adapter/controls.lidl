@@ -1,5 +1,6 @@
   ; Test controls, not part of the contract.
   method receive(account: tstr, conversation: tstr, from: tstr, text: tstr) -> tstr
+  method expel(account: tstr, conversation: tstr) -> tstr
   method fail_next_send(retry: bool) -> tstr
   method delay(ms: int) -> tstr
   method reorder(count: int) -> tstr

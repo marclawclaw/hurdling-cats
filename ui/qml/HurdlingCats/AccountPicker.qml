@@ -16,7 +16,7 @@ ColumnLayout {
     property alias name: picker.objectName
     readonly property var accounts: store.adapters.reduce(function (all, a) {
         return all.concat(a.accounts.filter(function (x) { return !root.forGroups || x.new_groups !== "none" }).map(function (x) {
-            return { key: JSON.stringify([a.module, x.id]), label: [Logic.accountName(x), Logic.clean(a.info.protocol)].filter(Boolean).join(" · "),
+            return { key: JSON.stringify([a.module, x.id]), label: Logic.accountLabel(a.accounts, x, a.info.protocol),
                      module: a.module, account: x.id, address: x.address, newGroups: x.new_groups, hint: Logic.clean(a.info.address_hint) }
         }))
     }, [])

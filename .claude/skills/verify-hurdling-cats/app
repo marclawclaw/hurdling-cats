@@ -5,7 +5,8 @@
   app start [logos|freenet|ratspeak|signal]  start from an empty profile; ready when Hurdling Cats' button is there
                                 "logos" adds Logos Chat, and a person on its public network: the peer
                                 With LOCAL=1 before it, that network is one of this run's own, for where
-                                the public one can't be reached: a node that the peer's and the app's meet at
+                                the public one can't be reached: a node that the peer's and the app's meet at, and
+                                that keeps messages for who is away. MIX=1 adds five nodes that are a mix network
                                 The peer runs Logos' released chat module, or ours with PEER=phi before it
                                 "freenet" adds Freenet, on a network of two nodes that nobody else is in: the
                                 app's own, and one with a person who uses River's riverctl: the peer
@@ -29,6 +30,7 @@
   app pause <s>                 let time pass, to show that something doesn't happen
   app note <text>               a line in the log
   app receive <chat> <text>     somebody writes in a chat of the mock, as if from the network
+  app expel <chat>              somebody removes us from a group of the mock
   app room <user> <name>        bob, carol, dave, erin or frank makes a Matrix room and invites alice, our account
   app join <user> <name>        until alice has invited them to a group of that name, and then they join it
   app say <user> <text>         they write in the last room made or joined with `app join`
@@ -45,12 +47,19 @@
                                 fails if it says anything of a camera or a place
   app matrix <user> <method> <path> [json]   any other request to the homeserver as one of them
   app peer say <text>           the peer writes to us in Logos Chat, in the last chat they have with us
-  app peer write <text>         the peer starts a new chat with us; needs our address, so connect first
+  app peer write <text> [handle]  the peer starts a new chat with us; needs our address, so connect first. The
+                                handle says which address, if there are several on screen, such as address@2
                                 With Ratspeak, our address must be on screen, in its settings app
   app peer heard <text>         until the peer has this text from us, once
   app peer lacks <text>         the peer doesn't have it
   app peer joined <group>       until the peer is in that group: about two minutes
+  app peer out <group>          until the peer is no longer in that group: about two minutes
   app peer restart              the peer's Logos Chat stops and starts again
+  app peer reply <text> <answer>  with PEER=phi: the peer answers this message of ours
+  app peer answered <text> <answer>  until the peer has our answer, as an answer to this message
+  app peer reacted <text> <emoji>  until the peer sees this reaction of ours on it, or none if given as '!emoji'
+  app network cut [mix]         with LOCAL=1: the network's nodes stop, or only those of the mix network
+  app network back [mix]        they start again, as the same nodes
   app peer join                 with Freenet: the peer takes the invitation that is on screen
   app peer room <name>          with Freenet: the peer makes a private room, whose invitation is {invitation}
                                 there, `peer say`, `heard` and `lacks` are about the peer's last room
@@ -60,7 +69,7 @@
   app phone linked <n>          until the server knows so many linked devices of hers
   app reads <user> <text>       with Signal: they open this message of alice's, and their app says so
                                 there, `say <user> <text> [group]`, `heard`, `told` and `untold` are about Signal's bob and carol
-  app peer react <text> <emoji> with Ratspeak: the peer reacts to this message of ours
+  app peer react <text> <emoji> with Ratspeak, or Logos Chat with PEER=phi: the peer reacts to this message of ours
   app peer away, app peer back  with Ratspeak: the peer's node stops, and starts again
   app connect mock|matrix|logos|freenet|ratspeak|signal  add this account by the shortest way through the UI, as a precondition
   app freeze mock|matrix|hub    its adapter, or the hub, hangs: it is there, and answers nothing, until `app thaw`
@@ -68,6 +77,7 @@
   app thaw mock|matrix|hub      it goes on, with all that it was asked meanwhile
   app crash mock|matrix|hub     its process ends at once. Whoever needs it next starts it again
   app restart                   quit Basecamp with Ctrl+Q and start it again on the same profile
+  app quit, app open            the two halves of it, for what happens in between
   app unreadable <text>         no file that the app wrote has this text in it: its profile, its home, its log
   app follow <feature>          run every `app ...` in features/<feature>.md in order, until one fails
   app stop                      end everything this run started. The evidence stays
@@ -78,7 +88,7 @@ several on screen, @2 at the end takes the second from the top. Only what is in 
 {server} in any argument is the test homeserver's address, {peer} the peer's in Logos Chat or Ratspeak, {node} the
 peer's Freenet or Ratspeak node's. RUN=<name> names the run ("main" if not given): runs with different names don't touch each other.
 """
-import base64, datetime, json, os, random, re, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, time, urllib.parse, urllib.request
+import base64, datetime, json, os, random, re, secrets, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -378,6 +388,8 @@ def source():
 
 
 def basecamp(run):
+    if "net" in run:
+        network_config(run, "app", hiding(run))
     spawn(run, "basecamp", [exe("LogosBasecamp"), "--user-dir", f"{run['root']}/profile"],
           QML_INSPECTOR_PORT=str(run["port"]), QT_QPA_PLATFORM="wayland", LOGOS_NO_SCHEME_REGISTER="1")
     until("Basecamp doesn't show Hurdling Cats; see basecamp.log", lambda: find(run, "text=φ Hurdling Cats"), 90)
@@ -392,10 +404,7 @@ def start(what=""):
         raise Failed(f"This is not built from this working tree. Run: app build {what}")
     if (BUILDS / "source.txt").read_text() != source():
         raise Failed("the working tree has changed since the last build. Run: app build")
-    with socket.socket() as a, socket.socket() as b, socket.socket() as c:
-        for s in (a, b, c):
-            s.bind(("127.0.0.1", 0))
-        port, server_port, node_port = (s.getsockname()[1] for s in (a, b, c))
+    port, server_port, node_port = (free_port() for _ in range(3))
     evidence = BASE / "evidence" / f"{datetime.datetime.now():%Y-%m-%d-%H%M%S}-{RUN}"
     evidence.mkdir(parents=True)
     root = tempfile.mkdtemp(prefix="hc-verify-", dir="/tmp")  # Short: sockets go in it.
@@ -509,6 +518,8 @@ def swaymsg(run, command):
 
 
 def click(run, handle, how="left"):
+    if "net" in run:
+        network_config(run, "app", hiding(run))  # This click may start the app's node.
     at = until(f"{handle} is disabled", lambda: (now := one(run, handle))["enabled"] and now, 5)
     # Things may still be moving, such as a menu that opens.
     while (now := one(run, handle)) and (abs(now["x"] - at["x"]) > 1 or abs(now["y"] - at["y"]) > 1):
@@ -585,12 +596,12 @@ def ffmpeg():
     return str(BUILDS / "ffmpeg-bin/bin/ffmpeg")
 
 
-def receive(run, chat, text):
+def control(run, method, *args):
     # The mock keeps its test controls to its settings app, so the call goes out from there.
     app = inspect(run, "findByProperty", property="adapter", value="hurdling_cats_mock_module").get("matches", [])
     if not app:
         raise Failed("Mock Settings has not been opened in this run")
-    call = f'logos.callModuleAsync("hurdling_cats_mock_module", "receive", ["main", {json.dumps(chat)}, "@alice:mock", {json.dumps(text)}], function (r) {{}}); 1'
+    call = f'logos.callModuleAsync("hurdling_cats_mock_module", {json.dumps(method)}, {json.dumps(args)}, function (r) {{}}); 1'
     inspect(run, "evaluate", objectId=app[0]["id"], expression=call)
 
 
@@ -847,35 +858,95 @@ def registry(port):
 
 
 def network_start(run, port):
-    """A registry, and a node of Logos' own delivery module that stays, so that either side can restart."""
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        registry_port = s.getsockname()[1]
+    """A registry, and nodes of Logos' own delivery module that stay, so that either side can restart. The first also keeps messages
+    for who is away. With MIX=1, five more are a mix network."""
+    registry_port = free_port()
     spawn(run, "registry", [sys.executable, "-I", __file__, "registry", str(registry_port)])
-    node = f"/ip4/127.0.0.1/tcp/{port}/p2p/{BOOT_ID}"
-    common = {"logLevel": "ERROR", "clusterId": 198, "numShardsInCluster": 8, "discv5Discovery": False, "nat": "none"}
-    config = lambda **more: json.dumps({"mode": "Core", "messagingOverrides": common | more})
-    Path(run["root"], "delivery.json").write_text(config(entryNodes=[node], storenode=node))
-    daemon_start(run, "boot", "delivery_module")
-    for call in (["createNode", config(nodekey=BOOT_KEY, store=True, **{"tcp-port": port})], ["start"]):
-        reply = json.loads(ctl(run, "call", "delivery_module", *call, who="boot"))
-        if "false" in str(reply.get("result")).lower():
-            raise Failed(f"the network's node: {call[0]}: {reply}")
-    run["network"] = {"LOGOS_CHAT_DELIVERY_CONFIG_PATH": f"{run['root']}/delivery.json", "LOGOS_CHAT_CONTACT_REGISTRY_URL": f"http://127.0.0.1:{registry_port}"}
+    run["net"] = {"boot": {"nodekey": BOOT_KEY, "store": True, "tcp-port": port, "nat": "none"}}
+    run["network"] = {"LOGOS_CHAT_DELIVERY_CONFIG_PATH": f"{run['root']}/app.json", "LOGOS_CHAT_CONTACT_REGISTRY_URL": f"http://127.0.0.1:{registry_port}"}
+    run["known"] = {"entryNodes": [f"/ip4/127.0.0.1/tcp/{port}/p2p/{BOOT_ID}"]}
+    if os.environ.get("MIX"):
+        run["known"]["mixNodes"] = []
+        for n in range(1, 6):  # Delivery wants 4 that it can use, and a path takes 3.
+            run["net"][f"mix{n}"] = listening(n + 1) | {"mix": True, "nodekey": secrets.token_hex(32), "mixkey": secrets.token_hex(32)}
     save(run)
+    for name in run["net"]:
+        network_node(run, name)
+    network_config(run, "peer")
+
+
+NETWORK_OF_OURS = {"logLevel": "ERROR", "clusterId": 198, "numShardsInCluster": 8, "discv5Discovery": False, "mixAllowAllAddresses": True}
+
+
+def free_port(address="127.0.0.1"):
+    with socket.socket() as s:
+        s.bind((address, 0))
+        return s.getsockname()[1]
+
+
+def listening(last):
+    """An address of its own, since a node keeps few others at one address."""
+    address = f"127.0.0.{last}"
+    return {"listenIpv4": address, "nat": f"extip:{address}", "p2pTcpPort": free_port(address)}
+
+
+def network_node(run, name):
+    """Starts one of the network's nodes: for the first time, or again as the one that it was."""
+    own = run["net"][name]
+    config = {"mode": "Core", "messagingOverrides": NETWORK_OF_OURS | own | ({} if name == "boot" else {"entryNodes": own.get("entryNodes", run["known"]["entryNodes"])})}
+    daemon_start(run, name, "delivery_module")
+    def ask(*call):
+        reply = json.loads(ctl(run, "call", "delivery_module", *call, who=name)).get("result")
+        if "false" in str(reply).lower()[:40]:
+            raise Failed(f"the network's node {name}: {call[0]}: {reply}")
+        return reply["value"] if isinstance(reply, dict) else reply
+    ask("createNode", json.dumps(config))
+    ask("start")
+    if name != "boot" and "entryNodes" not in own:
+        at = f"/ip4/{own['listenIpv4']}/tcp/{own['p2pTcpPort']}/p2p/{ask('getNodeInfo', 'PeerId')}"
+        own["entryNodes"] = list(run["known"]["entryNodes"])
+        run["known"]["entryNodes"].append(at)
+        run["known"]["mixNodes"].append(f"{at}:{ask('getNodeInfo', 'MixPubKey').removeprefix('0x')}")
+        save(run)
+
+
+def network_config(run, who, hide=False):
+    """What the node of the app or the peer starts with. Logos' own networks need no such file, and the module sets the level itself."""
+    more = listening({"app": 10, "peer": 11}[who]) if "mixNodes" in run["known"] else {"nat": "none"}
+    config = NETWORK_OF_OURS | run["known"] | more | {"storenode": run["known"]["entryNodes"][0], "anonymityLevel": "Required" if hide else "None"}
+    Path(run["root"], f"{who}.json").write_text(json.dumps({"mode": "Core", "messagingOverrides": config}))
+
+
+def hiding(run):
+    """Whether Logos Chat's settings say to hide where we write from."""
+    kept = Path(run["root"], "profile/module_data/hurdling_cats_logos_module").glob("*/state.json")
+    return any(json.loads(f.read_text()).get("hide") for f in kept)
+
+
+def network(run, what, which=""):
+    if "net" not in run:
+        raise Failed("this run has no network of its own. Start it with: LOCAL=1 app start logos")
+    names = [n for n in run["net"] if which in ("", n.rstrip("12345"))]
+    if what not in ("cut", "back") or not names:
+        raise Failed("network cut or back, and mix after it for the mix network alone, which needs MIX=1 before app start")
+    for name in names:
+        if what == "cut":
+            ctl(run, "daemon", "stop", who=name)
+        else:
+            network_node(run, name)
 
 
 def ctl(run, *args, who="peer"):
     home = f"{run['root']}/{who}"
     return sh(exe("logosctl"), "--json", "--config-dir", f"{home}/logos", *args, cwd=home,  # Its node's store goes there.
-              env=environment(run) | {"HOME": home, "HC_VERIFY_PEER": "1"}, timeout=90)
+              env=environment(run) | {"HOME": home, "HC_VERIFY_PEER": "1"} | ({"LOGOS_CHAT_DELIVERY_CONFIG_PATH": f"{run['root']}/{who}.json"} if "net" in run else {}), timeout=90)
 
 
 def daemon_start(run, who, module):
     new = not Path(run["root"], who).exists()
     Path(run["root"], who).mkdir(exist_ok=True)
     ctl(run, "daemon", "start", "--detach", who=who)
-    for name in list(LOGOS | LOGOS_PEER) if new else ():
+    for name in [n for n in LOGOS | LOGOS_PEER if who == "peer" or "chat" not in n] if new else ():
         package, = (BUILDS / name).glob("*.lgx")
         ctl(run, "install", str(package), "-y", who=who)
     ctl(run, "module", "load", module, who=who)
@@ -1088,6 +1159,7 @@ def ratspeak_peer(run, what, text="", emoji=""):
 
 
 def peer(run, what, text="", *more):
+    more = list(more)
     if "ratspeak" in run:
         return ratspeak_peer(run, what, text, *more)
     if "node" in run:
@@ -1097,14 +1169,19 @@ def peer(run, what, text="", *more):
     def chats():
         return sorted((c for c in ask_peer(run, "list_conversations") if not c["history_only"]), key=lambda c: c["last_activity_ms"])
     def got():
-        return sum(m["content"] == text and not m["from_self"] for c in ask_peer(run, "list_conversations") for m in ask_peer(run, "get_messages", c["convo_id"]))
+        return sum(m["content"] == text and not m["from_self"] for _, m in messages())
+    def messages():
+        return [(c["convo_id"], m) for c in ask_peer(run, "list_conversations") for m in ask_peer(run, "get_messages", c["convo_id"])]
+    def target():
+        """The message that the peer does something with: its chat and its id."""
+        return next(((chat, m) for chat, m in messages() if m["content"] == text), None)
     if what == "restart":
         ctl(run, "daemon", "stop")
         peer_load(run)
     elif what == "say":
         ask_peer(run, "send_message", until("the peer has no chat with us", chats, 60)[-1]["convo_id"], text)
     elif what == "write":
-        ours = one(run, "address")["text"]
+        ours = one(run, more[0] if more else "address")["text"]
         chat = ask_peer(run, "create_conversation", ours)
         # As long as a person takes to type. What is sent before we listen in the new chat is lost.
         time.sleep(5)
@@ -1114,12 +1191,29 @@ def peer(run, what, text="", *more):
         if (n := got()) > 1:
             raise Failed(f"the peer got it {n} times")
     elif what == "joined":
-        until(f"the peer is not in {text!r}", lambda: any(c.get("name") == text for c in chats()), 300)
+        until(f"the peer is not in {text!r}", lambda: any(c.get("name") == text and not c.get("left") for c in chats()), 300)
+    elif what == "out":
+        # Gone from its list, or there as one that it left or was removed from.
+        def member(chat):
+            return chat.get("name") == text and ask_peer(run, "get_conversation_status", chat["convo_id"]) != "closed"
+        until(f"the peer is still in {text!r}", lambda: not any(member(c) for c in chats()), 300)
+    elif what in ("reply", "react"):
+        chat, message = until(f"the peer didn't get {text!r}", target, 120)
+        if what == "reply":
+            ask_peer(run, "send_reply", chat, more[0], message["message_id"])
+        else:
+            ask_peer(run, "set_reaction", chat, message["message_id"], more[0], "true")
+    elif what == "answered":
+        until(f"the peer has no {more[0]!r} that answers {text!r}", lambda: (at := target()) and any(
+            m["content"] == more[0] and not m["from_self"] and m.get("in_reply_to") == at[1]["message_id"] for _, m in messages()), 120)
+    elif what == "reacted":
+        emoji, off = more[0].removeprefix("!"), more[0].startswith("!")
+        until(f"the peer doesn't see that on {text!r}", lambda: (at := target()) and off != any(r["emoji"] == emoji and not r["from_self"] for r in at[1]["reactions"]), 120)
     elif what == "lacks":
         if got():
             raise Failed("the peer has it")
     else:
-        raise Failed("say, write, heard, lacks, joined or restart")
+        raise Failed("say, write, heard, lacks, joined, out, reply, answered, react, reacted or restart")
 
 
 def connect(run, which):
@@ -1181,10 +1275,9 @@ def typing(run, handle, text):
     time.sleep(0.2)
 
 
-def restart(run):
+def leave_basecamp(run):
     key(run, "ctrl+q")
     until("Basecamp doesn't quit", lambda: not ours(run, r"LogosBasecamp|logos_host"), 20)
-    basecamp(run)
 
 
 def signal_to(run, which, what):
@@ -1271,8 +1364,14 @@ def main():
         elif command == "shot": shot(run, *args)
         elif command == "note": pass
         elif command == "pause": time.sleep(float(args[0]))
-        elif command == "receive": receive(run, *args)
-        elif command == "restart": restart(run)
+        elif command == "receive": control(run, "receive", "main", args[0], "@alice:mock", args[1])
+        elif command == "expel": control(run, "expel", "main", *args)
+        elif command == "restart":
+            leave_basecamp(run)
+            basecamp(run)
+        elif command == "quit": leave_basecamp(run)
+        elif command == "open": basecamp(run)
+        elif command == "network": network(run, *args)
         elif command in ("freeze", "thaw", "crash"):
             # Frozen is as on a computer that is out of memory.
             signal_to(run, *args, {"freeze": signal.SIGSTOP, "thaw": signal.SIGCONT, "crash": signal.SIGKILL}[command])

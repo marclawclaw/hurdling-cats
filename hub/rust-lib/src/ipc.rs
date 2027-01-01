@@ -3,7 +3,7 @@
 use crate::chat_provider::ChatProviderClient;
 use hurdling_cats_hub::{AdapterEvent, Connector};
 use hurdling_cats_interface::contract::*;
-use hurdling_cats_interface::{Message, Sender, Window};
+use hurdling_cats_interface::{Message, Window};
 use logos_rust_sdk::{EventData, EventSubscription, LogosError, SubStatus};
 use serde::de::DeserializeOwned;
 use std::any::Any;
@@ -64,7 +64,7 @@ impl Provider for Ipc {
         self.ask(QUICK, |c, f| c.threads_async_with_timeout(account, conversation, QUICK, f))
     }
 
-    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
+    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Member>> {
         self.ask(QUICK, |c, f| c.members_async_with_timeout(account, conversation, QUICK, f))
     }
 
@@ -105,6 +105,11 @@ impl Provider for Ipc {
 
     fn leave(&self, account: &str, conversation: &str) -> Result<()> {
         self.ask(NETWORK, |c, f| c.leave_async_with_timeout(account, conversation, NETWORK, f))
+    }
+
+    fn manage(&self, account: &str, conversation: &str, change: Change) -> Result<()> {
+        let change = serde_json::json!(change).to_string();
+        self.ask(NETWORK, |c, f| c.manage_async_with_timeout(account, conversation, &change, NETWORK, f))
     }
 }
 

@@ -95,6 +95,8 @@ Item {
     // Counts what was last asked to be in the panel.
     property int _panelAsked: 0
     property var _busy: ({})
+    // Accounts that are gone with Basecamp, as starts of their keys. Nothing of them is written down.
+    property var _temporary: ({})
     property var _read: ({})
     property int _requests: 0
     // What the hub has, and who waits for it to have what there is now.
@@ -178,6 +180,12 @@ Item {
     }
 
     function _setAdapters(list) {
+        list.forEach(function (a) {
+            a.accounts.forEach(function (x) {
+                if (x.temporary)
+                    _temporary[JSON.stringify([a.module, x.id]).slice(0, -1) + ","] = true
+            })
+        })
         // Signed out or unlinked: its chats are gone. An adapter that isn't running, or has just started, may only
         // not know the account yet.
         var gone = []
@@ -248,6 +256,7 @@ Item {
                     }
                     _reindex()
                     _nameNew()
+                    Object.keys(_changes).forEach(function (k) { _settle(k, ["rename", "set_inviters"]) })
                     done()
                 }
             }
@@ -361,7 +370,10 @@ Item {
     Timer {
         id: saveUi
         interval: 500
-        onTriggered: store.call("set_ui_state", [JSON.stringify(store.ui)], function () {})
+        onTriggered: {
+            var from = store._temporary[store.ui.from.slice(0, -1) + ","] ? "" : store.ui.from
+            store.call("set_ui_state", [JSON.stringify(Object.assign({}, store.ui, { from: from }))], function () {})
+        }
     }
 
     // --- what survives quitting ---
@@ -411,7 +423,7 @@ Item {
             return goOn()()
         coalesce("keep", function (done) {
             var end = goOn()
-            var made = Logic.toKeep(drafts, outbox)
+            var made = Logic.toKeep(drafts, outbox, Object.keys(_temporary))
             if (made.text === _kept) {
                 end()
                 return done()
@@ -574,6 +586,8 @@ Item {
             call(method, [JSON.stringify(place)], function (r) {
                 if (generation === _generation && r.ok !== undefined)
                     take(r.ok)
+                if (method === "members")
+                    _settle(Logic.key(place), ["set_role", "remove"])
                 done()
             })
         })
@@ -912,7 +926,8 @@ Item {
     // Invites being answered and chats being left, by place.
     property var waiting: ({})
 
-    function _slow(method, place, what) {
+    // `stays` says that the chat is still there to read after leaving it.
+    function _slow(method, place, what, stays) {
         var k = Logic.key(place)
         waiting[k] = method
         waiting = Object.assign({}, waiting)
@@ -921,7 +936,7 @@ Item {
             waiting = Object.assign({}, waiting)
             if (r.ok === undefined)
                 _failed(what, r.error)
-            else if (method === "leave") {
+            else if (method === "leave" && !stays) {
                 if (k === selectedKey)
                     open(null)
                 _forget(function (x) { return x === k })
@@ -937,7 +952,68 @@ Item {
     }
 
     function leave(place) {
-        _slow("leave", place, "Couldn't leave")
+        var listed = index.byKey[Logic.key(place)]
+        _slow("leave", place, "Couldn't leave", !!listed && Logic.keptWhenLeft(listed))
+    }
+
+    // --- running a group ---
+
+    // Changes on their way, by place, as {change, taken}. One that was taken stays until the list or the members were read
+    // again, or the old state would show once more.
+    property var _changes: ({})
+
+    // A change was taken, or wasn't.
+    signal managed(string key, var change, bool ok)
+
+    // Those of one type that are on their way: asked for here just now, or that the adapter still waits for.
+    function changing(place, type) {
+        if (!place)
+            return []
+        var k = Logic.key(place)
+        var listed = index.byKey[k]
+        return (_changes[k] || []).map(function (c) { return c.change })
+                                  .concat(listed && listed.conversation.changing || [])
+                                  .filter(function (c) { return c.type === type })
+    }
+
+    function _setChanges(k, list) {
+        var next = Object.assign({}, _changes)
+        next[k] = list
+        if (!list.length)
+            delete next[k]
+        _changes = next
+    }
+
+    function _settle(k, types) {
+        var all = _changes[k] || []
+        var left = all.filter(function (c) { return !c.taken || types.indexOf(c.change.type) < 0 })
+        if (left.length < all.length)
+            _setChanges(k, left)
+    }
+
+    function manage(place, change, what) {
+        var k = Logic.key(place)
+        var entry = { change: change, taken: false }
+        _setChanges(k, (_changes[k] || []).concat([entry]))
+        callSlow("manage", [JSON.stringify(place), JSON.stringify(change)], function (r) {
+            entry.taken = r.ok !== undefined
+            if (!entry.taken) {
+                _failed(what, r.error)
+                _setChanges(k, _changes[k].filter(function (c) { return c !== entry }))
+            }
+            managed(k, change, entry.taken)
+            refreshConversations()
+            refreshPlace(place)
+        })
+    }
+
+    // Tells `done` whether somebody else should be made an admin before we leave. Not knowing is no reason to stay.
+    function needsAdmin(listed, done) {
+        if (listed.conversation.kind === "direct" || listed.conversation.leaving === "forgotten" || Logic.isEnded(listed))
+            return done(false)
+        call("members", [JSON.stringify(listed.place)], function (r) {
+            done(r.ok !== undefined && Logic.onlyAdmin(r.ok))
+        }, 3000)
     }
 
     function openChat(module, accountId, address, name, done) {

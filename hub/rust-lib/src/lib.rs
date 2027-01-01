@@ -35,7 +35,7 @@ pub trait HurdlingCatsModule: Send + Sync + 'static {
     /// The picture in this file, as `act` sends one.
     fn open_image(&self, path: String) -> String;
     fn act(&self, place: String, action: String) -> String;
-    /// This and the next five wait for the network, for up to a minute.
+    /// This and the next six wait for the network, for up to a minute.
     fn open_chat(&self, module: String, account: String, address: String) -> String;
     fn create_group(&self, module: String, account: String, name: String) -> String;
     /// The addresses are a JSON list.
@@ -43,6 +43,7 @@ pub trait HurdlingCatsModule: Send + Sync + 'static {
     fn invite_link(&self, place: String) -> String;
     fn accept_invite(&self, place: String) -> String;
     fn leave(&self, place: String) -> String;
+    fn manage(&self, place: String, change: String) -> String;
     fn set_mark(&self, place: String, mark: String) -> String;
     fn set_space_mark(&self, module: String, account: String, space: String, mark: String) -> String;
     fn people(&self) -> String;
@@ -170,6 +171,10 @@ impl HurdlingCatsModule for Module {
 
     fn leave(&self, at: String) -> String {
         self.answer(|h| h.leave(&place(&at)?))
+    }
+
+    fn manage(&self, at: String, change: String) -> String {
+        self.answer(|h| h.manage(&place(&at)?, argument(&change)?))
     }
 
     fn set_mark(&self, at: String, mark: String) -> String {

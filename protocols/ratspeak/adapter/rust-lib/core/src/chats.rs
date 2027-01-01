@@ -95,6 +95,11 @@ impl Chat {
             activity_ms: newest.map_or(self.since_ms, |l| l.at_ms).min(now_ms),
             preview: newest.and_then(|l| preview(&l.body)),
             invites: Invites::None,
+            can: vec![],
+            inviters: None,
+            leaving: Leaving::Forgotten,
+            changing: vec![],
+            text_only: false,
         }
     }
 

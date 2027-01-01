@@ -47,7 +47,7 @@ dump() { window "$1" "$2" | jq -r '.ok.messages[] | "   \(if .sender.me then "me
 took() { echo "   ($((SECONDS - mark)) s)"; mark=$SECONDS; }
 
 load() { for module in hurdling_cats_ui_backend hurdling_cats_logos_ui_backend; do ctl "$1" module load $module >/dev/null || fail "load $module"; done; }
-online() { until_true 90 "$1 online" '.connection.type == "online" and .address != null' set_up "$1" settings; }
+online() { until_true 90 "$1 online" '.connection.type == "online" and .identities[0].address != null' set_up "$1" settings; }
 
 mark=$SECONDS
 for who in alice bob; do
@@ -65,7 +65,7 @@ for who in alice bob; do
   until_true 20 "$who's adapter is up" '.running == false' set_up $who settings
   good "$(set_up $who start "$(str "$network")")" start >/dev/null
   online $who
-  address[$who]=$(set_up $who settings | jq -r .ok.address)
+  address[$who]=$(set_up $who settings | jq -r .ok.identities[0].address)
   ok $who connect_adapter "$(str $A)" >/dev/null
   until_true 20 "$who's account in the hub" 'any(.[].accounts[]; .state.type == "online")' ask $who adapters
 done
@@ -116,31 +116,27 @@ fi
 
 echo "-- bob restarts"
 ctl bob daemon stop >/dev/null
+[[ $(say alice "$chat_with_bob" "are you still there") ]]
 ctl bob daemon start --detach >/dev/null
 load bob
 online bob
-[[ $(set_up bob settings | jq -r .ok.address) == "${address[bob]}" ]] || fail "bob's address changed"
-# The chat goes on, though chat_module ended its conversation, and says what bob misses until he writes.
+[[ $(set_up bob settings | jq -r .ok.identities[0].address) == "${address[bob]}" ]] || fail "bob's address changed"
+# The chat goes on, with what was written meanwhile.
 until_true 30 "bob's chat is back" "any(.[]; .place.conversation == \"$chat\" and .conversation.state.type == \"joined\")" chats bob
 reads bob "$chat" "hello from the marmalade cat"
-notice() { until_true 30 "$1" "[.messages[] | select(.body.type == \"notice\")] | length == $2" window bob "$chat"; }
-notice "bob is told that he can't be reached" 1
-# Alice is told nothing, and her chat still looks fine.
-[[ $(say alice "$chat_with_bob" "are you still there") ]]
+reads bob "$chat" "are you still there"
+until_true 5 "bob isn't told that he can't be reached" '[.messages[] | select(.body.type == "notice")] | length == 0' window bob "$chat"
 [[ $(ok bob open_chat "$(str $A)" "$(str "${address[bob]}")" "$(str "${address[alice]}")" | jq -r 'if type == "object" then .conversation else . end') == "$chat" ]] ||
   fail "bob is offered another chat with alice"
 [[ $(say bob "$chat" "awake") ]]
 reads alice "$chat_with_bob" "awake"
-notice "the notice goes away" 0
 [[ $(say alice "$chat_with_bob" "welcome back") ]]; reads bob "$chat" "welcome back"
+if [[ ${GROUP:-} ]]; then
+  [[ $(say bob "$group" "still a member") ]]; reads alice "$group" "still a member"
+fi
 for who in alice bob; do
   until_true 5 "$who has one chat with the other" '[.[] | select(.conversation.kind == "direct")] | length == 1' chats $who
 done
-if window bob "$chat" | grep -q "are you still there"; then
-  echo "   what alice wrote before bob did has arrived"
-else
-  echo "   what alice wrote before bob did has not arrived"
-fi
 took
 
 echo "-- no text is written down in the clear"

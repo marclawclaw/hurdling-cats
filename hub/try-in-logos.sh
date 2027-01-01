@@ -90,6 +90,12 @@ for module in $A $B; do
   until_true "marked unread" "any(.place.module == \"$module\" and .place.conversation == \"group\" and .conversation.marked_unread)" conversations
 done
 
+echo "-- a group is run, and left"
+ok manage "$(place $A group)" "$(jq -nc '{type: "set_role", address: "@bob:mock", role: "admin"} | tojson')" >/dev/null
+ok members "$(place $A group)" | jq -e 'map(select(.role == "admin")) | length == 2' >/dev/null || fail "roles: $(ok members "$(place $A group)")"
+ok leave "$(place $A group)" >/dev/null
+until_true "ended" "any(.place.module == \"$A\" and .place.conversation == \"group\" and .conversation.state.type == \"ended\")" conversations
+
 echo "-- one hangs"
 call $A delay 3000 >/dev/null
 ask window "$(place $A)" '""' 1 >"$root/slow" & slow=$!

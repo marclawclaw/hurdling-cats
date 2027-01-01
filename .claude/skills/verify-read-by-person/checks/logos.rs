@@ -143,7 +143,7 @@ impl Batch {
                 (6 | 7, ..) => {
                     c.texts += 1;
                     let text = format!("m{}", c.texts);
-                    let key = a.act(ME, &c.id, say(&text, &format!("{}-{}", c.id, c.texts))).unwrap().unwrap();
+                    let key = a.act(ME, &c.id, say(&a, &text, &format!("{}-{}", c.id, c.texts))).unwrap().unwrap();
                     if event == 7 {
                         // The person sees it at once, below what was there.
                         c.person.look(&a.window(ME, &c.id, None, 200).unwrap());

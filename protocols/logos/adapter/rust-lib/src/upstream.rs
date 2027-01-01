@@ -6,8 +6,9 @@
 //! app may share it.
 
 use crate::modules;
-use hurdling_cats_logos::chat::{self, Chat, Fail, Result};
-use hurdling_cats_logos::Adapter;
+use hurdling_cats_interface::contract::{Change, Inviters, Role};
+use hurdling_cats_logos::chat::{self, Chat, Fail, Out, Progress, Result};
+use hurdling_cats_logos::{plain, Adapter};
 use logos_rust_sdk::{EventData, EventSubscription, LogosError, SubStatus};
 use serde_json::Value;
 use std::sync::mpsc::sync_channel;
@@ -35,33 +36,79 @@ fn ask<T: Send + 'static>(timeout: Duration, call: impl FnOnce(&Client, Callback
 fn verdict(mut envelope: Value) -> Result<Value> {
     match envelope["success"].as_bool() {
         Some(true) => Ok(envelope["value"].take()),
-        _ => Err(Fail::Refused(envelope["error"].as_str().unwrap_or("chat_module gave no reason").into())),
+        _ => match envelope["error"].as_str() {
+            Some(why) if why.contains("was revoked by its account") => Err(Fail::Revoked),
+            why => Err(Fail::Refused(plain(why.unwrap_or("Logos Chat gave no reason")))),
+        },
     }
 }
 
 fn id(value: Value) -> Result<String> {
-    value.as_str().filter(|s| !s.is_empty()).map(String::from).ok_or_else(|| Fail::Refused("chat_module gave no id".into()))
+    value.as_str().filter(|s| !s.is_empty()).map(String::from).ok_or_else(|| Fail::Refused("Logos Chat gave no reason".into()))
 }
 
 fn non_empty(s: Option<String>) -> Option<String> {
     s.filter(|s| !s.is_empty())
 }
 
+fn progress(status: &str) -> Progress {
+    match status {
+        "sending" => Progress::Sending,
+        "delivered" => Progress::Delivered,
+        "failed" => Progress::Failed,
+        _ => Progress::Sent,
+    }
+}
+
+fn reactions(all: Vec<crate::phi_chat_module::Reaction>) -> Vec<chat::Reaction> {
+    all.into_iter().map(|r| chat::Reaction { emoji: r.emoji, from_self: r.from_self }).collect()
+}
+
+/// A conversation that is over without having been left is one that somebody removed us from.
+fn out(c: &crate::phi_chat_module::Conversation) -> Option<Out> {
+    if c.left {
+        return Some(Out::Left);
+    }
+    let asks = c.kind == "group" && !c.history_only;
+    let over = asks && ask(QUICK, |m, f| m.get_conversation_status_async_with_timeout(&c.convo_id, QUICK, f)).is_ok_and(|s| s == "closed");
+    over.then_some(Out::Removed)
+}
+
 pub struct Module;
 
 impl Chat for Module {
-    fn init(&self, preset: &str) -> Result<()> {
-        let config = crate::phi_chat_module::ChatConfig { delivery_preset: Some(preset.into()), log_level: None };
+    fn init(&self, preset: &str, hide: bool) -> Result<()> {
+        // Without a wish it is the network's own default, which tries the mix network first where there is one.
+        let anonymity = hide.then(|| "required".into());
+        let config = crate::phi_chat_module::ChatConfig { delivery_preset: Some(preset.into()), log_level: None, anonymity };
         verdict(ask(NETWORK, |c, f| c.init_async_with_timeout(&config, NETWORK, f))?).map(drop)
     }
 
     fn status(&self) -> Result<chat::Status> {
         let s = ask(QUICK, |c, f| c.status_async_with_timeout(QUICK, f))?;
-        Ok(chat::Status { delivery_state: s.delivery_state, detail: s.detail })
+        Ok(chat::Status { delivery_state: s.delivery_state, detail: plain(&s.detail), anonymity: s.anonymity })
     }
 
-    fn address(&self) -> Result<String> {
-        ask(QUICK, |c, f| c.get_address_async_with_timeout(QUICK, f))
+    fn accounts(&self) -> Result<Vec<chat::Account>> {
+        let all = ask(QUICK, |c, f| c.list_accounts_async_with_timeout(QUICK, f))?;
+        Ok(all
+            .into_iter()
+            .map(|a| chat::Account {
+                address: a.address,
+                name: Some(a.display_name).filter(|n| !n.is_empty()),
+                primary: a.primary,
+                temporary: a.temporary,
+                error: non_empty(a.error).map(|e| plain(&e)),
+            })
+            .collect())
+    }
+
+    fn create_account(&self, name: &str, temporary: bool) -> Result<()> {
+        verdict(ask(NETWORK, |c, f| c.create_account_async_with_timeout(name, temporary, NETWORK, f))?).map(drop)
+    }
+
+    fn remove_account(&self, address: &str) -> Result<()> {
+        verdict(ask(NETWORK, |c, f| c.remove_account_async_with_timeout(address, NETWORK, f))?).map(drop)
     }
 
     fn display_name(&self, address: &str) -> Result<String> {
@@ -73,14 +120,24 @@ impl Chat for Module {
         Ok(all
             .into_iter()
             .map(|c| chat::Conversation {
+                out: out(&c),
                 id: c.convo_id,
+                account: c.account,
                 nickname: non_empty(c.nickname),
                 message_count: c.message_count.max(0) as u64,
                 last_activity_ms: c.last_activity_ms.max(0) as u64,
+                // As others read it: of the direct ones only DirectV2, which is a GroupV3 to the one invited.
+                text_only: c.kind != "group" && !matches!(c.protocol.as_deref(), Some("DirectV2" | "GroupV3")),
                 group: c.kind == "group",
                 peer: non_empty(c.peer),
                 name: non_empty(c.name),
                 history_only: c.history_only,
+                admin: c.own_role == "admin",
+                inviters: match c.invite_policy.as_str() {
+                    "everyone" => Some(Inviters::Everyone),
+                    "admins" => Some(Inviters::Admins),
+                    _ => None,
+                },
             })
             .collect())
     }
@@ -95,42 +152,84 @@ impl Chat for Module {
                 timestamp_ms: m.timestamp_ms.max(0) as u64,
                 sender: non_empty(m.sender),
                 message_id: non_empty(m.message_id),
-                delivered: m.delivered,
+                progress: progress(&m.status),
+                reply_to: non_empty(m.in_reply_to),
+                reactions: reactions(m.reactions),
             })
             .collect())
     }
 
     fn members(&self, conversation: &str) -> Result<Vec<chat::Member>> {
         let all = ask(QUICK, |c, f| c.list_group_members_async_with_timeout(conversation, QUICK, f))?;
-        Ok(all.into_iter().map(|m| chat::Member { address: m.address, pending: m.pending }).collect())
+        Ok(all.into_iter().map(|m| chat::Member { address: m.address, pending: m.pending, admin: m.role == "admin" }).collect())
     }
 
-    fn set_display_name(&self, name: &str) -> Result<()> {
-        verdict(ask(NETWORK, |c, f| c.set_display_name_async_with_timeout(name, NETWORK, f))?).map(drop)
+    fn set_display_name(&self, account: &str, name: &str) -> Result<()> {
+        verdict(ask(NETWORK, |c, f| c.set_display_name_as_async_with_timeout(account, name, NETWORK, f))?).map(drop)
     }
 
-    fn create_direct(&self, address: &str) -> Result<String> {
-        id(verdict(ask(NETWORK, |c, f| c.create_conversation_async_with_timeout(address, NETWORK, f))?)?)
+    fn create_direct(&self, account: &str, address: &str) -> Result<String> {
+        id(verdict(ask(NETWORK, |c, f| c.create_conversation_as_async_with_timeout(account, address, NETWORK, f))?)?)
     }
 
-    fn create_group(&self, name: &str) -> Result<String> {
-        id(verdict(ask(NETWORK, |c, f| c.create_group_conversation_async_with_timeout(name, "", NETWORK, f))?)?)
+    fn create_group(&self, account: &str, name: &str) -> Result<String> {
+        id(verdict(ask(NETWORK, |c, f| c.create_group_conversation_as_async_with_timeout(account, name, "", NETWORK, f))?)?)
     }
 
     fn add_members(&self, conversation: &str, addresses: &[String]) -> Result<()> {
         verdict(ask(NETWORK, |c, f| c.add_group_members_async_with_timeout(conversation, addresses, NETWORK, f))?).map(drop)
     }
 
-    fn send(&self, conversation: &str, text: &str) -> Result<()> {
-        verdict(ask(NETWORK, |c, f| c.send_message_async_with_timeout(conversation, text, NETWORK, f))?).map(drop)
+    fn send(&self, conversation: &str, text: &str, reply_to: Option<&str>) -> Result<()> {
+        verdict(match reply_to {
+            None => ask(NETWORK, |c, f| c.send_message_async_with_timeout(conversation, text, NETWORK, f))?,
+            Some(to) => ask(NETWORK, |c, f| c.send_reply_async_with_timeout(conversation, text, to, NETWORK, f))?,
+        })
+        .map(drop)
     }
 
-    fn send_typed(&self, conversation: &str, content_type: &str, payload_base64: &str) -> Result<()> {
+    fn resend(&self, conversation: &str, message: &str) -> Result<()> {
+        verdict(ask(NETWORK, |c, f| c.resend_message_async_with_timeout(conversation, message, NETWORK, f))?).map(drop)
+    }
+
+    fn react(&self, conversation: &str, message: &str, emoji: &str, on: bool) -> Result<()> {
+        verdict(ask(NETWORK, |c, f| c.set_reaction_async_with_timeout(conversation, message, emoji, on, NETWORK, f))?).map(drop)
+    }
+
+    fn manage(&self, conversation: &str, change: &Change) -> Result<()> {
+        verdict(match change {
+            Change::Rename { name } => {
+                // Set together, and another app may have given it a description.
+                let all = ask(QUICK, |c, f| c.list_conversations_async_with_timeout(QUICK, f))?;
+                let about = all.into_iter().find(|c| c.convo_id == conversation).and_then(|c| c.description).unwrap_or_default();
+                ask(NETWORK, |c, f| c.set_group_metadata_async_with_timeout(conversation, name, &about, NETWORK, f))?
+            }
+            Change::SetInviters { who } => {
+                let policy = if *who == Inviters::Admins { "admins" } else { "everyone" };
+                ask(NETWORK, |c, f| c.set_invite_policy_async_with_timeout(conversation, policy, NETWORK, f))?
+            }
+            Change::SetRole { address, role } => {
+                let role = if *role == Role::Admin { "admin" } else { "member" };
+                ask(NETWORK, |c, f| c.set_member_role_async_with_timeout(conversation, address, role, NETWORK, f))?
+            }
+            Change::Remove { address } => {
+                let them = std::slice::from_ref(address);
+                ask(NETWORK, |c, f| c.remove_group_members_async_with_timeout(conversation, them, NETWORK, f))?
+            }
+        })
+        .map(drop)
+    }
+
+    fn leave(&self, conversation: &str) -> Result<()> {
+        verdict(ask(NETWORK, |c, f| c.leave_group_async_with_timeout(conversation, NETWORK, f))?).map(drop)
+    }
+
+    fn send_typed(&self, conversation: &str, content_type: &str, payload_base64: &str, reply_to: Option<&str>) -> Result<()> {
         let content = crate::phi_chat_module::TypedContent {
             content_type: content_type.into(),
             payload_base64: payload_base64.into(),
             fallback: None,
-            in_reply_to: None,
+            in_reply_to: reply_to.map(Into::into),
         };
         verdict(ask(NETWORK, |c, f| c.send_typed_message_async_with_timeout(conversation, &content, NETWORK, f))?).map(drop)
     }
@@ -146,7 +245,10 @@ impl Chat for Module {
                 payload_base64: m.payload_base64,
                 timestamp_ms: m.timestamp_ms.max(0) as u64,
                 sender: non_empty(m.sender),
-                delivered: m.delivered,
+                message_id: non_empty(m.message_id),
+                progress: progress(&m.status),
+                reply_to: non_empty(m.in_reply_to),
+                reactions: reactions(m.reactions),
             })
             .collect())
     }
@@ -176,21 +278,34 @@ fn listen(events: std::result::Result<EventSubscription, LogosError>, adapter: W
 pub fn follow(adapter: Weak<OnceLock<Adapter>>) {
     let mut chat = modules().phi_chat_module;
     let one: Tell = |a, e| a.changed(e.get_str(0));
+    let message: Tell = |a, e| {
+        if let (Some(conversation), Some(id)) = (e.get_str(0), e.get_str(1)) {
+            a.message_changed(conversation, id);
+        }
+    };
     let all: Tell = |a, _| a.changed(None);
     let named: Tell = |a, e| {
         if let (Some(address), Some(name)) = (e.get_str(0), e.get_str(1)) {
             a.renamed(address, name);
         }
     };
+    let unchanged: Tell = |a, e| {
+        if let (Some(conversation), Some(change), Some(address)) = (e.get_str(0), e.get_str(1), e.get_str(2)) {
+            a.change_failed(conversation, change, address, &plain(e.get_str(3).unwrap_or_default()));
+        }
+    };
     for (events, tell) in [
         (chat.on_message_received(), one),
         (chat.on_typed_message_received(), one),
-        (chat.on_message_delivered(), one),
+        (chat.on_message_status_changed(), message),
+        (chat.on_reactions_changed(), message),
         (chat.on_members_changed(), one),
+        (chat.on_group_change_failed(), unchanged),
         (chat.on_conversation_updated(), one),
         (chat.on_conversation_created(), all),
         (chat.on_conversation_deleted(), all),
         (chat.on_delivery_state_changed(), all),
+        (chat.on_accounts_changed(), all),
         (chat.on_display_name_changed(), named),
     ] {
         listen(events, adapter.clone(), tell);

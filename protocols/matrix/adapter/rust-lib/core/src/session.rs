@@ -18,8 +18,9 @@ use matrix_sdk::{
     deserialized_responses::MemberEvent,
     encryption::VerificationState,
     media::{MediaFormat, MediaRequestParameters, MediaRetentionPolicy},
+    room::power_levels::RoomPowerLevelChanges,
     ruma::{
-        EventId, MatrixToUri, MxcUri, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, RoomOrAliasId, UserId,
+        EventId, Int, MatrixToUri, MxcUri, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, RoomOrAliasId, UserId,
         api::{
             client::{
                 device::get_device,
@@ -29,7 +30,7 @@ use matrix_sdk::{
             error::ErrorKind,
         },
         events::{
-            InitialStateEvent, MessageLikeEventType, SyncStateEvent,
+            InitialStateEvent, MessageLikeEventType, StateEventType, SyncStateEvent,
             receipt::ReceiptThread,
             relation::{RelationType, Thread as InThread},
             room::{
@@ -40,6 +41,7 @@ use matrix_sdk::{
                     AddMentions, ForwardThread, Relation, ReplacementMetadata, ReplyMetadata, RoomMessageEventContent,
                     TextMessageEventContent,
                 },
+                power_levels::RoomPowerLevels,
             },
         },
         matrix_uri::MatrixId,
@@ -77,6 +79,8 @@ const OPENING: Duration = Duration::from_secs(1);
 /// For the calls that wait for the server. The hub gives up after a minute.
 pub(crate) const REMOTE: Duration = Duration::from_secs(55);
 const RETRY: Duration = Duration::from_secs(10);
+/// How long the server may take to send back a change of who may do what.
+const ECHO: Duration = Duration::from_secs(10);
 const PAGE: u16 = 50;
 /// How often the server is asked again what is in our spaces.
 const SPACES_AGE: Duration = Duration::from_secs(60 * 60);
@@ -125,6 +129,8 @@ pub struct Session {
     marks: Mutex<HashMap<OwnedRoomId, bool>>,
     /// Held while telling the server what is read or marked, so that the last one set is the last told.
     telling: tokio::sync::Mutex<()>,
+    /// Held while changing who may do what, which is one event that holds all of it: two at once would undo each other.
+    levels: tokio::sync::Mutex<()>,
     receipts: AtomicBool,
     device_name: Mutex<Option<String>>,
     pub(crate) verification: Mutex<Option<Current>>,
@@ -311,6 +317,12 @@ pub(crate) fn impossible(what: &str) -> Error {
     Error::new(Code::NotPossible, what)
 }
 
+/// A change that the server refused, or that may have happened if it gave no answer.
+fn refused(e: matrix_sdk::Error) -> Error {
+    let code = if e.client_api_error_kind().is_some() { Code::Failed } else { Code::Unavailable };
+    Error::new(code, server_error(e))
+}
+
 fn still_loading() -> Error {
     Error::new(Code::Unavailable, "Still loading.")
 }
@@ -352,6 +364,7 @@ impl Session {
             read: Mutex::default(),
             marks: Mutex::default(),
             telling: Default::default(),
+            levels: Default::default(),
             receipts: receipts.into(),
             device_name: Mutex::default(),
             verification: Mutex::default(),
@@ -439,6 +452,7 @@ impl Session {
             name: self.name.lock().unwrap().clone(),
             state,
             new_groups: Invites::Addresses,
+            temporary: false,
             sends_images: true,
             run: self.run.clone(),
         }
@@ -560,12 +574,18 @@ impl Session {
         translate::messages(view.items.iter(), range, &view.keys, &self.me, rights, threads_only, &thread)
     }
 
-    pub fn members(&self, conversation: &str) -> Result<Vec<Sender>> {
+    pub fn members(&self, conversation: &str) -> Result<Vec<Member>> {
         if self.joinable(conversation).is_some() {
             return Ok(vec![]);
         }
-        let (_, room, _) = self.find(conversation)?;
-        let members = self.local(async { room.members_no_sync(RoomMemberships::ACTIVE).await.map_err(failed) })?;
+        let (at, room, row) = self.find(conversation)?;
+        let (members, levels) = self.local(async {
+            let members = room.members_no_sync(RoomMemberships::ACTIVE).await.map_err(failed)?;
+            Ok((members, room.power_levels().await.ok()))
+        })?;
+        // Two people who talk are not a group, though Matrix has levels for them too.
+        let levels = levels.filter(|_| row.conversation.kind != Kind::Direct);
+        let open = row.conversation.state == ConversationState::Joined && at.root.is_none();
         if !room.are_members_synced() && room.state() == RoomState::Joined {
             let s = self.events.clone();
             let account = self.id.clone();
@@ -577,10 +597,12 @@ impl Session {
         }
         Ok(members
             .iter()
-            .map(|m| Sender {
+            .map(|m| Member {
                 address: m.user_id().to_string(),
                 name: translate::real_name(m.display_name(), m.user_id()),
                 me: m.user_id() == self.me,
+                role: levels.as_ref().map_or(Role::Member, |l| role(l, m.user_id())),
+                can: levels.as_ref().filter(|_| open).map_or(vec![], |l| member_can(l, &self.me, m.user_id())),
             })
             .collect())
     }
@@ -992,14 +1014,8 @@ impl Session {
         request.preset = Some(RoomPreset::PrivateChat);
         request.initial_state =
             vec![InitialStateEvent::with_empty_state_key(RoomEncryptionEventContent::with_recommended_defaults()).to_raw_any()];
-        self.remote(async {
-            self.client.create_room(request).await.map(|room| room.room_id().to_string()).map_err(|e| {
-                // Without an answer it may have been made.
-                let code = if e.client_api_error_kind().is_some() { Code::Failed } else { Code::Unavailable };
-                Error::new(code, server_error(e))
-            })
-        })
-        .inspect(|id| self.refresh_now(id))
+        self.remote(async { self.client.create_room(request).await.map(|room| room.room_id().to_string()).map_err(refused) })
+            .inspect(|id| self.refresh_now(id))
     }
 
     pub fn invite(&self, conversation: &str, addresses: &[String]) -> Result<()> {
@@ -1074,6 +1090,81 @@ impl Session {
         self.forget(&at.room);
         self.refresh_now(conversation);
         Ok(())
+    }
+
+    pub fn manage(&self, conversation: &str, change: Change) -> Result<()> {
+        let not_allowed = || impossible("You aren't allowed to change this.");
+        if self.joinable(conversation).is_some() {
+            return Err(not_allowed());
+        }
+        let (at, room, Row { conversation: c, .. }) = self.find(conversation)?;
+        let offered = |what: GroupCan| if at.root.is_none() && c.can.contains(&what) { Ok(()) } else { Err(not_allowed()) };
+        let member = |address: &str| {
+            let found = self.members(conversation)?.into_iter().find(|m| m.address == address);
+            let member = found.ok_or_else(|| Error::new(Code::NotFound, "They aren't in this group."))?;
+            let user = UserId::parse(address).map_err(failed)?;
+            Ok::<_, Error>((member, user))
+        };
+        match change {
+            Change::Rename { name } => {
+                offered(GroupCan::Rename)?;
+                let name = name.trim().to_owned();
+                if name.is_empty() {
+                    return Err(Error::new(Code::Invalid, "The group needs a name."));
+                }
+                self.remote(async { room.set_name(name).await.map(drop).map_err(refused) })
+            }
+            Change::SetInviters { who } => {
+                offered(GroupCan::SetInviters)?;
+                let change = async |levels: RoomPowerLevels| {
+                    let level = if who == Inviters::Admins { admin_level(&levels).unwrap_or(levels.invite) } else { levels.users_default };
+                    room.apply_power_level_changes(RoomPowerLevelChanges { invite: Some(level.into()), ..Default::default() }).await
+                };
+                self.set_levels(&room, |l| inviters(l) == Some(who), change)
+            }
+            Change::SetRole { address, role: new } => {
+                let (member, user) = member(&address)?;
+                if !member.can.contains(&MemberCan::SetRole) {
+                    return Err(not_allowed());
+                }
+                let change = async |levels: RoomPowerLevels| {
+                    let level = admin_level(&levels).filter(|_| new == Role::Admin).unwrap_or(levels.users_default);
+                    room.update_power_levels(vec![(&user, level)]).await.map(drop)
+                };
+                self.set_levels(&room, |l| role(l, &user) == new, change)
+            }
+            Change::Remove { address } => {
+                let (member, user) = member(&address)?;
+                if !member.can.contains(&MemberCan::Remove) {
+                    return Err(not_allowed());
+                }
+                self.remote(async { room.kick_user(&user, None).await.map_err(refused) })
+            }
+        }
+    }
+
+    /// Changes who may do what, unless it is so already, and waits until that is known here, for the next change to build on.
+    fn set_levels(
+        &self,
+        room: &Room,
+        done: impl Fn(&RoomPowerLevels) -> bool,
+        change: impl AsyncFnOnce(RoomPowerLevels) -> matrix_sdk::Result<()>,
+    ) -> Result<()> {
+        self.remote(async {
+            let _one = self.levels.lock().await;
+            let levels = room.power_levels().await.map_err(failed)?;
+            if done(&levels) {
+                return Ok(());
+            }
+            change(levels).await.map_err(refused)?;
+            let known = async {
+                while !room.power_levels().await.is_ok_and(|l| done(&l)) {
+                    sleep(Duration::from_millis(50)).await;
+                }
+            };
+            let _ = timeout(ECHO, known).await;
+            Ok(())
+        })
     }
 
     /// Drops what is held here of a room that was left.
@@ -1733,6 +1824,7 @@ impl Session {
                 0
             }
         };
+        let run = levels.as_ref().filter(|_| state == ConversationState::Joined && !direct);
         Row {
             conversation: Conversation {
                 id: room.room_id().to_string(),
@@ -1760,6 +1852,11 @@ impl Session {
                 marked_unread: joined && room.is_marked_unread(),
                 activity_ms: activity.map_or(if invited && otherwise == 0 { now_ms() } else { otherwise }, |t| t.0.into()),
                 preview,
+                can: run.map_or(vec![], |l| group_can(l, &self.me)),
+                inviters: levels.as_ref().filter(|_| !direct).and_then(inviters),
+                leaving: Leaving::Gone,
+                changing: vec![],
+                text_only: false,
                 state,
                 invites: if joined && !direct && !room.is_tombstoned() && may_invite { Invites::Addresses } else { Invites::None },
             },
@@ -1942,6 +2039,40 @@ impl Session {
             self.events.settings_changed();
         }
     }
+}
+
+/// The level that makes an admin here: with it one decides who may do what. `None` where everybody has it.
+fn admin_level(levels: &RoomPowerLevels) -> Option<Int> {
+    Some(levels.for_state(StateEventType::RoomPowerLevels)).filter(|level| *level > levels.users_default)
+}
+
+/// Matrix has any number of levels. Those between, such as moderators, count as members.
+fn role(levels: &RoomPowerLevels, user: &UserId) -> Role {
+    if admin_level(levels).is_some_and(|level| levels.for_user(user) >= level) { Role::Admin } else { Role::Member }
+}
+
+fn inviters(levels: &RoomPowerLevels) -> Option<Inviters> {
+    if levels.invite <= levels.users_default {
+        Some(Inviters::Everyone)
+    } else {
+        admin_level(levels).filter(|level| levels.invite >= *level).map(|_| Inviters::Admins)
+    }
+}
+
+fn group_can(levels: &RoomPowerLevels, me: &UserId) -> Vec<GroupCan> {
+    let rename = levels.user_can_send_state(me, StateEventType::RoomName).then_some(GroupCan::Rename);
+    // Nobody can change a level that is above their own.
+    let rules = (role(levels, me) == Role::Admin && levels.user_can_invite(me)).then_some(GroupCan::SetInviters);
+    rename.into_iter().chain(rules).collect()
+}
+
+fn member_can(levels: &RoomPowerLevels, me: &UserId, them: &UserId) -> Vec<MemberCan> {
+    if me == them {
+        return vec![];
+    }
+    let role = (admin_level(levels).is_some() && levels.user_can_change_user_power_level(me, them)).then_some(MemberCan::SetRole);
+    let remove = levels.user_can_kick_user(me, them).then_some(MemberCan::Remove);
+    role.into_iter().chain(remove).collect()
 }
 
 /// Whether this is a direct chat `user` invited us to.

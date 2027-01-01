@@ -3,7 +3,7 @@
 use hurdling_cats_interface::conformance::{self as suite, Check};
 use hurdling_cats_interface::contract::*;
 use hurdling_cats_interface::mock::{ACCOUNT, Config, Mock};
-use hurdling_cats_interface::{Can, Message, Older, Sender, Window};
+use hurdling_cats_interface::{Can, Message, Older, Window};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Fault {
@@ -38,6 +38,15 @@ enum Fault {
     InvitesOtherwise,
     RepeatsALink,
     HidesWhatALinkMeans,
+    OffersChangesWhereClosed,
+    OffersToRemoveUs,
+    ChangesUnoffered,
+    LeavesUnoffered,
+    TakesABlankNewName,
+    RenamesNothing,
+    KeepsTheRole,
+    KeepsThoseRemoved,
+    WritesWhereLeft,
     ImagesUnoffered,
     SendsAnotherImage,
     LosesTheCaption,
@@ -78,6 +87,9 @@ impl Provider for Broken {
         match self.fault {
             Fault::MakesChannels => all.iter_mut().filter(|c| c.name == "conformance").for_each(|c| c.kind = Kind::Channel),
             Fault::InvitesUnoffered => all.iter_mut().for_each(|c| c.invites = Invites::None),
+            Fault::OffersChangesWhereClosed => all.iter_mut().for_each(|c| c.can = vec![GroupCan::Rename]),
+            Fault::ChangesUnoffered => all.iter_mut().for_each(|c| c.can.clear()),
+            Fault::LeavesUnoffered => all.iter_mut().for_each(|c| c.leaving = Leaving::None),
             Fault::HidesAChannel => all.retain(|c| c.id != "general"),
             Fault::NamesByAddress => all.iter_mut().for_each(|c| c.name = c.peer.clone().unwrap_or_default()),
             Fault::ListsThreads => {
@@ -98,8 +110,12 @@ impl Provider for Broken {
         self.mock.threads(account, conversation)
     }
 
-    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
-        self.mock.members(account, conversation)
+    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Member>> {
+        let mut all = self.mock.members(account, conversation)?;
+        if self.fault == Fault::OffersToRemoveUs {
+            all.iter_mut().for_each(|m| m.can = vec![MemberCan::Remove]);
+        }
+        Ok(all)
     }
 
     fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window> {
@@ -164,6 +180,14 @@ impl Provider for Broken {
             (Fault::LosesTheCaption, Action::Send { text, image: Some(_), .. }) => text.clear(),
             (Fault::EditDoesNothing, Action::Edit { text, .. }) => text.clear(),
             (Fault::RetriesAnything, Action::Retry { .. }) => return Ok(None),
+            (Fault::WritesWhereLeft, Action::Send { .. }) => {
+                let ended = self
+                    .mock
+                    .conversations(account)?
+                    .iter()
+                    .any(|c| c.id == conversation && matches!(c.state, ConversationState::Ended(_)));
+                return if ended { Ok(Some("x".into())) } else { self.mock.act(account, conversation, action) };
+            }
             _ => {}
         }
         let result = self.mock.act(account, conversation, action);
@@ -213,6 +237,15 @@ impl Provider for Broken {
     fn leave(&self, account: &str, conversation: &str) -> Result<()> {
         self.mock.leave(account, conversation)
     }
+
+    fn manage(&self, account: &str, conversation: &str, change: Change) -> Result<()> {
+        match (self.fault, &change) {
+            (Fault::TakesABlankNewName, Change::Rename { name }) if name.trim().is_empty() => Ok(()),
+            (Fault::RenamesNothing, Change::Rename { name }) if !name.trim().is_empty() => Ok(()),
+            (Fault::KeepsTheRole, Change::SetRole { .. }) | (Fault::KeepsThoseRemoved, Change::Remove { .. }) => Ok(()),
+            _ => self.mock.manage(account, conversation, change),
+        }
+    }
 }
 
 fn with_links() -> Mock {
@@ -232,6 +265,9 @@ fn passes(mock: Mock) {
     }
     let new = mock.open_chat(ACCOUNT, "@carol:mock").unwrap();
     assert_eq!(suite::sending(&mock, ACCOUNT, &new), Ok(()));
+    if mock.accounts().unwrap()[0].new_groups == Invites::Addresses {
+        assert_eq!(suite::members_managed(&mock, ACCOUNT, "@carol:mock"), Ok(()));
+    }
     assert_eq!(suite::reading(&mock), Ok(()));
 }
 
@@ -273,6 +309,11 @@ catches! {
     makes_unoffered_groups: MakesUnofferedGroups, refused_groups, "wanted NotPossible, but it succeeded";
     invites_unoffered: InvitesUnoffered, refused_groups, "which it doesn't offer";
     hides_the_bad_address: HidesTheBadAddress, refused_groups, "which address is bad";
+    offers_changes_where_closed: OffersChangesWhereClosed, managing, "not a group we are in";
+    offers_to_remove_us: OffersToRemoveUs, managing, "which is ourselves";
+    changes_unoffered: ChangesUnoffered, managing, "not offered: wanted NotPossible";
+    leaves_unoffered: LeavesUnoffered, managing, "leave, which it doesn't offer";
+    takes_a_blank_new_name: TakesABlankNewName, managing, "a blank name: wanted Invalid";
     images_unoffered: ImagesUnoffered, images, "which it doesn't have";
     links_unoffered: LinksUnoffered, refused_groups, "invite_link, which it doesn't offer";
 }
@@ -302,6 +343,26 @@ fn makes_channels() {
 #[test]
 fn invites_to_a_new_group_otherwise_than_the_account_says() {
     caught(Fault::InvitesOtherwise, |p| suite::group(p, ACCOUNT), "the account says Link, the group Addresses");
+}
+
+#[test]
+fn renames_nothing() {
+    caught(Fault::RenamesNothing, |p| suite::group(p, ACCOUNT), "rename: it succeeded, and never showed");
+}
+
+#[test]
+fn keeps_the_role() {
+    caught(Fault::KeepsTheRole, |p| suite::members_managed(p, ACCOUNT, "@carol:mock"), "a role: it succeeded, and never showed");
+}
+
+#[test]
+fn keeps_those_removed() {
+    caught(Fault::KeepsThoseRemoved, |p| suite::members_managed(p, ACCOUNT, "@carol:mock"), "remove: it succeeded, and never showed");
+}
+
+#[test]
+fn writes_where_we_left() {
+    caught(Fault::WritesWhereLeft, |p| suite::group(p, ACCOUNT), "send to a group that we left");
 }
 
 #[test]

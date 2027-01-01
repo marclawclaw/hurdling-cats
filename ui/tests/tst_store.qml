@@ -122,8 +122,66 @@ TestCase {
         store.openChat("one", "a", "@z", "", () => {})
         store.createGroup("one", "a", "Cats", () => {})
         store.invite(place(0), ["@z"], () => {})
-        for (const method of ["accept_invite", "leave", "open_chat", "create_group", "invite"])
+        store.manage(place(0), { type: "rename", name: "Cats" }, "")
+        for (const method of ["accept_invite", "leave", "open_chat", "create_group", "invite", "manage"])
             verify(bridge.called(method)[0].timeout > 60000, method)
+    }
+
+    function test_a_chat_that_is_left_closes_unless_it_stays_to_be_read() {
+        bridge.chatList = [bridge.chat("one", "x"), bridge.group("one", "g")]
+        bridge.event("conversations_changed")
+        store.open(place(1))
+        store.leave(place(1))
+        compare(store.selectedKey, Logic.key(place(1)))
+        compare(store.current.conversation.state.type, "ended")
+        store.leave(place(1))
+        compare(store.selected, null)
+        store.open(place(0))
+        store.leave(place(0))
+        compare(store.selected, null)
+    }
+
+    function test_a_change_to_a_group_shows_as_on_its_way_until_it_shows() {
+        const group = bridge.group("one", "g")
+        bridge.chatList = [group]
+        bridge.memberList = [bridge.member("@me", "admin"), bridge.member("@bob", "member", ["set_role", "remove"])]
+        bridge.event("conversations_changed")
+        store.open(group.place)
+        store.showPanel("details")
+        compare(store.members.length, 2)
+        bridge.hold = true
+        store.manage(group.place, { type: "set_inviters", who: "admins" }, "")
+        store.manage(group.place, { type: "remove", address: "@bob" }, "")
+        compare(store.changing(group.place, "set_inviters").length, 1)
+        compare(store.changing(group.place, "remove")[0].address, "@bob")
+        // The hub took both, and nothing was read again yet.
+        bridge.release()
+        compare(store.current.conversation.inviters, "everyone")
+        compare(store.changing(group.place, "set_inviters").length, 1)
+        compare(store.changing(group.place, "remove").length, 1)
+        while (bridge.held.length)
+            bridge.release()
+        compare(store.current.conversation.inviters, "admins")
+        compare(store.members.length, 1)
+        for (const type of ["set_inviters", "remove"])
+            compare(store.changing(group.place, type).length, 0)
+    }
+
+    function test_a_change_that_fails_says_why_and_is_over() {
+        const group = bridge.group("one", "g")
+        bridge.chatList = [group]
+        bridge.event("conversations_changed")
+        bridge.failures = { manage: "failed" }
+        const said = [], over = []
+        const note = text => said.push(text), end = (key, change, ok) => over.push(ok)
+        store.noticed.connect(note)
+        store.managed.connect(end)
+        store.manage(group.place, { type: "rename", name: "Cats" }, "Couldn't rename it")
+        store.noticed.disconnect(note)
+        store.managed.disconnect(end)
+        compare(said, ["Couldn't rename it: no"])
+        compare(over, [false])
+        compare(store.changing(group.place, "rename").length, 0)
     }
 
     function test_send() {
@@ -814,6 +872,40 @@ TestCase {
         tryVerify(() => unsent(0).length === 0)
         compare(Object.values(kept().drafts).map(d => d.text), ["for y"])
         compare(kept().outbox, [])
+    }
+
+    // A throwaway account is gone with Basecamp, so nothing of it may be left on disk.
+    function test_nothing_of_a_temporary_account_is_written_down() {
+        bridge.adapterList[0].accounts[0].temporary = true
+        bridge.event("adapters_changed")
+        draft(0, "for x")
+        draft(1, "for y")
+        bridge.failures = { act: "not_possible" }
+        store.open(place(0))
+        store.send(store.main, "to x", null)
+        store.setUi({ from: JSON.stringify(["one", "a"]) })
+        tryVerify(() => bridge.uiState !== "")
+        compare(JSON.parse(bridge.uiState).from, "")
+        tryVerify(() => bridge.kept !== "")
+        // Also once its adapter stopped.
+        adapterSays("not_running", 0)
+        store.keep()
+        compare([Object.values(kept().drafts).map(d => d.text), kept().outbox], [["for y"], []])
+        compare(unsent(0).length, 1, "still here")
+        compare(store.ui.from, JSON.stringify(["one", "a"]))
+    }
+
+    function test_a_change_that_takes_long_shows_until_it_is_made() {
+        const group = bridge.chatList[0]
+        const change = { type: "remove", address: "@bob" }
+        group.conversation.changing = [change]
+        bridge.event("conversations_changed")
+        compare(store.changing(group.place, "remove"), [change])
+        compare(store.changing(group.place, "rename").length, 0)
+        compare(store.changing(null, "remove").length, 0)
+        group.conversation.changing = []
+        bridge.event("conversations_changed")
+        compare(store.changing(group.place, "remove").length, 0)
     }
 
     function test_what_was_written_goes_with_the_chat() {

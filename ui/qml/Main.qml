@@ -56,10 +56,45 @@ Rectangle {
     }
 
     function askLeave(listed) {
-        var ended = listed.conversation.state.type === "ended"
-        askDialog.ask(ended ? "Delete this chat?" : "Leave " + Logic.title(listed) + "?",
-                      ended ? "Its messages are removed from this computer." : "You may need an invitation to come back.",
-                      ended ? "Delete" : "Leave", function () { store.leave(listed.place) })
+        var ended = Logic.isEnded(listed)
+        store.needsAdmin(listed, function (needed) {
+            if (needed)
+                askDialog.ask("Choose another admin first",
+                              "You're the only admin of " + Logic.title(listed) + ". Once you leave, nobody could run it. "
+                              + "Make somebody else an admin in the menu beside their name, then leave.",
+                              "Show members", function () { root.showDetails(listed) })
+            else
+                askDialog.ask(ended ? "Delete this chat?" : "Leave " + Logic.title(listed) + "?",
+                              ended ? "Its messages are removed from this computer." : Logic.leaveNote(listed),
+                              ended ? "Delete" : "Leave", function () { store.leave(listed.place) })
+        })
+    }
+
+    function showDetails(listed) {
+        store.open(listed.place)
+        if (store.panel !== "details")
+            store.showPanel("details")
+    }
+
+    function setRole(place, member, role) {
+        var who = Logic.person(member, place.module, store.names).name
+        var change = function () {
+            store.manage(place, { type: "set_role", address: member.address, role: role }, "Couldn't change what " + who + " may do")
+        }
+        if (role === "admin")
+            askDialog.ask("Make " + who + " an admin?",
+                          "They can then do here what you can, such as removing people. You may not be able to take it back.",
+                          "Make admin", change)
+        else
+            change()
+    }
+
+    function askRemove(place, member) {
+        var who = Logic.person(member, place.module, store.names).name
+        var listed = store.index.byKey[Logic.key(place)]
+        askDialog.ask("Remove " + who + " from " + (listed ? Logic.title(listed) : "this group") + "?",
+                      "They get nothing new from it. What they already have stays with them.",
+                      "Remove", function () { store.manage(place, { type: "remove", address: member.address }, "Couldn't remove " + who) })
     }
 
     function askDelete(message, place) {
@@ -292,11 +327,7 @@ Rectangle {
         objectName: "chatMenu"
         store: store
         onRename: function (listed) { renameDialog.ask(store, listed) }
-        onDetails: function (listed) {
-            store.open(listed.place)
-            if (store.panel !== "details")
-                store.showPanel("details")
-        }
+        onDetails: function (listed) { root.showDetails(listed) }
         onLeave: function (listed) { root.askLeave(listed) }
         onCopy: function (text) { clipboard.copyText(text) }
     }
@@ -345,6 +376,19 @@ Rectangle {
             text: "Copy address"
             onTriggered: clipboard.copyText(memberMenu.member.address)
         }
+        MenuEntry {
+            objectName: "roleItem"
+            readonly property bool admin: !!memberMenu.member && memberMenu.member.role === "admin"
+            offered: !!memberMenu.member && Logic.can(memberMenu.member, "set_role")
+            text: admin ? "Remove as admin" : "Make admin…"
+            onTriggered: root.setRole(memberMenu.place, memberMenu.member, admin ? "member" : "admin")
+        }
+        MenuEntry {
+            objectName: "removeItem"
+            offered: !!memberMenu.member && Logic.can(memberMenu.member, "remove")
+            text: "Remove from group…"
+            onTriggered: root.askRemove(memberMenu.place, memberMenu.member)
+        }
     }
 
     TextEdit {
@@ -390,7 +434,7 @@ Rectangle {
     }
 
     RenameDialog { id: renameDialog; parent: root }
-    AskDialog { id: askDialog; parent: root }
+    AskDialog { id: askDialog; objectName: "askDialog"; parent: root }
     InfoDialog { id: infoDialog; parent: root }
     PictureView { id: pictureView; parent: root; store: store }
 

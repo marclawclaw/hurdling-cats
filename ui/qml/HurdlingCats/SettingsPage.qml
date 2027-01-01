@@ -178,6 +178,14 @@ ColumnLayout {
                                                 elide: Text.ElideRight
                                                 text: Logic.clean(account.modelData.name)
                                             }
+                                            LogosText {
+                                                objectName: "accountThrowaway"
+                                                visible: !!account.modelData.temporary
+                                                Layout.fillWidth: true
+                                                wrapMode: Text.Wrap
+                                                color: Theme.palette.textSecondary
+                                                text: "Throwaway: it and its chats are erased when you close Basecamp."
+                                            }
                                             LogosCopyableText {
                                                 objectName: "accountAddress"
                                                 visible: text !== ""

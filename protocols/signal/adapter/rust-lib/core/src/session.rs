@@ -202,6 +202,7 @@ impl Session {
             name: self.people.lock().unwrap().name(&self.me.id),
             state,
             new_groups: Invites::None,
+            temporary: false,
             sends_images: true,
             run: self.run.clone(),
         }
@@ -239,13 +240,18 @@ impl Session {
                     activity_ms: newest.as_ref().map_or(0, |r| r.at),
                     preview: newest.map(|r| translate::preview(&r.body)),
                     invites: Invites::None,
+                    can: vec![],
+                    inviters: None,
+                    leaving: Leaving::None,
+                    changing: vec![],
+                    text_only: false,
                     id,
                 })
             })
             .collect()
     }
 
-    pub fn members(&self, chat: &str) -> Result<Vec<Sender>> {
+    pub fn members(&self, chat: &str) -> Result<Vec<Member>> {
         self.state(chat)?;
         let people = self.people.lock().unwrap();
         let mut ids = match people.groups.get(chat) {
@@ -256,7 +262,7 @@ impl Session {
         if !chat.starts_with("group-") && chat != self.me.id {
             ids.push(self.me.id.clone());
         }
-        Ok(ids.iter().map(|id| people.sender(&self.me, id)).collect())
+        Ok(ids.iter().map(|id| people.sender(&self.me, id).into()).collect())
     }
 
     pub fn window(&self, chat: &str, before: Option<&str>, limit: u32) -> Result<Window> {

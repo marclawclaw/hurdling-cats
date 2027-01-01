@@ -117,7 +117,7 @@ impl Provider for Settled<'_> {
     fn threads(&self, a: &str, c: &str) -> Result<Vec<Message>> {
         self.0.adapter.threads(a, c)
     }
-    fn members(&self, a: &str, c: &str) -> Result<Vec<Sender>> {
+    fn members(&self, a: &str, c: &str) -> Result<Vec<Member>> {
         self.0.adapter.members(a, c)
     }
     fn window(&self, a: &str, c: &str, before: Option<&str>, limit: u32) -> Result<Window> {
@@ -151,6 +151,9 @@ impl Provider for Settled<'_> {
     }
     fn leave(&self, a: &str, c: &str) -> Result<()> {
         self.0.adapter.leave(a, c)
+    }
+    fn manage(&self, a: &str, c: &str, change: Change) -> Result<()> {
+        self.0.adapter.manage(a, c, change)
     }
 }
 
@@ -191,6 +194,7 @@ fn the_adapter_keeps_the_contract() {
     let p = Settled(&alice);
     conformance::reading(&p).unwrap();
     conformance::sending(&p, &alice.me, &chat).unwrap();
+    conformance::members_managed(&p, &alice.me, "@carol:localhost").unwrap();
     // A thread is a conversation too, once it has begun.
     bob.send(&chat, "something to talk about");
     let root = alice.see_text(&chat, "something to talk about").key;
@@ -1129,6 +1133,51 @@ fn two_devices_verify_each_other_by_emoji() {
     for d in [&old, &new] {
         until("nothing to be left", || step(d).is_none().then_some(()));
     }
+}
+
+#[test]
+#[ignore = "needs HOMESERVER"]
+fn a_group_is_run_by_its_admins() {
+    let (alice, bob) = (Device::log_in("run-alice", "alice"), Device::log_in("run-bob", "bob"));
+    let id = alice.adapter.create_group(&alice.me, "Vet visits").unwrap();
+    let manage = |by: &Device, change: Change| by.adapter.manage(&by.me, &id, change);
+    let role = |by: &Device, role: Role| manage(by, Change::SetRole { address: bob.me.clone(), role });
+    alice.adapter.invite(&alice.me, &id, std::slice::from_ref(&bob.me)).unwrap();
+    until("the invite", || bob.conversation(&id));
+    bob.adapter.accept_invite(&bob.me, &id).unwrap();
+    let seen = |by: &Device, what: &str, test: &dyn Fn(&Conversation) -> bool| until(what, || by.conversation(&id).filter(|c| test(c)));
+    let inside = seen(&bob, "bob to be in", &|c| c.state == ConversationState::Joined && c.inviters.is_some());
+    assert_eq!((inside.can, inside.invites, inside.inviters), (vec![], Invites::Addresses, Some(Inviters::Everyone)));
+    let as_bob_sees = || bob.adapter.members(&bob.me, &id).unwrap();
+    until("the admin", || as_bob_sees().iter().any(|m| m.address == alice.me && m.role == Role::Admin && m.can.is_empty()).then_some(()));
+    assert_eq!(manage(&bob, Change::Rename { name: "mine".into() }).unwrap_err().code, Code::NotPossible);
+
+    manage(&alice, Change::Rename { name: " Vet and groomer ".into() }).unwrap();
+    seen(&bob, "the new name", &|c| c.name == "Vet and groomer");
+    manage(&alice, Change::SetInviters { who: Inviters::Admins }).unwrap();
+    seen(&bob, "that bob may not invite", &|c| c.inviters == Some(Inviters::Admins) && c.invites == Invites::None);
+
+    // The second change keeps the first, though the server tells of it only later.
+    role(&alice, Role::Admin).unwrap();
+    manage(&alice, Change::SetInviters { who: Inviters::Everyone }).unwrap();
+    let admin = seen(&bob, "that bob is an admin", &|c| !c.can.is_empty() && c.inviters == Some(Inviters::Everyone));
+    assert_eq!(admin.can, [GroupCan::Rename, GroupCan::SetInviters]);
+    manage(&bob, Change::Rename { name: "Bob's visits".into() }).unwrap();
+    seen(&alice, "bob's name for it", &|c| c.name == "Bob's visits");
+    // Nobody is above who made the group, and what can't be done isn't offered.
+    until("that bob can't touch alice", || as_bob_sees().iter().any(|m| m.address == alice.me && m.can.is_empty()).then_some(()));
+    assert_eq!(manage(&bob, Change::Remove { address: alice.me.clone() }).unwrap_err().code, Code::NotPossible);
+
+    alice.adapter.invite(&alice.me, &id, &["@carol:localhost".into()]).unwrap();
+    let carol = || as_bob_sees().into_iter().find(|m| m.address == "@carol:localhost");
+    until("carol", carol);
+    manage(&bob, Change::Remove { address: "@carol:localhost".into() }).unwrap();
+    until("carol to be gone", || carol().is_none().then_some(()));
+
+    role(&alice, Role::Member).unwrap();
+    seen(&bob, "that bob is no admin any more", &|c| c.can.is_empty() && c.inviters == Some(Inviters::Everyone));
+    manage(&alice, Change::Remove { address: bob.me.clone() }).unwrap();
+    until("that bob is out", || bob.conversation(&id).is_none_or(|c| c.state != ConversationState::Joined).then_some(()));
 }
 
 #[test]

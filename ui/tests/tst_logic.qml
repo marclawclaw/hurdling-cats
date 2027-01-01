@@ -7,9 +7,49 @@ TestCase {
     name: "Logic"
 
     function test_contract_versions() {
-        verify(Logic.compatible("0.6.9"))
-        for (const v of ["0.5.0", "1.6.0", "1", "", "0.60.0"])
+        verify(Logic.compatible("0.7.9"))
+        for (const v of ["0.6.0", "1.7.0", "1", "", "0.70.0"])
             verify(!Logic.compatible(v), v)
+    }
+
+    function test_only_admin() {
+        const person = (me, role, can) => ({ address: "@x", me: me, role: role, can: can || [] })
+        const me = person(true, "admin")
+        const bob = person(false, "member", ["set_role", "remove"])
+        verify(Logic.onlyAdmin([me, bob]))
+        verify(!Logic.onlyAdmin([me]), "alone")
+        verify(!Logic.onlyAdmin([me, bob, person(false, "admin")]), "another admin")
+        verify(!Logic.onlyAdmin([person(true, "member"), bob]), "not an admin")
+        verify(!Logic.onlyAdmin([me, person(false, "member", ["remove"])]), "nobody can be made one")
+        // From an adapter of before there were roles.
+        verify(!Logic.onlyAdmin([{ address: "@me", me: true }, { address: "@b", me: false }]))
+    }
+
+    function test_several_accounts_can_be_told_apart() {
+        const account = (id, name, more) => Object.assign({ id: id, address: id, name: name }, more)
+        const long = "a2a5fa09" + "0".repeat(50) + "989d60"
+        const all = [account("@a", "Fry"), account(long, "Fry", { temporary: true }), account("@c", null)]
+        compare(all.map(a => Logic.accountLabel(all, a, "P")), ["Fry @a · P", "Fry a2a5fa09…989d60 · throwaway · P", "@c · P"])
+        compare(Logic.accountLabel(all.slice(0, 1), all[0], "P"), "Fry · P")
+        const adapters = [{ module: "m", accounts: all }]
+        compare(Logic.protocolLabel(adapters, "m", "@a", "P"), "P (Fry @a)")
+        compare(Logic.protocolLabel(adapters, "m", "gone", "P"), "P")
+    }
+
+    function test_what_leaving_does() {
+        const chat = (kind, state, leaving) => ({ conversation: { kind: kind, state: { type: state }, leaving: leaving } })
+        verify(Logic.keptWhenLeft(chat("group", "joined", "kept")))
+        verify(Logic.keptWhenLeft(chat("group", "read_only", "kept")))
+        verify(!Logic.keptWhenLeft(chat("group", "ended", "kept")))
+        verify(!Logic.keptWhenLeft(chat("group", "invited", "kept")))
+        verify(!Logic.keptWhenLeft(chat("group", "joined", undefined)))
+        verify(!Logic.canLeave(chat("direct", "joined", "none")))
+        verify(Logic.canLeave(chat("direct", "ended", "none")))
+        verify(Logic.canLeave(chat("direct", "joined", undefined)))
+        compare(Logic.leaveLabel(chat("group", "joined")), "Leave group…")
+        compare(Logic.leaveLabel(chat("direct", "joined")), "Leave…")
+        compare(Logic.leaveLabel(chat("group", "ended")), "Delete chat…")
+        compare(new Set(["kept", "forgotten", "gone"].map(l => Logic.leaveNote(chat("group", "joined", l)))).size, 3)
     }
 
     function test_hostile_text_cannot_reorder_or_break_a_line() {

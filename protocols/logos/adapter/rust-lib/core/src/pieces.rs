@@ -15,6 +15,8 @@ pub const TYPE: &str = "application/x-hurdling-cats-image";
 /// How much of the whole is in a piece. A message has about 1,400 bytes for its content, once it names the ten before
 /// it, and the piece's own fields and the content type take about 110. Anything larger is sent without the mixnet.
 const PIECE: usize = 1200;
+/// The first piece also names the message that the picture answers.
+const FIRST: usize = PIECE - 80;
 /// As the LIP recommends.
 const MAX_PIECES: usize = 256;
 /// The largest whole that is put together. Others may cut larger ones than we do.
@@ -72,7 +74,8 @@ pub fn cut(picture: &Picture) -> Option<Cut> {
     let mut whole = serde_json::to_vec(&picture.about).ok()?;
     whole.push(b'\n');
     whole.extend(BASE64_STANDARD.decode(&picture.file).ok()?);
-    let count = whole.len().div_ceil(PIECE);
+    let (first, rest) = whole.split_at(whole.len().min(FIRST));
+    let count = 1 + rest.len().div_ceil(PIECE);
     if count > MAX_PIECES {
         return None;
     }
@@ -89,7 +92,7 @@ pub fn cut(picture: &Picture) -> Option<Cut> {
         }
         .encode_to_vec()
     };
-    Some(Cut { name: name(&hash), pieces: whole.chunks(PIECE).enumerate().map(segment).collect() })
+    Some(Cut { name: name(&hash), pieces: std::iter::once(first).chain(rest.chunks(PIECE)).enumerate().map(segment).collect() })
 }
 
 fn name(hash: &[u8]) -> String {
@@ -106,6 +109,11 @@ impl Piece {
         let all = s.count as usize + s.parity_count.unwrap_or(0) as usize;
         let valid = s.hash.len() == 32 && s.count >= 1 && all <= MAX_PIECES && s.index < of_its_type;
         (valid && s.length as usize <= MAX_WHOLE && s.payload.len() <= s.length as usize).then_some(Piece(s))
+    }
+
+    /// Which of the picture's pieces it is. None if it only helps to restore others.
+    pub fn index(&self) -> Option<u32> {
+        (!self.0.is_parity).then_some(self.0.index)
     }
 
     /// What the pieces of one picture have in common.

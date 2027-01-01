@@ -156,16 +156,16 @@ are left out; the space's last row is "4 more to join", which shows them in grey
 hub at most every 300 ms, however many events arrive.
 
 **Row menu** (right click, long press, Menu key; `LogosMenu.contextFor`): Mark as unread / Mark as read, Pin / Unpin, Mute / Unmute, Name this person… /
-Rename for me…, Copy address (direct), Details, Leave… . A space has: Pin, Mute, Rename for me… **[H2]**.
+Rename for me…, Copy address (direct), Details, Leave… ("Leave group…" for a group). A space has: Pin, Mute, Rename for me… **[H2]**.
 
-**Foot:** one row per account that is not online, at most two, then "3 accounts need attention" which opens Settings > Accounts: "Matrix: connecting…",
+**Foot:** one row per account that is not online, or doesn't protect you as you asked (Logos Chat's "Hide where you write from", until it is in force), at most two, then "3 accounts need attention" which opens Settings > Accounts: "Matrix: connecting…",
 "Matrix: offline", "Matrix needs attention", "Matrix isn't running". It replaces the notices across the top. Tapping a row does its fix: opens that settings
 app, or reconnects.
 
 ## Conversation
 **Header:** `LogosPageBar` with an avatar (32) and two lines in `leading`, actions Details (`LogosIcons.info`) and `⋯` (the row menu). Line 2 is, in
 this order and cut at the end:
-security, short address with a copy button (direct), "Name this person", protocol, account if there are several. Tapping the title opens Details. Security is
+security, short address with a copy button (direct), "Name this person", protocol, account if there are several. Accounts of one protocol are told apart by their name, or else their short address: "Logos Chat (Night cat)", also in the list. Tapping the title opens Details. Security is
 first so that it survives narrow widths.
 
 **Messages** run left, without bubbles, newest at the bottom.
@@ -191,7 +191,7 @@ first so that it survives narrow widths.
 | `failed` | "Not sent" in red with "Send again" (if it can be) on every such message |
 | our own call failed | As now: "Not sent: <reason>", "Send again", "Discard" |
 
-The info button says: "This network doesn't tell Hurdling Cats whether a message arrived. If it matters, ask for a reply."
+The info button says: "Hurdling Cats hasn't heard that it arrived. Some networks and apps never say. If it matters, ask for a reply."
 
 **Composer:** `LogosTextArea`, one to five lines, and Send. The placeholder says who is speaking: "Message Alice as fry". If the protocol has more than one
 account, "as fry" also stays above the field while you type. The sender is fixed by the chat; to write as another account, open that account's chat. Drafts
@@ -200,7 +200,7 @@ are kept per chat and per thread. See "What survives quitting".
 **Pictures** show in the chat, up to 360 by 280, with their caption under them. Their place is kept from the size that the sender gives, so nothing moves when
 they come. One that can't be shown says why, with "Try again". A click, or Enter on the message, shows it over the whole app; a click or Esc closes that. The
 button left of the field picks a file. It lies above the field, and in the draft, until it is sent, with what is written as its caption or alone. The button is
-only there where the account has `sends_images`.
+only there where the account has `sends_images`, and not in a chat that is `text_only`.
 
 - The app's sandbox can't read files or reach the network, so the hub does both (`image`, `open_image`), and makes every picture anew: upright, as JPEG or PNG,
   within 2048 px and 1 MiB to show, 2560 px and 3 MiB to send. What a file says of the camera and the place is gone then.
@@ -221,10 +221,12 @@ file beside it if there is no keyring. What was typed over a sent message isn't 
 - Where a picture was, its name stays, and that it wasn't kept. "Send again" then sends the words alone, and isn't there if there were none.
 - What is sent, discarded or emptied is removed at once. So is what belongs to a chat that was left or to an account that was signed out, ten seconds later. What belongs to an account that
   isn't running, or whose protocol was disconnected, stays.
+- Nothing of a throwaway account (`temporary`) is kept: no draft, no unsent message, no mark. Details says "throwaway" beside it. Only a name that you gave to somebody stays, as it is
+  about them.
 - If nothing can be kept, such as with a locked keyring, everything else works, and sending waits for nothing. Settings > Chats says so.
 
 ## Ended chats
-A chat is ended when nothing new can ever arrive in it **[C3]**, as with a Logos group after a restart. A read-only channel is not.
+A chat is ended when nothing new can ever arrive in it **[C3]**, as with a group that you left. A read-only channel is not.
 - **One row per person.** With an ended direct chat and no live one, the newest ended chat is that person's row, in its normal place, with "Ended" on line 2.
 - When a live chat with the same `peer` on the same account exists, the ended ones leave the list. At the start of the live chat a line links back: "Earlier
   chat, until Sun 23:51 · Open".
@@ -273,8 +275,21 @@ there is no count.
 ## Panels and dialogs
 **Details** (replaces Members), a `LogosSidePanel` with one scrolling page: name with "Name this person" or "Rename for me", and "Calls themselves <name>" if
 that differs; "Address" in full, wrapped, in a `LogosCopyableText` (direct only), and under it "Verify this person…", or "Verified" and "Remove"; "Protocol", "Your account", "Who can read this" (`security`), "In spaces";
-`LogosListRow` with `LogosSwitch` for "Pinned" and "Muted"; "Members (24)", with a filter field from 20 up, and per member a menu: Message, Name this person…,
+`LogosListRow` with `LogosSwitch` for "Pinned" and "Muted"; "Members (24)", or "Who was here (24)" once it is over, with a filter field from 20 up, and per member a menu: Message, Name this person…,
 Verify this person… (or Remove the Verified mark), Copy address; "Invite people…" beside "Members" unless the chat's `invites` is `none`; last "Leave…" or "Delete chat…".
+
+**Running a group**, in Details. Everything here is shown only where the adapter offers it, in the conversation's `can` or the member's `can`, so most members
+see none of it.
+- "Rename for everyone", a link under "Rename for me", turns into a field with the group's own name, "Save" and "Cancel". Enter saves, Esc cancels. What was
+  typed stays if it fails.
+- "Who can invite", a `LogosListRow` with a `LogosComboBox`: "Everyone" or "Only admins". Who may not change it reads it as a fact, under "Who can read this".
+- An admin has a `LogosBadge` "Admin", in grey, as it says what somebody may do and is nothing for you to act on. The member's menu gets "Make admin…" or "Remove as
+  admin", and "Remove from group…". Until the change shows, their row says "Changing…" or "Removing…".
+- Some changes take minutes, which the conversation's `changing` tells, also after the panel was closed. Then the name says "Renaming to Cat people…" under it, and "Who can
+  invite" says "Changing…". What is shown is always what holds now.
+- "Leave group…" says what it does, which the conversation's `leaving` tells: see "Exact wording". It is left out where leaving isn't possible. If you are the only
+  admin and could make somebody else one, it asks for that first. Where leaving only deletes the chat here, it doesn't.
+- A group that you left, or were removed from, is ended: it stays open to read, and moves to "Earlier chats".
 
 **New chat**, `LogosDialog`: "From" (account; hidden if there is one, else the last used), "Address" (`address_hint` as placeholder), "Name, only for you"
 (optional, sets the local name). Under a line: "Your address, to give to others" with a copy button and "Show as QR code". An account without an address has "Invitation or address"
@@ -338,7 +353,10 @@ When there was no answer, keep today's wording: "No answer. It may or may not ha
 | Name a person | **Name this person** / Only you see it. Leave it empty to use their own name or address. / *Cancel* *Save*. For the rest: **Rename for me** / Only you see it. Leave it empty to use its own name. |
 | Your address as a code | Give it to people who should be able to write to you. A phone's camera reads it from the code, as plain text to put in a new chat. |
 | Verify a person | **Verify this person** / Is this the address on their own screen? Compare all of it, in person or on a call. Not in this chat, where somebody else could be answering. / *Cancel* *It matches* |
-| Leave | **Leave Core dev?** / You may need an invitation to come back. / *Cancel* *Leave* |
+| Leave | **Leave Core dev?** / You may need an invitation to come back. / *Cancel* *Leave*. Where it stays to be read: You get nothing new from it, and need an invitation to come back. What was said stays here to read, until you delete it. Where nobody is told: Its messages are removed from this computer. Nobody else is told. |
+| Leave, as the only admin | **Choose another admin first** / You're the only admin of Core dev. Once you leave, nobody could run it. Make somebody else an admin in the menu beside their name, then leave. / *Cancel* *Show members* |
+| Make an admin | **Make Bob an admin?** / They can then do here what you can, such as removing people. You may not be able to take it back. / *Cancel* *Make admin* |
+| Remove from a group | **Remove Bob from Core dev?** / They get nothing new from it. What they already have stays with them. / *Cancel* *Remove* |
 | Delete an ended chat, a message | **Delete this chat?** / Its messages are removed from this computer. / *Cancel* *Delete*. **Delete this message?** / This can't be undone, and others may have seen it. / *Cancel* *Delete* |
 
 Sentence case, contractions, no exclamation marks. Say "chat" for direct chats and groups, "channel" and "space" for the rest; never "room", "server",
@@ -385,12 +403,12 @@ Same order in each, on one `LogosFormLayout` page with headings, so that the sec
 | Section | Every app | Matrix | Logos Chat |
 |---|---|---|---|
 | Request | Who asks for an account, and the answer | | |
-| Account | Address with copy, own name (editable if the protocol allows), state and its fix | Sign in: server, then browser or password | Start account; "Give this address to people who should be able to write to you." |
+| Account | Address with copy, own name (editable if the protocol allows), state and its fix | Sign in: server, then browser or password | Start account; each identity with name and address, "New identity…" with the switch "Throwaway", "Remove…", which says what is lost; "Give it to people who should be able to write to you." |
 | Hurdling Cats | "Connected", or the button "Add to Hurdling Cats" if not | | |
 | Security | Is this device trusted; how messages are kept on this computer | Recovery key, verified or not, keyring warning; later emoji verification and device list | "Messages are kept here without real encryption." |
-| Privacy | What others learn from you | "Send read receipts" (on). Off sends private ones | Nothing yet: say that no read receipts exist |
+| Privacy | What others learn from you | "Send read receipts" (on). Off sends private ones | "Hide where you write from" (off), and under it whether it is in force, never more than the network's node confirms. Say that no read receipts exist |
 | Network | Where it connects | Homeserver | Network, with "Everyone you talk to must be on the same one." |
-| Limits | What will surprise you, in two or three sentences | Videos and other files show as names only; one account | After a restart, write first; restarts end groups; if the other person restarted, what you send is lost until they write; groups and pictures only with Hurdling Cats users; separate from the Logos Chat app's account |
+| Limits | What will surprise you, in two or three sentences | Videos and other files show as names only; one account | If somebody restarted Logos' own app, what you send is lost until they write; groups and pictures only with Hurdling Cats users; changes to a group take about two minutes; separate from the Logos Chat app's account |
 | Leave | Sign out, and what is lost | As now | "Delete all ended chats"; stopping the account |
 
 For later apps: **Signal** needs linking by QR code, the linked device's name and safety numbers.
@@ -431,7 +449,7 @@ Hub:
 **Later:**
 - Avatars, files, pasting and dropping a picture, saving one, link opening. Desktop notifications and a count on Basecamp's icon: neither turned up in Basecamp's source. Raise it upstream.
 - "Mark space as read", sending from an ended chat straight into a new one, `@` completion (needs mentions in `Send`), a full emoji picker, search further back
-  and in threads (needs a contract method), renaming a group and removing people from it (need contract methods).
+  and in threads (needs a contract method).
 
 ## Choices the owner may want to overturn
 1. The same person on two protocols stays two rows.

@@ -1,6 +1,6 @@
 module chat_provider {
-  version "0.6.0"
-  description "hurdling_cats.chat_provider/0.6: one protocol's chats. Every reply is JSON, {\"ok\": value} or {\"error\": {code, message}}; the types are in src/contract.rs"
+  version "0.7.0"
+  description "hurdling_cats.chat_provider/0.7: one protocol's chats. Every reply is JSON, {\"ok\": value} or {\"error\": {code, message}}; the types are in src/contract.rs"
   method provider_info() -> tstr
   method accounts() -> tstr
   method conversations(account: tstr) -> tstr
@@ -16,6 +16,7 @@ module chat_provider {
   method invite_link(account: tstr, conversation: tstr) -> tstr
   method accept_invite(account: tstr, conversation: tstr) -> tstr
   method leave(account: tstr, conversation: tstr) -> tstr
+  method manage(account: tstr, conversation: tstr, change_json: tstr) -> tstr
   event accounts_changed()
   event conversations_changed(account: tstr)
   event changed(account: tstr, conversation: tstr)

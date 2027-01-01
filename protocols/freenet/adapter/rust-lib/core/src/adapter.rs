@@ -385,6 +385,7 @@ impl<N: Node> Provider for Adapter<N> {
             name,
             state,
             new_groups: Invites::Link,
+            temporary: false,
             sends_images: false,
             run: self.inner.run.clone(),
         };
@@ -412,6 +413,11 @@ impl<N: Node> Provider for Adapter<N> {
                 kind: Kind::Group,
                 peer: None,
                 invites: if state == ConversationState::Joined { Invites::Link } else { Invites::None },
+                can: vec![],
+                inviters: None,
+                leaving: Leaving::Forgotten,
+                changing: vec![],
+                text_only: false,
                 state,
                 security: if room.private() { "Private room, end-to-end encrypted" } else { "Public room, anyone can read it" }.into(),
                 unread: summary.unread,
@@ -435,10 +441,10 @@ impl<N: Node> Provider for Adapter<N> {
         self.room(account, conversation).map(|_| vec![])
     }
 
-    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
+    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Member>> {
         let (_, open) = self.room(account, conversation)?;
         let room = open.room();
-        Ok(room.members().into_iter().map(|m| sender(&room, m, m == room.me())).collect())
+        Ok(room.members().into_iter().map(|m| sender(&room, m, m == room.me()).into()).collect())
     }
 
     fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window> {

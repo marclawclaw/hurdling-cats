@@ -458,7 +458,7 @@ Item {
                 visible: active
                 sourceComponent: LogosInfoButton {
                     title: "Did it arrive?"
-                    text: "This network doesn't tell Hurdling Cats whether a message arrived. If it matters, ask for a reply."
+                    text: "Hurdling Cats hasn't heard that it arrived. Some networks and apps never say. If it matters, ask for a reply."
                 }
             }
             Loader {

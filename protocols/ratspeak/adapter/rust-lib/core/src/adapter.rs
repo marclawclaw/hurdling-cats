@@ -634,6 +634,7 @@ impl Provider for Adapter {
             name: world.me.as_ref().map(|m| m.name.clone()).filter(|n| !n.is_empty()),
             state: self.inner.state(&world),
             new_groups: Invites::None,
+            temporary: false,
             sends_images: false,
             run: self.inner.run.clone(),
         }])
@@ -653,8 +654,8 @@ impl Provider for Adapter {
         self.with_chat(account, conversation, |_, _| vec![])
     }
 
-    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
-        self.with_chat(account, conversation, |chat, me| vec![me.clone(), chat.them(conversation)])
+    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Member>> {
+        self.with_chat(account, conversation, |chat, me| vec![me.clone().into(), chat.them(conversation).into()])
     }
 
     fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window> {

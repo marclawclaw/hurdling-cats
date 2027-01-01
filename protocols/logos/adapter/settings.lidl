@@ -1,7 +1,13 @@
   ; For the settings app. All but `settings` answer at once; `settings` shows how the work goes.
   method settings() -> tstr
   method start(preset: tstr) -> tstr
-  method set_name(name: tstr) -> tstr
-  ; Deletes every chat that a restart ended, from chat_module too.
+  method set_name(account: tstr, name: tstr) -> tstr
+  ; Makes another identity. A throwaway one is never written to disk, and is gone when Basecamp closes.
+  method new_identity(name: tstr, throwaway: bool) -> tstr
+  ; Erases an identity and its chats from this computer.
+  method remove_identity(address: tstr) -> tstr
+  ; Whether to send only through the mix network. Takes effect when the network node starts next, with Basecamp.
+  method hide(on: bool) -> tstr
+  ; Deletes every chat that is only there to be read, from chat_module too.
   method delete_ended() -> tstr
   event settings_changed()

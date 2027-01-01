@@ -119,6 +119,10 @@ impl HurdlingCatsMatrixModule for Matrix {
         self.answer(HUB, |a| a.leave(&account, &conversation))
     }
 
+    fn manage(&self, account: String, conversation: String, change_json: String) -> String {
+        self.answer(HUB, |a| a.manage(&account, &conversation, argument(&change_json)?))
+    }
+
     fn settings(&self) -> String {
         self.answer(SETTINGS, |a| Ok(a.settings()))
     }

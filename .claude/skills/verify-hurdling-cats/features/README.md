@@ -8,7 +8,7 @@ This directory is the maintained source for verifying what people do with Hurdli
 - `app build`, then `app start`: Basecamp with an empty profile, on a display and a homeserver of its own. Installed are Hurdling Cats, the mock and Matrix adapters and their settings apps. No account is connected.
 - The homeserver has the users alice, bob, carol, dave, erin and frank, with the password `pw`. The app is alice; `app` plays the others.
 - The mock is an adapter that keeps made-up chats in memory: "Alice" (failed messages, one unread), "Cat herders" (450 messages), "Book club" (an invitation), "Old room" (closed), "Street party" (invites with links), and the space "Mock cat club".
-- Only the Logos Chat features need `build logos` and `start logos`. They need the internet, and take one to four minutes.
+- Only the Logos Chat features need `build logos` and `start logos`. They need the internet, or `LOCAL=1` and no network at all, and take one to ten minutes.
 - Only the Freenet feature needs `build freenet` and `start freenet`. They need no network once built; the first build takes some minutes.
 - Only the Ratspeak feature needs `build ratspeak` and `start ratspeak`. They need no network once built; the first build takes about ten minutes.
 - Only the Signal feature needs `build signal` and `start signal`. They need no network once built; the first build takes some minutes.
@@ -56,13 +56,17 @@ Leave out how it is built. Never weaken a journey to make it pass: a journey tha
 - [After a restart](./restart.md): chats, history and sending after quitting, and bringing back an account that isn't running.
 - [A quick restart](./quick-restart.md): a message that was sent just before its adapter crashed, and came back at once.
 - [Drafts and unsent messages](./kept.md): after quitting while a message couldn't be sent, one was on its way, and another was half written.
-- [Logos Chat](./logos-chat.md): starting an account, writing first, being written to, going on in the same chat after a restart.
+- [Logos Chat](./logos-chat.md): starting an account, writing first, being written to, going on in the same chat after a restart, with somebody on Logos' own module.
+- [Logos Chat: delivery, replies and reactions](./logos-delivery.md): delivered, not sent, sending again, answering, reacting, restarts on both sides.
+- [Logos Chat identities](./logos-identities.md): a second one, a throwaway and what is left of it, whose chat it is, removing one.
+- [Logos Chat: hide where you write from](./logos-mix.md): when it takes effect, writing, no route, sending again.
 - [Freenet](./freenet.md): adding the account, another node, making a River room, inviting with a link, talking, taking an invitation, after a restart.
 - [Ratspeak](./ratspeak.md): making an address, a server, writing first, a reaction, somebody who is away, unread, after a restart.
 - [Signal](./signal.md): linking with the QR code, reading, answering, a group, writing on the phone, after a restart, unlinking.
 - [Matrix groups](./matrix-groups.md): making a group, an invite that fails, inviting later, talking.
+- [Running a group](./manage-group.md): renaming it, who can invite, admins, removing somebody, leaving it, being removed.
 - [Invitation links](./invite-link.md): getting a link to a group, copying it, another one, a new chat from a pasted one that is refused.
 - [Your code and verified contacts](./verified-contacts.md): your address as a QR code, comparing an address, who has the mark and who doesn't, taking it back.
-- [Logos Chat groups](./logos-groups.md): making a group with somebody, seeing them join, talking.
+- [Logos Chat groups](./logos-groups.md): making a group with somebody, seeing them join, talking, after a restart, running it, leaving.
 
-Not mapped yet: message menus (edit, delete, react), details and naming people, most settings, leaving a chat, disconnecting an account.
+Not mapped yet: message menus (edit, delete, react), naming people, most settings, disconnecting an account.

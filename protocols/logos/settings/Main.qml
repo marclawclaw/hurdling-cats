@@ -26,7 +26,10 @@ Rectangle {
     // Whether an account was already there when the request came.
     property bool accountWasThere: false
 
-    readonly property bool ready: settings !== null && settings.running && settings.address !== null
+    readonly property bool ready: settings !== null && settings.running && settings.identities.length > 0
+    readonly property var identities: settings ? settings.identities : []
+    // Whether one of them has to be started again.
+    readonly property bool broken: identities.some(function (i) { return !!i.error })
     readonly property bool busy: settings !== null && settings.busy
 
     // Text from the network: shown plain, on one line, and unable to reorder what is around it.
@@ -83,6 +86,18 @@ Rectangle {
 
     color: Theme.palette.background
 
+    // The identities in order. Only what differs is changed, so that news doesn't take away what is being typed.
+    ListModel { id: addresses }
+    onIdentitiesChanged: {
+        for (var i = addresses.count - 1; i >= 0; --i)
+            if (!identities.some(function (x) { return x.address === addresses.get(i).address }))
+                addresses.remove(i)
+        identities.forEach(function (x, at) {
+            if (at >= addresses.count || addresses.get(at).address !== x.address)
+                addresses.insert(at, { address: x.address })
+        })
+    }
+
     Component.onCompleted: {
         bridge.onModuleEvent(adapter, "settings_changed")
         refresh()
@@ -109,7 +124,8 @@ Rectangle {
                 return
             if (root.adding !== "")
                 root.answer(false)
-            root.asker = requesterName ? root.clean(requesterName) : "Another app"
+            // Basecamp gives the module's name.
+            root.asker = requesterName === "hurdling_cats_ui" ? "Hurdling Cats" : requesterName ? root.clean(requesterName) : "Another app"
             root.accountWasThere = root.ready
             root.adding = requestId
         }
@@ -124,10 +140,100 @@ Rectangle {
         }
     }
 
+    component Heading: LogosText {
+        font.weight: Theme.typography.weightBold
+    }
+
     component Note: LogosText {
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         color: Theme.palette.textSecondary
+    }
+
+    // One of our identities: its name and address, and how to be rid of it.
+    component Identity: LogosFormLayout {
+        id: identity
+        required property var who
+        objectName: "identity"
+        Layout.fillWidth: true
+        rightActions: [
+            LogosButton {
+                objectName: "remove"
+                visible: !!identity.who && !identity.who.primary && !removing.visible
+                text: "Remove…"
+                enabled: !root.busy
+                onClicked: removing.visible = true
+            },
+            LogosButton {
+                objectName: "setName"
+                text: "Save name"
+                enabled: !root.busy && ownName.text.trim() !== "" && ownName.text.trim() !== ownName.known
+                onClicked: root.act("set_name", [identity.who.address, ownName.text.trim()])
+            }
+        ]
+
+        Heading {
+            objectName: "identityName"
+            visible: root.identities.length > 1
+            text: identity.who ? root.clean(identity.who.name) || "Without a name" : ""
+        }
+        LogosText {
+            objectName: "identityNote"
+            visible: text !== ""
+            wrapMode: Text.Wrap
+            color: identity.who && identity.who.error ? Theme.palette.error : Theme.palette.textSecondary
+            text: !identity.who ? ""
+                : identity.who.error ? "It didn't start: " + root.clean(identity.who.error)
+                : identity.who.temporary ? "Throwaway: it and its chats are erased when you close Basecamp." : ""
+        }
+        LogosFormField {
+            label: "Your name"
+            help: "Public: anyone with your address can see it, and every name you had. It can be replaced but not removed."
+            LogosTextField {
+                id: ownName
+                objectName: "ownName"
+                readonly property string known: identity.who ? root.clean(identity.who.name) : ""
+                // News must not take away what is being typed.
+                onKnownChanged: text = known
+            }
+        }
+        LogosFormField {
+            label: "Your address"
+            help: "Give it to people who should be able to write to you."
+            LogosCopyableText {
+                objectName: "address"
+                text: identity.who ? root.clean(identity.who.address) : ""
+                // Without spaces, and as wide as the window or wider.
+                textItem.wrapMode: TextEdit.WrapAnywhere
+            }
+        }
+        ColumnLayout {
+            id: removing
+            objectName: "removing"
+            visible: false
+            spacing: Theme.spacing.small
+            Note {
+                text: "Its key and its chats are erased from this computer, for good. Nobody is told, and it stays a member of its groups "
+                      + "unless you leave them first. Its address and name stay in Logos' directory."
+            }
+            RowLayout {
+                spacing: Theme.spacing.small
+                LogosButton {
+                    objectName: "removeForGood"
+                    text: "Erase it for good"
+                    enabled: !root.busy
+                    onClicked: {
+                        removing.visible = false
+                        root.act("remove_identity", [identity.who.address])
+                    }
+                }
+                LogosButton {
+                    objectName: "keepIdentity"
+                    text: "Keep it"
+                    onClicked: removing.visible = false
+                }
+            }
+        }
     }
 
     LogosScrollView {
@@ -189,38 +295,103 @@ Rectangle {
                     text: "Starting…"
                 }
 
+                Repeater {
+                    model: addresses
+                    Identity {
+                        required property string address
+                        who: root.identities.find(function (i) { return i.address === address }) || null
+                        visible: root.ready && who !== null
+                    }
+                }
+
+                LogosButton {
+                    objectName: "newIdentity"
+                    visible: root.ready && !making.visible
+                    text: "New identity…"
+                    enabled: !root.busy
+                    onClicked: making.open()
+                }
                 LogosFormLayout {
-                    objectName: "account"
-                    visible: root.ready
+                    id: making
+                    objectName: "making"
+                    // How many there were when it was asked for, or -1.
+                    property int before: -1
+
+                    function open() {
+                        newName.text = ""
+                        throwaway.checked = false
+                        before = -1
+                        visible = true
+                    }
+
+                    visible: false
                     Layout.fillWidth: true
                     rightActions: [
                         LogosButton {
-                            objectName: "setName"
-                            text: "Save name"
-                            enabled: !root.busy && ownName.text.trim() !== "" && ownName.text.trim() !== ownName.known
-                            onClicked: root.act("set_name", [ownName.text.trim()])
+                            objectName: "cancelIdentity"
+                            text: "Cancel"
+                            enabled: !root.busy
+                            onClicked: making.visible = false
+                        },
+                        LogosButton {
+                            objectName: "makeIdentity"
+                            text: "Make identity"
+                            variant: LogosButton.Variant.Primary
+                            enabled: !root.busy
+                            onClicked: {
+                                making.before = root.identities.length
+                                root.act("new_identity", [newName.text.trim(), throwaway.checked])
+                            }
                         }
                     ]
 
+                    Connections {
+                        target: root
+                        function onSettingsChanged() {
+                            if (making.before >= 0 && !root.busy && root.identities.length > making.before)
+                                making.visible = false
+                        }
+                    }
+
+                    Heading { text: "New identity" }
                     LogosFormField {
-                        label: "Your name"
-                        help: "Public: anyone with your address can see it, and every name you had. It can be replaced but not removed."
+                        label: "Name"
+                        help: "Optional, and public like the name above. Use another one if nobody should see that both are you."
                         LogosTextField {
-                            id: ownName
-                            objectName: "ownName"
-                            readonly property string known: root.settings ? root.clean(root.settings.name) : ""
-                            // News must not take away what is being typed.
-                            onKnownChanged: text = known
+                            id: newName
+                            objectName: "newName"
                         }
                     }
                     LogosFormField {
-                        label: "Your address"
-                        help: "Give it to people who should be able to write to you."
-                        LogosCopyableText {
-                            objectName: "address"
-                            text: root.ready ? root.clean(root.settings.address) : ""
+                        label: "Throwaway"
+                        help: "It and its chats are never saved on this computer. Names you give to people stay."
+                        RowLayout {
+                            LogosSwitch {
+                                id: throwaway
+                                objectName: "throwaway"
+                                Accessible.name: "Throwaway: erased when you close Basecamp"
+                            }
+                            LogosText {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                text: throwaway.checked ? "Erased when you close Basecamp" : "Kept until you remove it"
+                            }
                         }
                     }
+                    Note {
+                        text: "Each identity has its own address and chats. All share one connection to the network, so whoever runs "
+                              + "the computers you connect to can still tell that they belong together."
+                    }
+                }
+
+                Heading {
+                    visible: root.settings !== null
+                    Layout.topMargin: Theme.spacing.medium
+                    text: "Network"
+                }
+                LogosFormLayout {
+                    visible: root.ready
+                    Layout.fillWidth: true
                     Fact {
                         objectName: "network"
                         label: "Network"
@@ -229,14 +400,16 @@ Rectangle {
                     Fact {
                         objectName: "connection"
                         label: "State"
-                        text: !root.settings ? ""
+                        // The rest of it is said under the switch.
+                        readonly property bool heldBack: !!root.settings && ["after_restart", "failed"].includes(root.settings.hiding.type)
+                        text: !root.settings ? "" : heldBack ? "Sending nothing, see below"
                             : ({ online: "Connected", connecting: "Connecting…" })[root.settings.connection.type]
                               || root.clean(root.settings.connection.value)
                     }
                 }
 
                 LogosFormLayout {
-                    visible: root.settings !== null && (!root.settings.running || root.settings.connection.type === "offline")
+                    visible: root.settings !== null && (!root.settings.running || root.settings.connection.type === "offline" || root.broken)
                     Layout.fillWidth: true
                     rightActions: [
                         LogosButton {
@@ -263,8 +436,60 @@ Rectangle {
                     }
                 }
 
+                RowLayout {
+                    visible: root.settings !== null
+                    Layout.fillWidth: true
+                    spacing: Theme.spacing.medium
+                    LogosText {
+                        Layout.fillWidth: true
+                        text: "Hide where you write from"
+                    }
+                    LogosSwitch {
+                        id: hide
+                        objectName: "hide"
+                        Accessible.name: "Hide where you write from"
+                        Accessible.description: hideText.text
+                        // Pressing it ends a binding, so it follows the settings by hand: a refusal puts it back.
+                        function follow() { checked = !!root.settings && root.settings.hide }
+                        onToggled: root.act("hide", [checked])
+                        Component.onCompleted: follow()
+                        Connections {
+                            target: root
+                            function onSettingsChanged() { hide.follow() }
+                            function onRefusedChanged() { hide.follow() }
+                            function onUnreachableChanged() { hide.follow() }
+                        }
+                    }
+                }
+                LogosText {
+                    objectName: "hiding"
+                    readonly property string state: root.settings ? root.settings.hiding.type : "off"
+                    visible: text !== ""
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: state === "on" ? Theme.palette.success : state === "starting" ? Theme.palette.textSecondary : Theme.palette.warning
+                    text: ({
+                        on: "On: your messages only go out through other computers.",
+                        starting: "It starts together with the network.",
+                        after_restart: "Not yet: it starts when you restart Basecamp. Until then, what you write in Logos Chat isn't sent.",
+                        failed: "Not working, so nothing is sent: " + root.clean(root.settings ? root.settings.hiding.value : "").replace(/\.$/, "")
+                                + ". Restart Basecamp to try again.",
+                        still_on: "Still on: it stops when you restart Basecamp."
+                    })[state] || ""
+                }
+                Note {
+                    id: hideText
+                    objectName: "hideText"
+                    visible: root.settings !== null
+                    text: "While it is on, your messages take a route through other computers, so that it is hard to see which IP address they "
+                          + "come from. They arrive more slowly, and if no route is free they aren't sent. You can't start a chat with people who "
+                          + "use other chat apps, or invite them.\n\n"
+                          + "Receiving messages and looking people up still show your IP address to others."
+                }
+
                 LogosButton {
                     objectName: "register"
+                    Layout.topMargin: Theme.spacing.medium
                     visible: root.ready && !root.settings.in_hub
                     text: "Add to Hurdling Cats"
                     variant: LogosButton.Variant.Primary
@@ -272,28 +497,29 @@ Rectangle {
                 }
                 Note {
                     objectName: "connected"
+                    Layout.topMargin: shownAlone ? Theme.spacing.medium : 0
+                    readonly property bool shownAlone: root.settings !== null && root.settings.in_hub
                     visible: text !== ""
-                    text: root.settings && root.settings.in_hub ? "Hurdling Cats shows your Logos chats." : root.connected
+                    text: shownAlone ? "Hurdling Cats shows your Logos chats." : root.connected
                 }
 
-                LogosText {
+                Heading {
                     visible: root.ready
                     Layout.topMargin: Theme.spacing.medium
                     text: "Good to know"
-                    font.weight: Theme.typography.weightBold
                 }
                 Note {
                     objectName: "limits"
                     visible: root.ready
-                    text: "After a restart of Logos Chat, what others write to you is lost until you have written to them. If only "
-                          + "the other person restarted, what you send is lost until they write.\n\n"
-                          + "Groups only work with people who use Hurdling Cats, not yet with Logos' own Chat app. Every restart "
-                          + "ends your groups. Ask a member to invite you again.\n\n"
-                          + "Pictures only work with people who use Hurdling Cats too. Somebody on Logos' own Chat app gets "
-                          + "many lines of garbled text instead. Pictures arrive small, at most 40 KB.\n\n"
+                    text: "Chats and groups go on after you restart Basecamp. What was written to you meanwhile is fetched, as long as the "
+                          + "network still has it.\n\n"
+                          + "If somebody restarts Logos' own Chat app, what you send is lost until they write to you.\n\n"
+                          + "Groups only work with people who use Hurdling Cats, not yet with Logos' own Chat app. Changes to a group "
+                          + "take about two minutes.\n\n"
+                          + "Pictures only work with people who use Hurdling Cats too. They arrive small, at most 40 KB.\n\n"
                           + "Nobody is told whether you read their messages. Messages are kept on this computer without "
                           + "real encryption.\n\n"
-                          + "This account is separate from the one in Logos' own Chat app."
+                          + "These identities are separate from the one in Logos' own Chat app."
                 }
                 RowLayout {
                     visible: root.ready && root.settings.ended > 0

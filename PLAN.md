@@ -1,7 +1,7 @@
 # Hurdling Cats: plan
 
 A chat app for privacy-focused and peer-to-peer messengers, on Basecamp. Status, 2026-12-30: the hub, the chat app and
-five adapters exist, on contract 0.6. Logos Chat works on `logos.dev`, Matrix on local servers, Freenet on nodes that only
+five adapters exist, on contract 0.7. Logos Chat works on `logos.dev`, Matrix on local servers, Freenet on nodes that only
 find each other, Ratspeak between nodes on one computer, Signal with Signal's own mock server. How the chat app behaves is in [ui/DESIGN.md](ui/DESIGN.md).
 
 ## Goal
@@ -138,6 +138,7 @@ list, and any of it across module boundaries.
 | Read | `accounts`, `conversations`, `window(conversation, before, limit)`, `members`, `spaces`, `threads`. `image(conversation, key)` fetches a picture |
 | Write | `act`: send, with a picture or not, retry, edit, delete, react, start a thread, mark read or unread |
 | Start | `open_chat(address)`, `accept_invite`, `leave`, `create_group(name)`, `invite(conversation, addresses)`, `invite_link(conversation)`. A conversation says in `invites` which of the two it takes, if any, and an account in `new_groups` what a group it makes will take: addresses in Logos Chat and Matrix, a link in Freenet, when it is there |
+| Run a group | `manage(conversation, change)`: rename, who may invite, make or unmake an admin, remove somebody. What is possible now is in the `can` of the conversation and of each member, and a conversation says in `leaving` what `leave` does to it. So far the mock has all of it and Matrix all but reading a group after leaving it; the others offer none |
 | Events | `changed(conversation)`, `conversations_changed(account)`, `accounts_changed`. What needs attention is part of an account's state |
 
 - **Events carry no content.** The signer manager's source notes that the event plane is
@@ -166,24 +167,27 @@ Wraps `phi_chat_module`, [our fork](https://github.com/marclawclaw/logos-chat-mo
 lists what differs. It is from upstream's development branch after 0.4.1.
 Thin translation, but these behaviours shape it:
 
-- **Restarts end conversations.** The account, address and history survive, but each `init` is a new
-  installation, and older conversations come back `history_only`. So a chat with one person is a series of them,
-  shown as one: writing after a restart starts the next. It isn't started before that, because the other person
-  would see an empty chat from nobody. Until then they can't reach us, and a notice in the chat says so. Groups
-  can't be taken up again from here. They end.
+- **Chats and groups go on after a restart**, with what was written meanwhile as far as Logos' store nodes still have it.
+  Conversations from before the fork kept them, and a one-to-one chat whose other side restarted in Logos' released
+  app, can still come as a series of sessions. They are shown as one chat.
 - **The account is our own**, in `phi_chat_module`'s folder, and not shared with the stock Chat app. The adapter
   still never calls `shutdown`: another app may use the module.
-- **Sends can be lost silently** ([#124](https://github.com/logos-co/logos-chat-module/issues/124),
-  [#98](https://github.com/logos-co/logos-chat-module/issues/98)). Report `handed_off`, not `sent`,
-  until upstream reports failures. Draft PR #95 covers this.
+- **What became of a message is reported:** handed off, sent, delivered or failed. To Logos' released app "delivered"
+  comes only once they write back. If that app restarts, what we send is lost silently until they write again
+  ([#124](https://github.com/logos-co/logos-chat-module/issues/124)).
 - **Groups don't work with Logos' released chat module, 0.4.1.** Our fork follows Logos' development version, whose
   group protocol is newer. `tests/interop/run.py` in the fork checks it.
-- **Group adds are slow:** about two minutes to apply in GroupV3. Show them as pending.
-- **Small pictures only**, and no edits or reactions. A message over about 3 KB doesn't fit Logos' mixnet and goes
+- **Changes to a group are slow:** about two minutes to apply in GroupV3, and another member's change can win. Show them as
+  pending, and say so when one didn't happen.
+- **Replies, reactions and pictures only reach our fork**, and apps that know its message envelope. Logos' released app
+  would show garbled text, so they aren't offered in a chat with it (`Conversation::text_only`).
+- **Several identities**, also throwaway ones, in one module. They share one network node, so they can be linked.
+- **Hiding where one writes from** is one setting for all of them, because there is one node. Nothing is sent while it
+  can't be honoured.
+- **Small pictures only**, and no edits. A message over about 3 KB doesn't fit Logos' mixnet and goes
   outside it, which shows the other servers more about who sends. So a picture is made to fit 40 KB and sent in up to
   35 pieces of 1,200 bytes, with the piece format of LIP 243 ([nim-segmentation](https://github.com/logos-messaging/nim-segmentation)) in
-  our fork's typed messages (`core/src/pieces.rs`). This is our own addition: Logos' own app shows a line of garbled
-  text for each piece. A picture with a lost piece says how many came. There are no spare pieces yet: add them if
+  our fork's typed messages (`core/src/pieces.rs`). This is our own addition. A picture with a lost piece says how many came. There are no spare pieces yet: add them if
   measurements on the public networks show losses. Large pictures would need Logos Storage, which shows the sender's
   IP address, so they wait.
 - **Network.** `delivery_module` 0.4 needs its RLN modules installed on every network, and `logos.test`

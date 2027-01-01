@@ -35,7 +35,10 @@ ColumnLayout {
     // The name of a file that the hub is reading, or "".
     property string reading: ""
     property int _reads: 0
-    readonly property bool sendsImages: !!account && account.sends_images
+    readonly property bool sendsImages: {
+        var listed = store.index.byKey[Logic.key(timeline.place)]
+        return !!account && account.sends_images && !(listed && listed.conversation.text_only)
+    }
     readonly property bool sendable: editing !== "" ? field.text.trim() !== "" : reading === "" && (field.text.trim() !== "" || !!image)
     property alias text: field.text
     readonly property bool compact: width < 420

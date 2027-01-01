@@ -17,7 +17,7 @@ A person sends a small picture to somebody in Logos Chat, and sees the ones they
 
 Preconditions:
 
-- `build logos`, then `PEER=phi` before `start logos`, so that the peer runs our fork of Logos' chat module. Logos' own shows a picture as lines of garbled text. Where `logos.dev` can't be reached, add `LOCAL=1`, and say so with the proof.
+- `build logos`, then `PEER=phi` before `start logos`, so that the peer runs our fork of Logos' chat module. Logos' own can't show pictures, so the button isn't there in a chat with it. Where `logos.dev` can't be reached, add `LOCAL=1`, and say so with the proof.
 - There are two pictures: `app photo "cat at dusk.jpg" 1200 1600`, as a phone writes it, and `app photo "wide cat.jpg" 320 200`.
 
 - **Start the video, and connect.** `app film logos-pictures`, `app connect logos`, `app click sidebar.app.hurdling_cats_logos_ui`, `app wait connection Connected 120`, `app click sidebar.app.hurdling_cats_ui`.

@@ -73,7 +73,7 @@ All happen on the real code at the sync commit. None is fixed.
 3. **Reading on another device marks it read here** (Matrix, Signal). This is what these networks mean by it, and was built on purpose.
 4. **"Mark as read" also takes what arrives after the click.** `markRead` in `Store.qml` first asks the hub for the newest message, and marks that one.
 5. **Opening a chat takes its unread mark away at once,** without waiting for the second. The messages' own counts stay. Existing test: `test_opening_a_chat_marked_unread_takes_the_mark_away` expects it.
-6. **Logos compares times.** `adapter.rs` keeps the time of the last message read, so a message that arrives in the same millisecond, or after the computer's clock was set back, is never shown as new.
+6. **Logos puts chats that began again in order of time.** If a chat ended and somebody starts it again after the computer's clock was set back, `Talk::new` in `adapter.rs` shows the new message above what was read before, so the window says that the chat is read up to below it. It still counts as new. Within one chat the order of arrival counts, not the time.
 7. **Reading up to a message that moves.** An unsent message of yours is shown last. If another arrives before `MarkRead` with its key does, Logos counts that one too. In Signal it takes a message that was sent earlier but arrives late, as it is put in between. The time in which this can happen is short.
 
 ### When a finding is fixed
