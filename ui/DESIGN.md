@@ -116,9 +116,20 @@ colour or icon for a protocol.
 With a filter on, a line sits under the search: "Unread only" and a `LogosLink` "Clear".
 
 **Search:** `LogosSearchBar`, 36 high, `shortcutHint: "Ctrl+F"`. While it holds text, results replace the list, from both tabs, under the headings "Chats",
-"Channels", "Spaces", "Earlier chats". It matches local name, own name, address, protocol and space name, not the messages. Names that start with the text
-come first. Enter opens the first, Down moves into the results, Esc clears. If the text could be an address (no spaces, 8 or more characters) and nothing
-matches, the only row is "Start a chat with <text>…".
+"Channels", "Spaces", "Earlier chats". It matches local name, own name, address, protocol and space name, and messages. Names that start with the text
+come first. Enter opens the first, Down moves into the results, Esc clears. If the text could be an address (no spaces, 8 or more characters) and no name
+matches, the last row is "Start a chat with <text>…".
+
+**Found messages** come under these, headed "Messages", from 2 characters and 0.4 s after the last one typed. `MessageSearch` reads the newest 500 messages of
+the 50 chats and channels with the latest activity, one `window` call at a time, and adds what it finds as it goes. It never reads invitations or channels to
+join, marks nothing as read and writes nothing to disk: what it read is forgotten when the search is cleared. It looks for all words, in any order and anywhere
+in a word, without regard to case or accents, in texts and names of files. Replies in threads aren't covered, as each thread is a conversation of its own.
+- A row is as high as a chat's: the chat with its avatar, the time; then the sender, and the text around the first match with what was found in bold.
+- At most 3 of a chat, newest first, then "12 more in Core dev", which opens the rest.
+- The last row is small and says how far it is: "Searching… 12 of 50 chats", then "Searched the newest 500 messages of 50 chats", with "3 of them only in part"
+  and "2 chats couldn't be searched" where so. "No match for <text>" waits for that.
+- A click opens the chat and loads back to the message, a quarter down the pane, on a light ground for 2 seconds. "Loading…" shows at the top on the way. The
+  search stays, for the next one. If it can't be reached, a toast says so: "That message is no longer there."
 
 **Chat row**, 44 high (touch: 52): an avatar (32), then two lines, no chips. The open one has an orange bar (3) on the left, as in Basecamp's sidebar.
 - Line 1: title (14, bold when unread), pin glyph if pinned, mute glyph if muted, time (11, grey).
@@ -220,6 +231,7 @@ there is no count.
 | The "New" line | Set when the chat opens, from `Window.read_to` **[C4]**. Stays until you leave the chat |
 | More unread than one window (200) | Opens at the newest, with "312 new · Go to first" at the top, which loads back to it |
 | Reading | `MarkRead` for the newest message that was on screen for 1 second, with the app shown and active. At most once a second. Reading a thread marks only the thread |
+| Go to a found message | Reads only what was on screen. If new messages were passed over, nothing until the person is at the newest, or back where the new ones start. A mark of unread stays until then |
 | Scrolled up when something arrives | Nothing moves. A button at the bottom right: "3 new", or a down arrow if none are new |
 | Send a message | Goes to the bottom; everything is read |
 | Mark as unread | `MarkUnread { on: true }`. If the chat is open it stays open, and reading pauses until it is opened again. Opening it sends `on: false` |
@@ -264,7 +276,7 @@ protocol. The settings app says so if its protocol allows only one account.
 |---|---|---|
 | App | hub not answering | `LogosStateView.Loading`: "Starting…"; after 10 s `.Error`: "Hurdling Cats isn't answering." "Try again" |
 | Chats | none, and an account is connecting / none | "Loading chats…" with a spinner / "No chats yet" and the addresses, as above |
-| Spaces, lists | none; filter or search finds nothing | "No spaces" / "Spaces you join show up here."; "Nothing unread" / "No match for <text>" |
+| Spaces, lists | none; filter or search finds nothing | "No spaces" / "Spaces you join show up here."; "Nothing unread" / "No match for <text>" and how far was searched |
 | Main pane | nothing open | "Select a chat" and "Ctrl+F to search" |
 | Messages | `older` is `start` / `gone` / `more` | "Start of the chat" / "Older messages are no longer available." / spinner. The first load shows a spinner after 300 ms |
 | Messages | reading failed | `LogosNotice` Error above the messages, which stay: "Couldn't read the messages. <reason>" "Try again" |
@@ -318,8 +330,8 @@ All in the local clone and in what Basecamp 0.4.2 ships:
   `LogosSearchBar`, `LogosListRow` (Details, Settings), `LogosSwitch`, `LogosMenu`, `LogosMenuItem`, `LogosMenuSeparator`, `LogosIconButton`, `LogosButton`,
   `LogosLink`, `LogosDialog`, `LogosWarningDialog` (leave, delete), `LogosNotice`, `LogosToast`, `LogosStateView`, `LogosSpinner`, `LogosInfoButton`,
   `LogosToolTip`, `LogosCopyableText`, `LogosCopyButton`, `LogosTextArea`, `LogosTextField`, `LogosComboBox`, `LogosScrollBar`.
-- Ours, in `qml/HurdlingCats/`: `Avatar`, `Glyph`, `Tints`, `ChatRow`, `TreeRow`, `CountBadge`, `StatusLine`, `Timeline`, `MessageRow`, `Composer`,
-  `DetailsPanel`, `ThreadPanel`, `AccountPicker`. `Chip` goes.
+- Ours, in `qml/HurdlingCats/`: `Avatar`, `Glyph`, `Tints`, `ChatRow`, `TreeRow`, `CountBadge`, `StatusLine`, `Timeline`, `MessageSearch`, `MessageRow`,
+  `Composer`, `DetailsPanel`, `ThreadPanel`, `AccountPicker`. `Chip` goes.
   `LogosListRow` is too tall (52 to 64) for the sidebar.
 - `LogosIcons` has info, more, search, copy, close, back, arrows, check, warning, trash and refresh. Ship our own SVGs for plus, pin, mute, reply, thread,
   react, arrow-down, send, chat, channel, person, group, pencil, envelope, archive, clock, two checks, paperclip and lock in `qml/icons/`: 20 by 20, white, strokes
@@ -375,8 +387,8 @@ Hub:
 
 **Later:**
 - Images and avatars (spike S3), files, link opening. Desktop notifications and a count on Basecamp's icon: neither turned up in Basecamp's source. Raise it upstream.
-- "Mark space as read", sending from an ended chat straight into a new one, `@` completion (needs mentions in `Send`), a full emoji picker, search in messages
-  (needs a contract method), renaming a group and removing people from it (need contract methods).
+- "Mark space as read", sending from an ended chat straight into a new one, `@` completion (needs mentions in `Send`), a full emoji picker, search further back
+  and in threads (needs a contract method), renaming a group and removing people from it (need contract methods).
 
 ## Choices the owner may want to overturn
 1. The same person on two protocols stays two rows.

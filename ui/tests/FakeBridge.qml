@@ -30,6 +30,8 @@ QtObject {
     property var olderAtStart: ({})
     // Method name to an error code that every call to it answers.
     property var failures: ({})
+    // The same for single calls: an error code or "", by method and arguments.
+    property var failing: null
     property var sentRequests: ({})
     property int nextKey: 0
 
@@ -38,8 +40,8 @@ QtObject {
     function callModuleAsync(module, method, args, done, timeout) {
         calls.push({ method: method, args: args, timeout: timeout })
         var answer = function () {
-            var reply = failures[method] ? { error: { code: failures[method], message: "no" } }
-                                         : bridge.answer(method, args)
+            var code = failures[method] || failing && failing(method, args)
+            var reply = code ? { error: { code: code, message: "no" } } : bridge.answer(method, args)
             done(JSON.stringify(JSON.stringify(reply)))
         }
         if (hold)

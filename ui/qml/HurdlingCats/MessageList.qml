@@ -168,6 +168,7 @@ Item {
                 Qt.callLater(list.settle)
             }
             function onFirstNewFound() { list.aimAt(root.timeline.newFrom) }
+            function onReached(key) { list.aimAt(key) }
             function onSending() { root.toBottom() }
             // The rows may be the same ones with a newer last message.
             function onMessagesChanged() { Qt.callLater(list.settle) }
@@ -371,7 +372,7 @@ Item {
 
     Rectangle {
         objectName: "farNew"
-        visible: root.timeline.farNew > 0 || root.timeline.seeking
+        visible: root.timeline.farNew > 0 || root.timeline.seeking || root.timeline.target !== ""
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
         anchors.topMargin: Theme.spacing.small
@@ -392,8 +393,8 @@ Item {
             }
             LogosLink {
                 objectName: "goToFirst"
-                enabled: !root.timeline.seeking
-                text: root.timeline.seeking ? "Loading…" : "Go to first"
+                enabled: !root.timeline.seeking && root.timeline.target === ""
+                text: enabled ? "Go to first" : "Loading…"
                 onActivated: root.timeline.goToFirst()
             }
         }
