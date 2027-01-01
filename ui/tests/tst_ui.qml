@@ -578,7 +578,7 @@ TestCase {
         tryVerify(() => all("openEarlier").some(l => l.visible))
         mouseClick(all("openEarlier").find(l => l.visible))
         compare(app.store.selected.conversation, "x")
-        verify(titles().indexOf("Earlier chats (1)") >= 0)
+        tryVerify(() => titles().indexOf("Earlier chats (1)") >= 0)
     }
 
     // --- spaces ---

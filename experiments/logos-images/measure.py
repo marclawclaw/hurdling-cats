@@ -7,7 +7,7 @@ pieces really went through the mixnet.
   measure.py --local         on a network of this computer alone, to try the script; says nothing of the real one
   measure.py --images 5 --kb 40 --chars 1300 --gap 0 --wait 120
 
-Two people with throwaway accounts chat with each other, both on this computer. Each runs Logos' own chat module, at
+Two people with throwaway accounts chat with each other, both on this computer. Each runs our fork of Logos' chat module, at
 the version that Hurdling Cats uses, without Basecamp and without Hurdling Cats. One sends the other random text, in
 as many messages as the images have pieces. A piece is as large as fits the mixnet, which is measured first. Everything is in a directory in /tmp, which is deleted at the end, and no
 Basecamp, account or chat on this computer is touched. The result is printed, and kept in target/logos-images/.
@@ -20,7 +20,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 OUT = REPO / "target/logos-images"
-MODULES = ("chat_module", "delivery_module", "rln_module", "rln_lez_module", "membership_allocation_client_module")
+MODULES = ("phi_chat_module", "delivery_module", "rln_module", "rln_lez_module", "membership_allocation_client_module")
 CLI = "github:logos-co/logos-logoscore-cli/fab1aa761b2f3ac728d487a7c9c35a28fb8ab3b9#ctl"  # 0.4.0, as in verify-hurdling-cats
 RUN = secrets.token_hex(4)
 ENVELOPE = 100  # Bytes of a piece that a typed message and the piece's number, count and hash take. A guess, on the high side.
@@ -94,10 +94,10 @@ class Person(Daemon):
         config["messagingOverrides"] |= {"logLevel": "DEBUG", "logFormat": "JSON", "logOutput": str(self.log)}
         path = root / f"{name}.json"
         path.write_text(json.dumps(config))
-        super().__init__(root, name, "chat_module", env | {"LOGOS_CHAT_DELIVERY_CONFIG_PATH": str(path)})
+        super().__init__(root, name, "phi_chat_module", env | {"LOGOS_CHAT_DELIVERY_CONFIG_PATH": str(path)})
 
     def chat(self, method, *args):
-        return self.call("chat_module", method, *args)
+        return self.call("phi_chat_module", method, *args)
 
     def connect(self):
         self.chat("init", "json:" + json.dumps({"delivery_preset": "logos.dev"}))
