@@ -4,8 +4,20 @@ import QtQuick
 QtObject {
     id: bridge
 
-    signal moduleEventReceived(string module, string event, var data)
     signal intentRequested(string requestId, string intent, var params, string requesterName)
+
+    signal viewModuleReadyChanged(string module, bool ready)
+
+    property bool backendReady: true
+    readonly property QtObject backend: QtObject {
+        property string link: ""
+        signal answered(int id, string reply)
+        signal happened(string event, string place)
+        function linkTaken() { link = "" }
+        function ask(id, method, args, timeout) {
+            bridge.ask(method, JSON.parse(args), function (reply) { answered(id, reply) }, timeout)
+        }
+    }
 
     // Every call to the hub, request made of Basecamp and answer given to an intent.
     property var calls: []
@@ -50,16 +62,17 @@ QtObject {
     // What `open_image` answers.
     property var picked: ({ name: "cat.png", mime: "image/png", width: 48, height: 32, data: cat })
 
-    function onModuleEvent(module, event) { return true }
+    function isViewModuleReady(module) { return backendReady }
+    function module(name) { return name === "hurdling_cats_ui" ? backend : null }
 
-    function callModuleAsync(module, method, args, done, timeout) {
+    function ask(method, args, done, timeout) {
         calls.push({ method: method, args: args, timeout: timeout })
         var answer = function () {
             var code = failures[method] || failing && failing(method, args)
             var reply = code ? { error: { code: code, message: "no" } } : bridge.answer(method, args)
             if (method === "act" && losesAnswers)
                 reply = { error: { code: "unavailable", message: "no answer" } }
-            done(JSON.stringify(JSON.stringify(reply)))
+            done(JSON.stringify(reply))
         }
         if (method === "kept" || method === "set_kept" ? holdKept : hold)
             held.push(answer)
@@ -245,6 +258,6 @@ QtObject {
     }
 
     function event(name, place) {
-        moduleEventReceived("hurdling_cats_module", name, place ? [JSON.stringify(place)] : [])
+        backend.happened(name, place ? JSON.stringify(place) : "")
     }
 }

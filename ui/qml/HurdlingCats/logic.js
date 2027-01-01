@@ -103,20 +103,18 @@ function fromKept(text) {
     return { drafts: kept && kept.drafts || {}, outbox: kept && kept.outbox || [] }
 }
 
-// A bridge payload as the hub's reply: {ok} or {error: {code, message}}.
+// What the backend passes on, as the hub's reply: {ok} or {error: {code, message}}.
 function reply(payload) {
     var value = null
     try {
         value = JSON.parse(payload)
-        if (typeof value === "string")
-            value = JSON.parse(value)
     } catch (e) {
         return failure("failed", "unreadable reply")
     }
     if (value && typeof value === "object") {
         if (value.error !== undefined && typeof value.error === "object")
             return value
-        // The bridge's own errors: the hub never answered.
+        // The backend's own error: the hub never answered.
         if (value.error !== undefined)
             return failure("unavailable", "no answer from Hurdling Cats")
         if (value.ok !== undefined)

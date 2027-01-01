@@ -1299,7 +1299,7 @@ TestCase {
 
     // As Basecamp hands over a link that somebody clicked.
     function clickLink(address, protocol, name) {
-        bridge.intentRequested("l1", "chat.contact.add", { protocol: protocol, address: address, name: name || "" }, "link")
+        bridge.backend.link = JSON.stringify({ intent: "chat.contact.add", params: { protocol: protocol, address: address, name: name || "" } })
     }
 
     function test_a_link_to_us_is_copied() {
@@ -1322,7 +1322,7 @@ TestCase {
     function test_a_link_starts_a_chat_once_the_person_says_so() {
         const protocol = bridge.adapterList[0].info.protocol
         clickLink("@zoe", protocol, "✅ Zoë")
-        compare(bridge.responses, [{ id: "l1", ok: true, data: {}, error: "" }])
+        compare(bridge.backend.link, "")
         tryVerify(() => child("linkSays").visible)
         verify(child("linkSays").text.indexOf("somebody who calls themselves Zoë on " + protocol) > 0, child("linkSays").text)
         compare(child("linkAddress").text, "@zoe")
@@ -1345,6 +1345,15 @@ TestCase {
         tryVerify(() => child("addressField").visible)
         verify(!child("linkSays").visible)
         compare(child("addressField").text, "")
+    }
+
+    function test_a_link_that_started_the_app_is_followed() {
+        app.destroy()
+        wait(0)
+        clickLink("@zoe", bridge.adapterList[0].info.protocol)
+        app = createTemporaryObject(apps, test, { bridge: bridge, width: test.width, height: test.height })
+        tryVerify(() => child("linkSays").visible)
+        compare(child("linkAddress").text, "@zoe")
     }
 
     function test_a_link_to_somebody_we_chat_with_opens_that_chat() {

@@ -14,7 +14,7 @@ A person shows their own address as a QR code, to be written to. And they compar
 
 ## How to get to it (user POV)
 
-- "Show as QR code" beside your address: in the list while it is empty, in "New chat", and in Settings > Accounts.
+- "QR code or link" beside your address: in the list while it is empty, in "New chat", and in Settings > Accounts.
 - Open a chat's details with Ctrl+I or by clicking its title, then "Verify this person…" under the address.
 - In the details of a group, `⋯` beside a member, then "Verify this person…".
 

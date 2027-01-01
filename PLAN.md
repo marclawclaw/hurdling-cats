@@ -57,6 +57,7 @@ history, since River prunes it (see Evidence).
 |---|---|---|
 | Add an account | `chat.account.add`, provided by every settings app | Basecamp's chooser becomes the "which protocol?" picker, and can offer catalogue apps that aren't installed |
 | Connect an adapter | `chat.adapter.register`, provided by `hurdling_cats_ui`, requested by the settings app | The user installs an adapter and its settings app, then confirms the connection in Hurdling Cats. See below |
+| Write to somebody, or join their group, from a link | `chat.contact.add` and `chat.group.join`, provided by `hurdling_cats_ui` and open to links | `basecamp://intent/…` works wherever a link does. The person always confirms, as anybody can make one |
 | Settings for a known account | `basecamp.apps.launch` with the settings app's name, which the adapter reports | Goes straight there with no chooser, and works for protocols we have never heard of |
 | "This chat needs attention" (verify a device, accept a key) | Same launch, from a banner whose text the adapter supplies | The chat UI needs no protocol-specific screens |
 
@@ -137,7 +138,7 @@ list, and any of it across module boundaries.
 | Info | `provider_info`: interface version, protocol name, settings app name |
 | Read | `accounts`, `conversations`, `window(conversation, before, limit)`, `members`, `spaces`, `threads`. `image(conversation, key)` fetches a picture |
 | Write | `act`: send, with a picture or not, retry, edit, delete, react, start a thread, mark read or unread |
-| Start | `open_chat(address)`, `accept_invite`, `leave`, `create_group(name)`, `invite(conversation, addresses)`, `invite_link(conversation)`. A conversation says in `invites` which of the two it takes, if any, and an account in `new_groups` what a group it makes will take: addresses in Logos Chat and Matrix, a link in Freenet, when it is there |
+| Start | `open_chat(address)`, `accept_invite`, `leave`, `create_group(name)`, `invite(conversation, addresses)`, `invite_link(conversation)`. A conversation says in `invites` which of the two it takes, if any, and an account in `new_groups` what a group it makes will take: addresses in Matrix, a link in Freenet, when it is there, and either in Logos Chat |
 | Run a group | `manage(conversation, change)`: rename, who may invite, make or unmake an admin, remove somebody. What is possible now is in the `can` of the conversation and of each member, and a conversation says in `leaving` what `leave` does to it. So far the mock has all of it and Matrix all but reading a group after leaving it; the others offer none |
 | Events | `changed(conversation)`, `conversations_changed(account)`, `accounts_changed`. What needs attention is part of an account's state |
 
@@ -256,7 +257,8 @@ libraries, and its relay model stresses different parts of the contract. None ha
 - One list with account filters. Every conversation shows its protocol and encryption state, and the
   composer always shows which account is sending.
 - Show the native address next to display names. Logos names are self-chosen, so they prove nothing.
-- Use `"backend": "module"`. The older `ui-host` backend is deprecated.
+- Use `"backend": "module"`. The older `ui-host` backend is deprecated. Basecamp 0.4.2 hands a clicked link only to
+  such a backend. The QML of an app with one can't call modules itself, so `ui/src` passes its calls to the hub on.
 - **Media:** Basecamp blocks network access and out-of-folder files for QML apps, so pictures come
   through the modules, as data URLs that Basecamp's own `SandboxImages` shows. The hub makes each one anew, in a
   size and format Basecamp takes; see [ui/DESIGN.md](ui/DESIGN.md).

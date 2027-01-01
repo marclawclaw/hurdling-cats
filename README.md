@@ -52,6 +52,8 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
 - **Groups only work with people who use Hurdling Cats.** Logos changed the group protocol after the release that its
   own Chat app uses. Somebody there joins your group, but neither side gets the other's messages. Chats with one
   person work with everybody, as plain text: their app can't show replies and reactions, so you aren't offered them.
+- **A link to your group lets in one person**, whoever uses it first, within 7 days. Your app lets them in while it is
+  running. Whoever sees the link can read your address and the group's name in it, so send it to one person, privately.
 - Changes to a group take about two minutes. The app shows them as pending until they are there, and says so if one didn't
   happen.
 - "Sent, arrival not confirmed" means that the network has it. "Delivered" comes when the other person's app confirms it: by itself

@@ -58,12 +58,12 @@ TestCase {
         verify(Logic.cut("x".repeat(30000)).length < 21000)
     }
 
-    function test_replies_from_the_bridge() {
-        compare(Logic.reply(JSON.stringify('{"ok":3}')).ok, 3)
-        compare(Logic.reply(JSON.stringify('{"ok":null}')).ok, null)
-        compare(Logic.reply(JSON.stringify('{"error":{"code":"not_found","message":"m"}}')).error.code, "not_found")
-        // The bridge's own errors mean the hub did not answer.
-        compare(Logic.reply('{"error":"timeout","module":"x"}').error.code, "unavailable")
+    function test_replies_from_the_backend() {
+        compare(Logic.reply('{"ok":3}').ok, 3)
+        compare(Logic.reply('{"ok":null}').ok, null)
+        compare(Logic.reply('{"error":{"code":"not_found","message":"m"}}').error.code, "not_found")
+        // The backend's own error means the hub did not answer.
+        compare(Logic.reply('{"error":"unavailable"}').error.code, "unavailable")
         compare(Logic.reply("nonsense").error.code, "failed")
     }
 
