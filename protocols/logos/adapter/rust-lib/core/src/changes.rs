@@ -27,6 +27,7 @@ pub fn shows(what: &What, group: &chat::Conversation, members: &[chat::Member]) 
         What::Change(Change::SetInviters { who }) => group.inviters == Some(*who),
         What::Change(Change::SetRole { address, role }) => member(address).is_some_and(|m| m.admin == (*role == Role::Admin)),
         What::Change(Change::Remove { address }) => member(address).is_none(),
+        What::Change(Change::SetDisappearing { after_s }) => group.disappear_after_s == *after_s,
     }
 }
 
@@ -39,6 +40,7 @@ pub fn failed(what: &What, called: impl Fn(&str) -> String) -> String {
         What::Change(Change::SetRole { address, role: Role::Admin }) => format!("{} wasn't made an admin", called(address)),
         What::Change(Change::SetRole { address, .. }) => format!("{} is still an admin", called(address)),
         What::Change(Change::Remove { address }) => format!("{} wasn't removed and is still in this group", called(address)),
+        What::Change(Change::SetDisappearing { .. }) => "How long messages stay wasn't changed".into(),
     };
     format!("{done}. Another change may have come first. Try again.")
 }

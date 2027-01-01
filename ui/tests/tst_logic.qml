@@ -523,6 +523,16 @@ TestCase {
         compare(Logic.toKeep({ a: { text: long } }, {}).all, true)
     }
 
+    function test_how_long_messages_stay() {
+        compare([1, 30, 60, 90, 300, 3600, 28800, 86400, 604800, 2419200].map(Logic.span),
+                ["1 second", "30 seconds", "1 minute", "90 seconds", "5 minutes", "1 hour", "8 hours", "1 day", "1 week", "4 weeks"])
+        compare(Logic.spans(300).length, Logic.spans(0).length)
+        compare(Logic.spans(7200).slice(2, 6), [300, 3600, 7200, 28800])
+        compare(Logic.vanishing({ disappears: null }), "")
+        compare(Logic.vanishing({ disappears: { after_s: 60, at_ms: null } }), "Disappears 1 minute after you read it")
+        compare(Logic.vanishing({ disappears: { after_s: 60, at_ms: 5000 } }), "Disappears " + Logic.fullTime(5000))
+    }
+
     function test_nothing_kept_is_nothing() {
         compare(Logic.fromKept(""), { drafts: {}, outbox: [] })
         compare(Logic.fromKept("null"), { drafts: {}, outbox: [] })

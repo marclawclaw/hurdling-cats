@@ -177,7 +177,10 @@ mistakes() {
       echo "going past messages reads them|ui/qml/HurdlingCats/Timeline.qml|_skipped = unread > 0 && _firstNew() < at|_skipped = false"
       echo "half a second is enough|ui/qml/HurdlingCats/Store.qml|if (time - _sampled < 1000)|if (time - _sampled < 400)"
       ;;
-    logos) echo "reading counts until now|$core/adapter.rs|let at = found.map_or(0, \|m\| m.timestamp_ms);|let at = found.map_or(0, \|_\| now_ms());" ;;
+    logos)
+      echo "reading goes to the end|$core/adapter.rs|rows.into_iter().take(n + 1)|rows.into_iter().take(n + 99)"
+      echo "messages are counted, not numbered|$core/adapter.rs|is_new(m) && m.seq.unsigned_abs() > self.read(c)|is_new(m) && c.messages.iter().position(\|o\| o.seq == m.seq) >= Some(self.read(c) as usize)"
+      ;;
     signal) echo "an edit makes it read|$core/chats.rs|\"UPDATE messages SET body = ? WHERE|\"UPDATE messages SET unread = 0, body = ? WHERE" ;;
     matrix) echo "reading goes to the end|$core/session.rs|let last = view.position(key).ok_or_else(|let last = view.position(key).map(\|_\| view.items.len() - 1).ok_or_else(" ;;
   esac

@@ -81,6 +81,10 @@
   app peer reacted <text> <emoji>  until the peer sees this reaction of ours on it, or none if given as '!emoji'
   app network cut [mix]         with LOCAL=1: the network's nodes stop, or only those of the mix network
   app network back [mix]        they start again, as the same nodes
+  app peer edit <text> <new>    with PEER=phi: the peer edits this message of theirs, or deletes it with `app peer delete <text>`
+  app peer timer <seconds>      with PEER=phi: the peer sets how long messages stay in the last chat, 0 for good
+  app peer read <text>          with PEER=phi: the peer has read this message of ours, so its time begins
+  app peer gone <text>          until the peer no longer has this text from us
   app peer join                 with Freenet: the peer takes the invitation that is on screen
   app peer room <name>          with Freenet: the peer makes a private room, whose invitation is {invitation}
                                 there, `peer say`, `heard` and `lacks` are about the peer's last room
@@ -1455,6 +1459,16 @@ def peer(run, what, text="", *more):
             ask_peer(run, "send_reply", chat, more[0], message["message_id"])
         else:
             ask_peer(run, "set_reaction", chat, message["message_id"], more[0], "true")
+    elif what in ("edit", "delete"):
+        chat, own = next((c, m) for c, m in messages() if m["content"] == text and m["from_self"])
+        ask_peer(run, *(("edit_message", chat, own["message_id"], more[0]) if what == "edit" else ("delete_messages", chat, "json:" + json.dumps([own["message_id"]]))))
+    elif what == "timer":
+        ask_peer(run, "set_disappearing", chats()[-1]["convo_id"], text)
+    elif what == "read":
+        chat, message = until(f"the peer didn't get {text!r}", target, 120)
+        ask_peer(run, "mark_read", chat, "json:" + json.dumps([message["message_id"]]))
+    elif what == "gone":
+        until(f"the peer still has {text!r}", lambda: not got(), 60)
     elif what == "answered":
         until(f"the peer has no {more[0]!r} that answers {text!r}", lambda: (at := target()) and any(
             m["content"] == more[0] and not m["from_self"] and m.get("in_reply_to") == at[1]["message_id"] for _, m in messages()), 120)
@@ -1465,7 +1479,7 @@ def peer(run, what, text="", *more):
         if got():
             raise Failed("the peer has it")
     else:
-        raise Failed("say, write, heard, lacks, joined, out, reply, answered, react, reacted or restart")
+        raise Failed("say, write, heard, lacks, gone, joined, out, reply, answered, react, reacted, edit, delete, timer, read or restart")
 
 
 def connect(run, which):

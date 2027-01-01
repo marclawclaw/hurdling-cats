@@ -59,6 +59,7 @@ pub fn window(room: &MessagesV1, me: MemberId, names: &HashMap<MemberId, String>
                 sent: mine.then_some(Sent::Accepted),
                 thread: None,
                 can,
+                disappears: None,
             }
         })
         .collect();

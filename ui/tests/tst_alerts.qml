@@ -70,6 +70,13 @@ TestCase {
         compare(asked(), data.told)
     }
 
+    function test_the_desktop_gets_no_text_that_disappears() {
+        store.setUi({ alerts: "text" })
+        change("x", c => c.disappearing = { after_s: 30, can_set: true })
+        arrives("x")
+        compare(asked(), ["Chat x: New message"])
+    }
+
     function test_turning_it_off_takes_them_away() {
         arrives("x")
         asked()

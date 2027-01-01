@@ -100,6 +100,7 @@ impl Chat {
             leaving: Leaving::Forgotten,
             changing: vec![],
             text_only: false,
+            disappearing: None,
         }
     }
 
@@ -154,6 +155,7 @@ impl Chat {
             sent: letter.sent.clone(),
             thread: None,
             can: can(letter),
+            disappears: None,
         }
     }
 }

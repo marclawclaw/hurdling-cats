@@ -1861,6 +1861,34 @@ TestCase {
         verify(box.enabled)
     }
 
+    function test_how_long_messages_stay_is_chosen_also_with_one_person() {
+        const c = bridge.chat("one", "x")
+        c.conversation.disappearing = { after_s: 0, can_set: true }
+        bridge.chatList = [c]
+        bridge.event("conversations_changed")
+        open(0)
+        compare(shown("headerDisappearing").length, 0)
+        app.store.showPanel("details")
+        const box = one("disappearing")
+        compare(box.displayText, "Off")
+        box.forceActiveFocus()
+        keyClick(Qt.Key_Down)
+        compare(changes()[0], { type: "set_disappearing", after_s: 30 })
+        tryCompare(one("headerDisappearing"), "text", "30 seconds")
+        // Chosen elsewhere, or by somebody who may when we may not.
+        const set = now => {
+            bridge.chatList = bridge.chatList.map(l => Object.assign({}, l, { conversation: Object.assign({}, l.conversation, { disappearing: now }) }))
+            bridge.event("conversations_changed")
+        }
+        set({ after_s: 7200, can_set: true })
+        tryCompare(box, "displayText", "2 hours")
+        set({ after_s: 7200, can_set: false })
+        tryVerify(() => shown("disappearingRow").length === 0)
+        compare(one("headerDisappearing").text, "2 hours")
+        set(null)
+        tryVerify(() => shown("headerDisappearing").length === 0)
+    }
+
     function test_the_only_admin_is_told_to_choose_another() {
         openGroup()
         one("detailsPanel").positionViewAtEnd()

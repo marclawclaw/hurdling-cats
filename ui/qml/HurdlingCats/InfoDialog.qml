@@ -45,6 +45,14 @@ LogosDialog {
             color: Theme.palette.textSecondary
             text: root.of ? Logic.sentLabel(root.of.sent, true).text : ""
         }
+        LogosText {
+            objectName: "infoDisappears"
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            visible: text !== ""
+            color: Theme.palette.textSecondary
+            text: Logic.vanishing(root.of)
+        }
     }
 
     rightActions: [
