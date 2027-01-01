@@ -783,7 +783,7 @@ Item {
                 var k = Logic.key(entry.place)
                 if (k === main.key || k === thread.key) {
                     if (r.ok)
-                        markReadTo(entry.place, r.ok, function (last) { return last === r.ok })
+                        (k === main.key ? main : thread).sent(r.ok)
                     refreshPlace(entry.place)
                 } else
                     _remove(entry)

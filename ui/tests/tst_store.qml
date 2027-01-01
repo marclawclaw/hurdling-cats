@@ -460,6 +460,23 @@ TestCase {
         compare(marks(), [{ type: "mark_read", key: "x449" }])
     }
 
+    function test_an_answer_to_a_found_message_leaves_what_was_passed_over_unread() {
+        bridge.fill("x", 40)
+        bridge.readTo = { x: "x19" }
+        unread(20)
+        store.goTo(place(0), "x5")
+        tryCompare(store.main, "marked", "x5")
+        look("x9", 1000, 3000)
+        store.send(store.main, "late answer", "x5")
+        // The app went down to the newest, not the person.
+        look("x39", 4000, 8000)
+        compare(marks(), [])
+        // Back where the new ones start, and down through them.
+        look("x19", 9000, 12000)
+        look("x30", 13000, 16000)
+        compare(marks(), [{ type: "mark_read", key: "x30" }])
+    }
+
     function test_going_to_a_message_leaves_the_mark_of_unread() {
         bridge.fill("x", 3)
         bridge.chatList[0].conversation.marked_unread = true

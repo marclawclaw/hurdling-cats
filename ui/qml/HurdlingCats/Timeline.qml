@@ -52,6 +52,10 @@ Item {
     property int _tries: 0
     // Went past messages that are new, so that what is on screen doesn't tell what was read.
     property bool _skipped: false
+    // Went to a found message, and hasn't been at the newest one since.
+    property bool _astray: false
+    // Then something was sent, which goes to the newest message without the person having gone there.
+    property bool _sentPast: false
 
     readonly property var pending: store.outbox[key] || []
 
@@ -61,6 +65,11 @@ Item {
     signal reached(string key)
     signal sending()
 
+    onSending: {
+        _sentPast = _astray
+        _skipped = _skipped || _astray
+    }
+
     function open(at, unreadNow) {
         _generation++
         seekAgain.stop()
@@ -68,6 +77,8 @@ Item {
         target = ""
         marked = ""
         _skipped = false
+        _astray = false
+        _sentPast = false
         place = at
         messages = []
         rows.clear()
@@ -270,6 +281,8 @@ Item {
         var at = indexOf(target)
         if (at >= 0) {
             _skipped = unread > 0 && _firstNew() < at
+            _astray = true
+            _sentPast = false
             marked = target
             target = ""
             markedFor.restart()
@@ -333,15 +346,25 @@ Item {
         var was = _sample
         // Nothing is read while it is only passed on the way to another message.
         _sample = target === "" ? newestShown : ""
+        var at = indexOf(_sample)
+        if (at >= 0 && at === messages.length - 1 && !_sentPast)
+            _astray = false
         if (_skipped) {
             // Down at the newest, or back where the new ones start, what is on screen tells it again.
-            var at = indexOf(_sample)
-            _skipped = at < 0 || at > _firstNew() && at < messages.length - 1
+            var first = _firstNew()
+            _skipped = unread > 0 && (at < 0 || first >= 0 && at > first && (_sentPast || at < messages.length - 1))
+            _sentPast = _sentPast && _skipped
             return
         }
         if (!store.ui.markRead || paused || was === "" || newestShown === "")
             return
         markRead(Math.min(indexOf(was), indexOf(newestShown)))
+    }
+
+    // Something was sent here, which reads everything before it, unless new messages were passed over.
+    function sent(k) {
+        if (!_skipped)
+            store.markReadTo(place, k, function (last) { return last === k })
     }
 
     function unseen() {
