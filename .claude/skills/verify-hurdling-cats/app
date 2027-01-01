@@ -1193,8 +1193,10 @@ def peer(run, what, text="", *more):
     elif what == "joined":
         until(f"the peer is not in {text!r}", lambda: any(c.get("name") == text and not c.get("left") for c in chats()), 300)
     elif what == "out":
-        # Gone from its list, or there as one that it is out of.
-        until(f"the peer is still in {text!r}", lambda: not any(c.get("name") == text and not c.get("left") for c in chats()), 300)
+        # Gone from its list, or there as one that it left or was removed from.
+        def member(chat):
+            return chat.get("name") == text and ask_peer(run, "get_conversation_status", chat["convo_id"]) != "closed"
+        until(f"the peer is still in {text!r}", lambda: not any(member(c) for c in chats()), 300)
     elif what in ("reply", "react"):
         chat, message = until(f"the peer didn't get {text!r}", target, 120)
         if what == "reply":

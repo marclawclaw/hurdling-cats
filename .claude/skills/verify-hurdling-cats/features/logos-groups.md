@@ -33,12 +33,13 @@ Preconditions:
 - **Let only admins invite.** `app click inviters`, `app click "text=Only admins"`, `app wait "has=Changing…"`, `app shot inviting`, `app gone "has=Changing…" 300`, `app shot only-admins`.
 - **Make the peer an admin.** `app click memberMore@1`, `app wait roleItem "Make admin…"`, `app click roleItem`, `app click askYes`, `app wait memberChanging`, `app shot making-admin`, `app wait memberRole@2 Admin 300`, `app shot two-admins`.
 - **Remove the peer.** `app click memberMore@1`, `app click removeItem`, `app click askYes`. They stay in the list until they are out: `app wait memberChanging "Removing…"`, `app wait "has=Members (2)"`, `app shot removing`, `app peer out "Cat people"`, `app wait "has=Members (1)" "" 300`, `app shot removed`.
-- **Leave.** `app click detailsLeave`, `app click askYes`, `app wait "text=You left this group." "" 300`, `app gone messageField`, `app wait "text=Hello group"`, `app shot left`.
+- **Leave.** `app click detailsLeave`, `app click askYes`, `app wait "text=You left this group." "" 300`, `app wait "has=Who was here"`, `app gone messageField`, `app wait "text=Hello group"`, `app shot left`.
 - **Proof.** End the video: `app cut`.
 
 ## Gotchas
 
-- From "Rename it" on, this needs a chat module with the calls for running a group, which it didn't have on 2027-01-01. Those steps haven't been driven yet, so expect to correct them.
+- It takes about a quarter of an hour: each of the five changes waits two minutes. The leave at the end is at once, as nobody else is in the group by then; with others in it, one of them has to take us out.
+- Where `logos.dev` can't be reached, such as in a cloud session, add `LOCAL=1`, and say so with the proof.
 - Not driven: a change that loses to another one and doesn't happen, which is said in the chat after five minutes. A unit test covers it: `a_change_that_never_comes_is_said_to_have_failed`.
 - Inviting somebody later, from the details, isn't driven here: this run has only one peer. [matrix-groups](matrix-groups.md) covers it, and an invite that fails.
 - Before the network is there, "Create group" refuses and says that Logos Chat is still connecting. Hence the wait for "Connected".

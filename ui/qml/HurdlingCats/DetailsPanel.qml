@@ -200,9 +200,11 @@ ListView {
             Layout.leftMargin: Theme.spacing.large
             Layout.rightMargin: Theme.spacing.large
             LogosText {
+                objectName: "membersTitle"
                 visible: root.store.members.length > 0
                 Layout.fillWidth: true
-                text: "Members (" + root.store.members.length + ")"
+                // Who is in it now, nobody tells us once it is over.
+                text: (Logic.isEnded(root.listed) ? "Who was here (" : "Members (") + root.store.members.length + ")"
                 font.weight: Theme.typography.weightBold
             }
             LogosButton {

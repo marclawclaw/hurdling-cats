@@ -275,7 +275,7 @@ there is no count.
 ## Panels and dialogs
 **Details** (replaces Members), a `LogosSidePanel` with one scrolling page: name with "Name this person" or "Rename for me", and "Calls themselves <name>" if
 that differs; "Address" in full, wrapped, in a `LogosCopyableText` (direct only), and under it "Verify this person…", or "Verified" and "Remove"; "Protocol", "Your account", "Who can read this" (`security`), "In spaces";
-`LogosListRow` with `LogosSwitch` for "Pinned" and "Muted"; "Members (24)", with a filter field from 20 up, and per member a menu: Message, Name this person…,
+`LogosListRow` with `LogosSwitch` for "Pinned" and "Muted"; "Members (24)", or "Who was here (24)" once it is over, with a filter field from 20 up, and per member a menu: Message, Name this person…,
 Verify this person… (or Remove the Verified mark), Copy address; "Invite people…" beside "Members" unless the chat's `invites` is `none`; last "Leave…" or "Delete chat…".
 
 **Running a group**, in Details. Everything here is shown only where the adapter offers it, in the conversation's `can` or the member's `can`, so most members

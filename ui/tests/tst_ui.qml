@@ -1613,6 +1613,7 @@ TestCase {
         confirm("Leave Chat g?")
         tryCompare(app.store.current.conversation.state, "type", "ended")
         tryVerify(() => one("detailsLeave").text === "Delete chat…")
+        compare(one("membersTitle").text, "Who was here (2)")
     }
 
     function test_changing_tabs_does_not_read_what_was_marked_unread() {
