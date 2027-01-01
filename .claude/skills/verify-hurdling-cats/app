@@ -49,7 +49,6 @@
   app listen                    from now on, take down what comes out of the speakers, until the next `app hears`
   app hears <text>              until that was said there, by a voice like `app speak`'s. Puts it with the evidence
   app paper <name> <bytes>      a text file of that size, in Pictures at home
-  app save                      take what the dialog for saving offers, which is a file in Downloads at home
   app saved <name>              until the file with this name is in Downloads, the same as in Pictures
   app file peer <name> [text]   with Logos Chat and PEER=phi: the peer sends that file, with a text or without
   app filed peer <name> [text]  until the peer got one file of that name from us, the same as in Pictures
@@ -745,21 +744,15 @@ def pictures(run):
     return Path(run["root"], "home/Pictures")
 
 
-def dialog(run, title, work):
-    """It is Qt's own, in a window that the inspector doesn't see."""
-    shown = lambda: title in sh(str(BUILDS / "sway/bin/swaymsg"), "-t", "get_tree", env=environment(run))
+def pick(run, name):
+    """The dialog is Qt's own, in a window that the inspector doesn't see."""
+    shown = lambda: "Choose a picture" in sh(str(BUILDS / "sway/bin/swaymsg"), "-t", "get_tree", env=environment(run))
     until("no dialog for files is open", shown, 10)
     time.sleep(0.5)
-    work()
+    key(run, "ctrl+l")
+    tool(run, "wtype", "-d", "25", "--", str(pictures(run) / name))
     key(run, "Return")
     until("the dialog stays open", lambda: not shown(), 10)
-
-
-def pick(run, name):
-    def path():
-        key(run, "ctrl+l")
-        tool(run, "wtype", "-d", "25", "--", str(pictures(run) / name))
-    dialog(run, "Choose a picture", path)
 
 
 def photo(run, name, width, height):
@@ -1553,7 +1546,6 @@ def main():
             if args[:1] != ["peer"]:
                 raise Failed(f"only for the peer: app {command} peer ...")
             result = globals()[command](run, *args[1:])
-        elif command == "save": dialog(run, "Save the file", lambda: None)
         elif command == "pictured": result = pictured(run, *args)
         elif command == "heard": result = heard(run, *args)
         elif command == "wait":

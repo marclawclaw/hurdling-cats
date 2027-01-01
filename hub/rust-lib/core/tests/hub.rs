@@ -635,14 +635,14 @@ fn a_message_answers_its_picture_as_a_data_url() {
 fn a_file_is_sent_and_saved_as_it_is() {
     let s = Setup::connected();
     let at = place(A, "group");
-    let (from, to) = (s.dir.join("trip.txt"), s.dir.join("saved.txt"));
+    let (from, to) = (s.dir.join("trip.txt"), s.dir.join("Downloads"));
     std::fs::write(&from, "to the sea").unwrap();
     let file = s.hub().open_file(from.to_str().unwrap(), 10).unwrap();
     assert_eq!(s.hub().open_file(from.to_str().unwrap(), 9).unwrap_err().code, Code::Invalid);
     let action = Action::SendFile { text: "".into(), reply_to: None, request: "file".into(), run: run_of(s.hub(), A), file };
     let key = s.hub().act(&at, action).unwrap().unwrap();
-    s.hub().save_file(&at, &key, to.to_str().unwrap()).unwrap();
-    assert_eq!(std::fs::read(&to).unwrap(), b"to the sea");
+    assert_eq!(s.hub().save_file(&at, &key, to.to_str().unwrap(), "trip.txt").unwrap(), "trip.txt");
+    assert_eq!(std::fs::read(to.join("trip.txt")).unwrap(), b"to the sea");
     assert_eq!(s.hub().image(&at, &key).unwrap_err().code, Code::NotPossible, "it is no picture");
     assert!(s.hub().play(&at, &key).is_err(), "nor a recording");
 }

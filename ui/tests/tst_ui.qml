@@ -275,16 +275,9 @@ TestCase {
         compare(all("text", row)[0].text, "our trip")
         verify(!all("playButton", row)[0].visible)
         mouseClick(all("saveFile", row)[0])
-        const dialog = child("saveDialog")
-        compare(app.store.saving.message.key, "f1")
-        verify(String(dialog.selectedFile).endsWith("/_notes_trip.pdf"), "in the folder, whatever the name says: " + dialog.selectedFile)
-        // It is a window of its own, which the keys went to.
-        dialog.close()
-        const window = app.Window.window
-        window.requestActivate()
-        tryVerify(() => window.active)
-        app.store.save({ place: bridge.chatList[0].place, message: bridge.history.x[0] }, "/home/me/trip 1.pdf")
-        compare(bridge.called("save_file")[0].args.slice(1), ["f1", "/home/me/trip 1.pdf"])
+        const [place, key, folder, name] = bridge.called("save_file")[0].args
+        compare([JSON.parse(place), key, name], [bridge.chatList[0].place, "f1", "../notes/trip.pdf"])
+        verify(folder.startsWith("/"), "a path, and no URL: " + folder)
         tryVerify(() => one("toast").visible)
 
         one("composer").attach("/home/me/trip.pdf")

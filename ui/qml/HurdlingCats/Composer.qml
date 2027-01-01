@@ -35,15 +35,13 @@ ColumnLayout {
     // The name of a file that the hub is reading, or "".
     property string reading: ""
     property int _reads: 0
-    readonly property bool sendsImages: {
-        var listed = store.index.byKey[Logic.key(timeline.place)]
-        return !!account && account.sends_images && !(listed && listed.conversation.text_only)
+    readonly property bool textOnly: {
+        var listed = timeline.place ? store.index.byKey[Logic.key(timeline.place)] : null
+        return !!listed && !!listed.conversation.text_only
     }
+    readonly property bool sendsImages: !!account && account.sends_images && !textOnly
     // The largest file that can be sent here, in bytes. 0 if none can.
-    readonly property int maxFile: {
-        var listed = store.index.byKey[Logic.key(timeline.place)]
-        return account && !(listed && listed.conversation.text_only) ? account.max_file || 0 : 0
-    }
+    readonly property int maxFile: account && !textOnly ? account.max_file || 0 : 0
     readonly property bool records: store.sounds.recorder === root
     readonly property bool sendable: editing !== "" ? field.text.trim() !== "" : reading === "" && (field.text.trim() !== "" || !!attached)
     property alias text: field.text

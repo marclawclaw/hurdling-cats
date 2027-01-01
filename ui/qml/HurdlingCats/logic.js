@@ -881,11 +881,6 @@ function length(ms) {
     return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0")
 }
 
-// A name that somebody else gave a file, as one to save it under: in the folder that was chosen, and not hidden there.
-function saveName(name) {
-    return clean(name).replace(/[\/\\:*?"<>|]/g, "_").replace(/^[.\s]+/, "").slice(-120) || "file"
-}
-
 function preview(body) {
     var text = body.type === "text" ? body.value.plain : [bodyNote(body), said(body)].filter(Boolean).join(": ")
     return clean(text).slice(0, 120)
@@ -908,10 +903,6 @@ function fit(size, room) {
 // The path in the URL of a file that the person picked.
 function path(url) {
     return decodeURIComponent(String(url).replace(/^file:\/\//, ""))
-}
-
-function url(path) {
-    return "file://" + path.split("/").map(encodeURIComponent).join("/")
 }
 
 function plural(n, one, many) {

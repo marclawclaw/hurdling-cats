@@ -158,6 +158,7 @@ QtObject {
         }
         case "image": return { ok: "data:image/png;base64," + cat }
         case "open_image": return { ok: picked }
+        case "save_file": return { ok: args[3].split("/").pop() }
         case "open_file": return { ok: pickedFile }
         case "record":
             recording = { ms: 0, most_ms: 52000, level: 0, full: false }

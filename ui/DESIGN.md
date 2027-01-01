@@ -209,7 +209,8 @@ only there where the account has `sends_images`, and not in a chat that is `text
 
 **Files and voice messages** go where the account has a `max_file`, which is the largest it takes, and not in a chat that is `text_only`. There the button left
 of the field is a paperclip and picks any file: a picture is sent as one, all else as it is. A file shows as a card with its name, its size and "Save", and
-Enter on the message saves it too. It is never opened from here.
+Enter on the message saves it too: in Downloads, next to what has its name already, and the toast says under which name. "Save in Downloads" is in the menu of pictures too.
+It is never opened from here.
 
 - The microphone, between the field and Send, records. In place of the field are then the time, how long it can get, how loud it is, and four ways on: discard
   (Esc), stop, which lays it above the field to be heard first, and send (Return). When it is full, it stops by itself and waits there. Opening another

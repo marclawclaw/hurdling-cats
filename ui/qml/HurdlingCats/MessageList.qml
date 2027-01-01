@@ -206,7 +206,7 @@ Item {
                 else if (m && Logic.isVoice(m.body))
                     root.store.sounds.toggle(JSON.stringify([Logic.key(root.timeline.place), m.key]), { place: root.timeline.place, key: m.key })
                 else if (m && Logic.hasFile(m.body))
-                    root.store.saving = { place: root.timeline.place, message: m }
+                    root.store.save(root.timeline.place, m)
                 break
             case Qt.Key_Menu: if (m) rowMenus.show(m, currentItem, null); break
             default: return

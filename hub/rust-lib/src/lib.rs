@@ -36,8 +36,8 @@ pub trait HurdlingCatsModule: Send + Sync + 'static {
     fn open_image(&self, path: String) -> String;
     /// This file, as `act` sends one. It has at most `most` bytes.
     fn open_file(&self, path: String, most: i64) -> String;
-    /// Writes a message's picture or file to `path`, over what is there.
-    fn save_file(&self, place: String, key: String, path: String) -> String;
+    /// Writes a message's picture or file into the folder, under this name or one like it that is free. Answers which.
+    fn save_file(&self, place: String, key: String, folder: String, name: String) -> String;
     /// Starts to record a voice message for which `most` bytes are enough.
     fn record(&self, most: i64) -> String;
     /// Ends it. Answers with the file, as `act` sends one.
@@ -170,8 +170,8 @@ impl HurdlingCatsModule for Module {
         self.answer(|h| h.open_file(&path, bytes(most) as u64))
     }
 
-    fn save_file(&self, at: String, key: String, path: String) -> String {
-        self.answer(|h| h.save_file(&place(&at)?, &key, &path))
+    fn save_file(&self, at: String, key: String, folder: String, name: String) -> String {
+        self.answer(|h| h.save_file(&place(&at)?, &key, &folder, &name))
     }
 
     fn record(&self, most: i64) -> String {

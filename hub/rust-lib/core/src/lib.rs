@@ -316,8 +316,8 @@ impl Hub {
         files::to_send(Path::new(path), most)
     }
 
-    pub fn save_file(&self, place: &Place, key: &str, path: &str) -> Result<()> {
-        files::save(Path::new(path), &self.file(place, key)?)
+    pub fn save_file(&self, place: &Place, key: &str, folder: &str, name: &str) -> Result<String> {
+        files::save(Path::new(folder), name, &self.file(place, key)?)
     }
 
     fn file(&self, place: &Place, key: &str) -> Result<Vec<u8>> {

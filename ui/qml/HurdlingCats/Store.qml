@@ -1,3 +1,4 @@
+import QtCore
 import QtQuick
 
 import "logic.js" as Logic
@@ -69,8 +70,6 @@ Item {
     property var outbox: ({})
     readonly property alias pictures: loadedPictures
     readonly property alias sounds: allSounds
-    // The message whose file is being saved, as {place, message}, or null.
-    property var saving: null
     // The message whose picture is shown large, as {place, message}, or null.
     property var viewing: null
     // Where the key is that they are encrypted with: "keyring" or "file". "opening" until the hub has read what was
@@ -842,12 +841,14 @@ Item {
         })
     }
 
-    function save(of, path) {
-        callSlow("save_file", [JSON.stringify(of.place), of.message.key, path], function (r) {
+    // Saves a message's picture or file in Downloads, next to what has its name already.
+    function save(place, message) {
+        var folder = Logic.path(StandardPaths.writableLocation(StandardPaths.DownloadLocation))
+        callSlow("save_file", [JSON.stringify(place), message.key, folder, message.body.value.name], function (r) {
             if (r.ok === undefined)
                 _failed("Couldn't save it", r.error)
             else
-                noticed("Saved as " + Logic.clean(path.split("/").pop()) + ".")
+                noticed("Saved in Downloads: " + Logic.clean(r.ok))
         })
     }
 

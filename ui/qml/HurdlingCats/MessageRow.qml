@@ -325,7 +325,7 @@ Item {
                 bytes: root.body.value.file.bytes
                 duration: root.body.value.file.duration_ms
                 savable: !!root.menus
-                onSaveRequested: root.store.saving = { place: root.timeline.place, message: root.message }
+                onSaveRequested: root.store.save(root.timeline.place, root.message)
             }
         }
 

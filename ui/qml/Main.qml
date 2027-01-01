@@ -1,7 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Dialogs
-import QtCore
 
 import Logos.Theme
 import Logos.Controls
@@ -438,25 +436,6 @@ Rectangle {
     RenameDialog { id: renameDialog; parent: root }
     AskDialog { id: askDialog; objectName: "askDialog"; parent: root }
     InfoDialog { id: infoDialog; parent: root }
-    FileDialog {
-        id: saveDialog
-        objectName: "saveDialog"
-        readonly property var of: store.saving
-        title: "Save the file"
-        fileMode: FileDialog.SaveFile
-        currentFolder: StandardPaths.writableLocation(StandardPaths.DownloadLocation)
-        onOfChanged: {
-            if (!of)
-                return
-            selectedFile = currentFolder + "/" + encodeURIComponent(Logic.saveName(of.message.body.value.name))
-            open()
-        }
-        onAccepted: {
-            store.save(of, Logic.path(selectedFile))
-            store.saving = null
-        }
-        onRejected: store.saving = null
-    }
     PictureView { id: pictureView; parent: root; store: store }
 
     VerifyDialog {
