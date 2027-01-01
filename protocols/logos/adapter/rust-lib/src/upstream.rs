@@ -7,6 +7,7 @@
 
 use crate::modules;
 use hurdling_cats_interface::contract::{Change, Inviters, Role};
+use hurdling_cats_interface::Disappears;
 use hurdling_cats_logos::chat::{self, Chat, Fail, Out, Progress, Result};
 use hurdling_cats_logos::{plain, Adapter};
 use logos_rust_sdk::{EventData, EventSubscription, LogosError, SubStatus};
@@ -62,6 +63,11 @@ fn progress(status: &str) -> Progress {
 
 fn reactions(all: Vec<crate::phi_chat_module::Reaction>) -> Vec<chat::Reaction> {
     all.into_iter().map(|r| chat::Reaction { emoji: r.emoji, from_self: r.from_self }).collect()
+}
+
+fn disappears(after_s: i64, at_ms: Option<i64>) -> Option<Disappears> {
+    let after_s = u32::try_from(after_s).ok().filter(|s| *s > 0)?;
+    Some(Disappears { after_s, at_ms: at_ms.map(|at| at.max(0) as u64) })
 }
 
 /// A conversation that is over without having been left is one that somebody removed us from.
@@ -147,6 +153,7 @@ impl Chat for Module {
                 name: non_empty(c.name),
                 history_only: c.history_only,
                 admin: c.own_role == "admin",
+                disappear_after_s: u32::try_from(c.disappear_after_s).unwrap_or_default(),
                 inviters: match c.invite_policy.as_str() {
                     "everyone" => Some(Inviters::Everyone),
                     "admins" => Some(Inviters::Admins),
@@ -161,6 +168,10 @@ impl Chat for Module {
         Ok(all
             .into_iter()
             .map(|m| chat::Message {
+                seq: m.seq,
+                edited: m.edited,
+                deleted: m.deleted,
+                disappears: disappears(m.disappear_after_s, m.disappears_at_ms),
                 from_self: m.from_self,
                 content: m.content,
                 timestamp_ms: m.timestamp_ms.max(0) as u64,
@@ -210,6 +221,18 @@ impl Chat for Module {
         verdict(ask(NETWORK, |c, f| c.set_reaction_async_with_timeout(conversation, message, emoji, on, NETWORK, f))?).map(drop)
     }
 
+    fn edit(&self, conversation: &str, message: &str, text: &str) -> Result<()> {
+        verdict(ask(NETWORK, |c, f| c.edit_message_async_with_timeout(conversation, message, text, NETWORK, f))?).map(drop)
+    }
+
+    fn delete_messages(&self, conversation: &str, messages: &[String]) -> Result<()> {
+        verdict(ask(NETWORK, |c, f| c.delete_messages_async_with_timeout(conversation, messages, NETWORK, f))?).map(drop)
+    }
+
+    fn mark_read(&self, conversation: &str, messages: &[String]) -> Result<()> {
+        verdict(ask(QUICK, |c, f| c.mark_read_async_with_timeout(conversation, messages, QUICK, f))?).map(drop)
+    }
+
     fn manage(&self, conversation: &str, change: &Change) -> Result<()> {
         verdict(match change {
             Change::Rename { name } => {
@@ -229,6 +252,9 @@ impl Chat for Module {
             Change::Remove { address } => {
                 let them = std::slice::from_ref(address);
                 ask(NETWORK, |c, f| c.remove_group_members_async_with_timeout(conversation, them, NETWORK, f))?
+            }
+            Change::SetDisappearing { after_s } => {
+                ask(NETWORK, |c, f| c.set_disappearing_async_with_timeout(conversation, i64::from(*after_s), NETWORK, f))?
             }
         })
         .map(drop)
@@ -254,6 +280,8 @@ impl Chat for Module {
             .into_iter()
             .map(|m| chat::Typed {
                 seq: m.seq,
+                deleted: m.deleted,
+                disappears: disappears(m.disappear_after_s, m.disappears_at_ms),
                 from_self: m.from_self,
                 content_type: m.content_type,
                 payload_base64: m.payload_base64,
@@ -297,6 +325,7 @@ pub fn follow(adapter: Weak<OnceLock<Adapter>>) {
             a.message_changed(conversation, id);
         }
     };
+    let disappeared: Tell = |a, e| a.disappeared(e.get_str(0).unwrap_or_default());
     let all: Tell = |a, _| a.changed(None);
     let named: Tell = |a, e| {
         if let (Some(address), Some(name)) = (e.get_str(0), e.get_str(1)) {
@@ -313,6 +342,8 @@ pub fn follow(adapter: Weak<OnceLock<Adapter>>) {
         (chat.on_typed_message_received(), one),
         (chat.on_message_status_changed(), message),
         (chat.on_reactions_changed(), message),
+        (chat.on_message_changed(), message),
+        (chat.on_messages_disappeared(), disappeared),
         (chat.on_members_changed(), one),
         (chat.on_group_change_failed(), unchanged),
         (chat.on_conversation_updated(), one),

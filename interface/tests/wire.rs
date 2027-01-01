@@ -25,6 +25,7 @@ fn shapes() {
     let admin = Change::SetRole { address: "@a".into(), role: Role::Admin };
     v(to_value(admin).unwrap(), json!({"type": "set_role", "address": "@a", "role": "admin"}));
     v(to_value(Change::SetInviters { who: Inviters::Everyone }).unwrap(), json!({"type": "set_inviters", "who": "everyone"}));
+    v(to_value(Change::SetDisappearing { after_s: 60 }).unwrap(), json!({"type": "set_disappearing", "after_s": 60}));
     v(to_value(MemberCan::SetRole).unwrap(), json!("set_role"));
     v(to_value(Leaving::Kept).unwrap(), json!("kept"));
 }
@@ -39,6 +40,7 @@ fn what_an_adapter_has_nothing_to_say_about_can_be_left_out() {
     )
     .unwrap();
     assert_eq!((c.can, c.inviters, c.leaving, c.changing, c.text_only), (vec![], None, Leaving::Gone, vec![], false));
+    assert_eq!(c.disappearing, None);
 }
 
 #[test]

@@ -312,7 +312,7 @@ Item {
                     if (got.conversations)
                         alerts.look()
                     _nameNew()
-                    Object.keys(_changes).forEach(function (k) { _settle(k, ["rename", "set_inviters"]) })
+                    Object.keys(_changes).forEach(function (k) { _settle(k, ["rename", "set_inviters", "set_disappearing"]) })
                     done()
                 }
             }

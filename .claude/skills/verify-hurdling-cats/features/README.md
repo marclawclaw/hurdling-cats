@@ -60,6 +60,8 @@ Leave out how it is built. Never weaken a journey to make it pass: a journey tha
 - [Drafts and unsent messages](./kept.md): after quitting while a message couldn't be sent, one was on its way, and another was half written.
 - [Logos Chat](./logos-chat.md): starting an account, writing first, being written to, going on in the same chat after a restart, with somebody on Logos' own module.
 - [Logos Chat: delivery, replies and reactions](./logos-delivery.md): delivered, not sent, sending again, answering, reacting, restarts on both sides.
+- [Logos Chat: edit and delete](./logos-edit-delete.md): correcting and deleting for everyone, a picture, what the other person changes, after a restart.
+- [Logos Chat: disappearing messages](./logos-disappearing.md): choosing how long, ours and theirs going, unread ones waiting, the other person changing it.
 - [Logos Chat identities](./logos-identities.md): a second one, a throwaway and what is left of it, whose chat it is, removing one.
 - [Logos Chat: hide where you write from](./logos-mix.md): when it takes effect, writing, no route, sending again.
 - [Logos Chat on a private network](./logos-private-network.md): joining a family's network with its invitation, chatting there, after a restart, passing the invitation on, going back to Logos' network and returning.
@@ -73,4 +75,4 @@ Leave out how it is built. Never weaken a journey to make it pass: a journey tha
 - [Your code and verified contacts](./verified-contacts.md): your address as a QR code, comparing an address, who has the mark and who doesn't, taking it back.
 - [Logos Chat groups](./logos-groups.md): making a group with somebody, seeing them join, talking, after a restart, running it, leaving.
 
-Not mapped yet: message menus (edit, delete, react), naming people, most settings, disconnecting an account.
+Not mapped yet: message menus elsewhere than in Logos Chat (edit, delete, react), naming people, most settings, disconnecting an account.

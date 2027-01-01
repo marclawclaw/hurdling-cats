@@ -330,6 +330,9 @@ pub fn managing(p: &dyn Provider) -> Check {
         if !c.can.contains(&GroupCan::SetInviters) {
             refuse(Change::SetInviters { who: Inviters::Admins })?;
         }
+        if !c.disappearing.is_some_and(|d| d.can_set) {
+            refuse(Change::SetDisappearing { after_s: 60 })?;
+        }
         // A large group says no more than a few of its members do.
         for m in members.iter().take(5) {
             if !m.can.contains(&MemberCan::SetRole) {
@@ -594,6 +597,13 @@ pub fn group(p: &dyn Provider, account: &str) -> Check {
         for who in [Inviters::Admins, Inviters::Everyone] {
             p.manage(account, &id, Change::SetInviters { who }).context("set who may invite, which the group offers")?;
             shows("who may invite", || Ok(listed(p, account, &id)?.is_some_and(|c| c.inviters == Some(who))))?;
+        }
+    }
+    if c.disappearing.is_some_and(|d| d.can_set) {
+        for after_s in [3_600, 0] {
+            p.manage(account, &id, Change::SetDisappearing { after_s }).context("set how long messages stay, which the group offers")?;
+            let set = || Ok(listed(p, account, &id)?.and_then(|c| c.disappearing).is_some_and(|d| d.after_s == after_s));
+            shows("how long messages stay", set)?;
         }
     }
     leave(p, account, &id)

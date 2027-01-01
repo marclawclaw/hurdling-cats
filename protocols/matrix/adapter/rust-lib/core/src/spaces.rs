@@ -223,5 +223,6 @@ fn conversation(chunk: &SpaceHierarchyRoomsChunk) -> Conversation {
         leaving: Leaving::None,
         changing: vec![],
         text_only: false,
+        disappearing: None,
     }
 }

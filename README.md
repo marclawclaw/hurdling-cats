@@ -32,7 +32,7 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
 ## Notifications
 
 - While you do something else, your desktop tells you of new messages. They name the chat, not what was written, unless you
-  choose so in Settings > Chats. Muted chats stay silent.
+  choose so in Settings > Chats, and never in a chat with disappearing messages. Muted chats stay silent.
 - **Basecamp has to run, with Hurdling Cats open in it.** Closing its window is fine, as it goes on in the tray. After
   quitting Basecamp, or closing Hurdling Cats in it, nothing arrives.
 - A click opens the chat. Some desktops, such as GNOME on Wayland, may only say that Basecamp is ready instead of showing it.
@@ -90,6 +90,12 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
 - **Files are sent as they are**, with all that is in them, such as the author of a document. Only pictures are made anew,
   without the place and the camera.
 - Recording and playing need PipeWire or PulseAudio, which Fedora and most other desktops have.
+- **Editing, deleting and disappearing messages only work with people who use Hurdling Cats**, and are a request, not a
+  guarantee. Everybody's app is asked to follow. Someone may have seen or copied the message before, and somebody whose app is
+  off keeps it until they are back. You can edit and delete your own messages only. Whoever gets an edit or a deletion can
+  tell that there was one.
+- **Messages that disappear** go from each person's computer the chosen time after that person read them, and from yours that
+  time after you sent them. Anybody in the chat can change the time, for new messages.
 - Both people must be on the same network. This app starts on `logos.dev`; the stock Chat app defaults to
   `logos.test`.
 - Hurdling Cats uses [φ Chat Module](https://github.com/marclawclaw/logos-chat-module), our fork of Logos' own, with an

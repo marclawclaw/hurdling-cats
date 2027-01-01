@@ -37,6 +37,7 @@ pub fn window(messages: &[Message], held: usize, my_address: &str) -> hc::Window
                 sent: m.from_self.then_some(if m.delivered { hc::Sent::Delivered } else { hc::Sent::HandedOff }),
                 thread: None,
                 can: vec![],
+                disappears: None,
             }
         })
         .collect();

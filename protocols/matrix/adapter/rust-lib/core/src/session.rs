@@ -715,6 +715,7 @@ impl Session {
                 sent: me.then_some(Sent::Accepted),
                 thread: None,
                 can: vec![],
+                disappears: None,
             });
         }
         if messages.is_empty() {
@@ -1142,6 +1143,7 @@ impl Session {
                 }
                 self.remote(async { room.kick_user(&user, None).await.map_err(refused) })
             }
+            Change::SetDisappearing { .. } => Err(impossible("Messages can't be made to disappear here.")),
         }
     }
 
@@ -1859,6 +1861,7 @@ impl Session {
                 leaving: Leaving::Gone,
                 changing: vec![],
                 text_only: false,
+                disappearing: None,
                 state,
                 invites: if joined && !direct && !room.is_tombstoned() && may_invite { Invites::Addresses } else { Invites::None },
             },
