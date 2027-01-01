@@ -6,7 +6,7 @@
 #[path = "judge.rs"]
 mod judge;
 
-const EVENTS: [&str; 9] = [
+const EVENTS: [&str; 13] = [
     "a message arrives",
     "a message arrives in the same millisecond as the last one",
     "a message arrives after the computer's clock was set back",
@@ -16,6 +16,10 @@ const EVENTS: [&str; 9] = [
     "you send a message",
     "a message arrives while yours is on its way, just before the adapter hears that you read what was shown",
     "Logos Chat restarts",
+    "the oldest message disappears",
+    "the newest message disappears",
+    "the newest message is deleted by who wrote it",
+    "the newest message is edited by who wrote it",
 ];
 
 struct Case {
@@ -39,8 +43,22 @@ struct Batch {
 fn has(fake: &Fake, peer: &str) -> (Vec<(String, u64)>, bool) {
     let held = fake.held.lock().unwrap();
     let theirs: Vec<_> = held.convs.iter().filter(|(c, _)| c.peer.as_deref() == Some(peer)).collect();
-    let all = theirs.iter().flat_map(|(_, messages)| messages).map(|m| (m.content.clone(), m.timestamp_ms)).collect();
+    let all = theirs.iter().flat_map(|(_, messages)| messages).map(|m| {
+        (if m.deleted { "deleted".into() } else { m.content.clone() }, m.timestamp_ms)
+    }).collect();
     (all, theirs.iter().any(|(c, _)| !c.history_only))
+}
+
+/// Changes the oldest or the newest message with somebody, or takes it away. Answers in which chat it is and what it said.
+fn changes(fake: &Fake, peer: &str, oldest: bool, change: impl FnOnce(&mut Vec<Message>, usize)) -> Option<(String, String)> {
+    let mut held = fake.held.lock().unwrap();
+    let mut theirs = held.convs.iter_mut().filter(|(c, all)| c.peer.as_deref() == Some(peer) && !all.is_empty());
+    let (c, all) = if oldest { theirs.next() } else { theirs.last() }?;
+    let at = if oldest { 0 } else { all.len() - 1 };
+    let said = all[at].content.split(' ').next().unwrap().to_string();
+    change(all, at);
+    (c.message_count, c.last_activity_ms) = (all.len() as u64, all.last().map_or(0, |m| m.timestamp_ms));
+    Some((c.id.clone(), said))
 }
 
 /// Somebody writes, in a new chat if Logos Chat ended the last one.
@@ -90,6 +108,7 @@ impl Batch {
                 let said = messages.iter().any(|m| matches!(m.body, Body::Notice(_)));
                 let mut shown: Vec<_> = messages.into_iter().filter(|m| !matches!(m.body, Body::Notice(_))).map(|m| match m.body {
                     Body::Text { plain, .. } if m.sent != Some(Sent::Queued) => (plain, m.timestamp_ms),
+                    Body::Deleted => ("deleted".into(), m.timestamp_ms),
                     other => (format!("{other:?}"), 0),
                 }).collect();
                 shown.sort();
@@ -112,7 +131,7 @@ impl Batch {
         let a = self.adapter.take().unwrap();
         // Ours that are on their way while something arrives.
         self.fake.hang.store(true, Ordering::Relaxed);
-        let (fake, mut late) = (self.fake.clone(), Vec::new());
+        let (fake, mut late, mut told) = (self.fake.clone(), Vec::new(), Vec::new());
         for c in self.cases.iter_mut().filter(|c| !c.skipped) {
             let event = c.order[at];
             let news = |c: &mut Case, when: u64| {
@@ -157,11 +176,27 @@ impl Batch {
                     let mut held = self.fake.held.lock().unwrap();
                     held.convs.iter_mut().filter(|(v, _)| v.peer.as_ref() == Some(&c.peer)).for_each(|(v, _)| v.history_only = true);
                 }
+                (9..=12, Some(_), _) => {
+                    let (chat, said) = changes(&fake, &c.peer, event == 9, |all, at| match event {
+                        9 | 10 => drop(all.remove(at)),
+                        11 => (all[at].deleted, all[at].content) = (true, String::new()),
+                        _ if all[at].deleted => {}
+                        _ => all[at].content += " edited",
+                    })
+                    .unwrap();
+                    if event < 12 {
+                        c.person.gone(&said);
+                    }
+                    told.push((chat, event < 11));
+                }
                 _ => c.skipped = true,
             }
         }
         std::thread::sleep(Duration::from_millis(3));
         self.fake.hang.store(false, Ordering::Relaxed);
+        for (chat, disappeared) in told {
+            if disappeared { a.disappeared(&chat) } else { a.changed(Some(&chat)) }
+        }
         self.adapter = Some(a);
         self.settle();
         for (id, key) in late {
@@ -181,7 +216,9 @@ fn read_only_by_the_person() {
     let mut work = Vec::new();
     // The adapter restarts after the step `restart`, or at the last one not at all.
     for restart in 1..=length {
-        for orders in judge::orders(EVENTS.len(), length).collect::<Vec<_>>().chunks(64) {
+        // One change to a message in each, or it takes several minutes.
+        let few = |order: &Vec<usize>| order.iter().filter(|e| **e >= 9).count() < 2;
+        for orders in judge::orders(EVENTS.len(), length).filter(few).collect::<Vec<_>>().chunks(64) {
             work.push((restart, orders.to_vec()));
         }
     }

@@ -2,7 +2,7 @@
 
 use base64::prelude::{Engine, BASE64_STANDARD};
 use hurdling_cats_interface::contract::*;
-use hurdling_cats_interface::{conformance, Body, Can, Older, Sent};
+use hurdling_cats_interface::{conformance, Body, Can, Disappears, Older, Sent};
 use hurdling_cats_logos::chat::{self, Account as Ours, Chat, Conversation as Convo, Fail, Message, Out, Progress, Reaction, Typed};
 use hurdling_cats_logos::{Adapter, Events, Hiding, Waits};
 use std::collections::HashMap;
@@ -41,6 +41,10 @@ struct Held {
     /// How many chats were started with somebody.
     opened: u64,
     next: u64,
+    /// How many texts were recorded.
+    texts: i64,
+    /// The messages that were said to be read.
+    begun: Vec<String>,
 }
 
 #[derive(Default)]
@@ -103,6 +107,8 @@ impl Fake {
 
     fn push(&self, id: &str, m: Message) {
         let mut held = self.held.lock().unwrap();
+        held.texts += 1;
+        let m = Message { seq: held.texts, ..m };
         let (c, messages) = held.convs.iter_mut().find(|(c, _)| c.id == id).unwrap();
         c.message_count += 1;
         c.last_activity_ms = m.timestamp_ms;
@@ -113,6 +119,21 @@ impl Fake {
         let mut held = self.held.lock().unwrap();
         let (c, messages) = held.convs.iter_mut().find(|(c, _)| c.id == id).unwrap();
         change(c, messages)
+    }
+
+    fn with_text(&self, id: &str, message: &str, change: impl FnOnce(&mut Message)) {
+        self.with(id, |_, all| change(all.iter_mut().find(|m| m.message_id.as_deref() == Some(message)).unwrap()));
+    }
+
+    /// Erases what has had its time, or all that has one.
+    fn sweep(&self, id: &str, all: bool) {
+        let now = self.now();
+        let stays = |d: &Option<Disappears>| d.is_none_or(|d| !all && d.at_ms.is_none_or(|at| at > now));
+        self.with(id, |c, messages| {
+            messages.retain(|m| stays(&m.disappears));
+            (c.message_count, c.last_activity_ms) = (messages.len() as u64, messages.last().map_or(0, |m| m.timestamp_ms));
+        });
+        self.typed.lock().unwrap().retain(|(c, m)| c != id || stays(&m.disappears));
     }
 
     /// Makes the changes that were taken.
@@ -129,6 +150,7 @@ impl Fake {
                     roster.iter_mut().filter(|m| m.address == address).for_each(|m| m.admin = role == Role::Admin);
                 }
                 Some(Change::Remove { address }) => held.rosters.get_mut(&id).unwrap().retain(|m| m.address != address),
+                Some(Change::SetDisappearing { after_s }) => c.disappear_after_s = after_s,
             }
         }
     }
@@ -153,7 +175,7 @@ impl Fake {
 
     fn record(&self, id: &str, m: Typed) {
         let mut typed = self.typed.lock().unwrap();
-        let seq = typed.len() as i64 + 1;
+        let seq = typed.last().map_or(0, |(_, m)| m.seq) + 1;
         typed.push((id.into(), Typed { seq, message_id: m.message_id.clone().or(Some(format!("t{seq}"))), ..m }));
     }
 
@@ -360,6 +382,43 @@ impl Chat for Fake {
         };
         if !self.with_typed(message, |m| set(&mut m.reactions)) {
             self.with(id, |_, all| set(&mut all.iter_mut().find(|m| m.message_id.as_deref() == Some(message)).unwrap().reactions));
+        }
+        Ok(())
+    }
+    fn edit(&self, id: &str, message: &str, text: &str) -> chat::Result<()> {
+        self.stall();
+        if self.refuse.load(Ordering::Relaxed) {
+            return Err(Fail::Refused("no".into()));
+        }
+        let progress = if self.no_route.load(Ordering::Relaxed) { Progress::Failed } else { Progress::Sent };
+        self.with_text(id, message, |m| (m.content, m.edited, m.progress) = (text.into(), true, progress));
+        Ok(())
+    }
+    fn delete_messages(&self, id: &str, messages: &[String]) -> chat::Result<()> {
+        self.stall();
+        if self.refuse.load(Ordering::Relaxed) {
+            return Err(Fail::Refused("no".into()));
+        }
+        let (first, also) = messages.split_first().unwrap();
+        let empty = |m: &mut Typed| (m.payload_base64, m.deleted, m.reply_to, m.reactions) = (String::new(), true, None, vec![]);
+        if !self.with_typed(first, empty) {
+            self.with_text(id, first, |m| (m.content, m.deleted, m.reply_to, m.reactions) = (String::new(), true, None, vec![]));
+        }
+        self.typed.lock().unwrap().retain(|(_, m)| !also.contains(m.message_id.as_ref().unwrap()));
+        Ok(())
+    }
+    fn mark_read(&self, id: &str, messages: &[String]) -> chat::Result<()> {
+        let now = self.now();
+        let begin = |d: &mut Option<Disappears>| {
+            if let Some(d) = d {
+                d.at_ms = d.at_ms.or(Some(now + u64::from(d.after_s) * 1000));
+            }
+        };
+        for message in messages {
+            self.held.lock().unwrap().begun.push(message.clone());
+            if !self.with_typed(message, |m| begin(&mut m.disappears)) {
+                self.with_text(id, message, |m| begin(&mut m.disappears));
+            }
         }
         Ok(())
     }
@@ -1905,5 +1964,186 @@ fn what_was_written_before_what_was_read_and_came_after_it_is_new() {
     assert_eq!(find(&a, DIRECT).unread, 2);
     let key = a.window(ME, DIRECT, None, 1).unwrap().messages.remove(0).key;
     a.act(ME, DIRECT, Action::MarkRead { key }).unwrap();
+    assert_eq!(find(&a, DIRECT).unread, 0);
+}
+
+fn act_on(a: &Adapter, action: Action) {
+    a.act(ME, DIRECT, action).unwrap();
+}
+
+fn read_up_to_the_end(a: &Adapter) {
+    let last = a.window(ME, DIRECT, None, 200).unwrap().messages.pop().unwrap().key;
+    act_on(a, Action::MarkRead { key: last });
+}
+
+#[test]
+fn a_message_of_ours_is_edited_and_deleted() {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir("revise"));
+    fake.receive("direct", "theirs", fake.now());
+    a.changed(Some("direct"));
+    let key = a.act(ME, DIRECT, say(&a, "helo", "r1")).unwrap().unwrap();
+    until("handed off", || sent(&a, DIRECT, &key) == Sent::HandedOff && message(&a, DIRECT, &key).can.contains(&Can::Edit));
+    let theirs = a.window(ME, DIRECT, None, 200).unwrap().messages.remove(0);
+    assert!(!theirs.can.contains(&Can::Edit) && !theirs.can.contains(&Can::Delete));
+    assert!(a.act(ME, DIRECT, Action::Delete { key: theirs.key }).is_err());
+
+    // It shows at once, though chat_module is stuck.
+    fake.hang.store(true, Ordering::Relaxed);
+    act_on(&a, Action::Edit { key: key.clone(), text: "hello".into() });
+    let m = message(&a, DIRECT, &key);
+    assert_eq!((m.body, m.edited, m.sent, m.can), (Body::text("hello"), true, Some(Sent::Queued), vec![]));
+    fake.hang.store(false, Ordering::Relaxed);
+    until("edited", || message(&a, DIRECT, &key).sent == Some(Sent::HandedOff));
+    assert_eq!(shown(&a, DIRECT), ["theirs", "hello"]);
+
+    // What is refused is as it was, and is said.
+    fake.refuse.store(true, Ordering::Relaxed);
+    act_on(&a, Action::Delete { key: key.clone() });
+    until("refused", || shown(&a, DIRECT) == ["theirs", "hello", "[unrevised]"]);
+    fake.refuse.store(false, Ordering::Relaxed);
+    act_on(&a, Action::Delete { key: key.clone() });
+    until("deleted", || message(&a, DIRECT, &key).sent == Some(Sent::HandedOff));
+    let m = message(&a, DIRECT, &key);
+    assert_eq!((m.body, m.can), (Body::Deleted, vec![]));
+    assert_eq!(a.act(ME, DIRECT, say(&a, "helo", "r1")).unwrap().unwrap(), key, "it isn't sent once more");
+    assert_eq!(fake.held.lock().unwrap().convs[0].1.len(), 2);
+}
+
+#[test]
+fn an_edit_that_found_no_way_is_sent_again() {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir("revise-again"));
+    let key = a.act(ME, DIRECT, say(&a, "helo", "r1")).unwrap().unwrap();
+    until("can", || message(&a, DIRECT, &key).can.contains(&Can::Edit));
+    fake.no_route.store(true, Ordering::Relaxed);
+    act_on(&a, Action::Edit { key: key.clone(), text: "hello".into() });
+    until("failed", || message(&a, DIRECT, &key).sent == Some(Sent::Failed { retry: true }));
+    assert_eq!(message(&a, DIRECT, &key).body, Body::text("hello"));
+    fake.no_route.store(false, Ordering::Relaxed);
+    act_on(&a, Action::Retry { key: key.clone() });
+    until("sent", || message(&a, DIRECT, &key).sent == Some(Sent::HandedOff));
+}
+
+#[test]
+fn a_picture_is_deleted() {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir("revise-picture"));
+    let key = a.act(ME, DIRECT, picture(&a, 20_000, "look", "r")).unwrap().unwrap();
+    until("can", || message(&a, DIRECT, &key).can.contains(&Can::Delete));
+    assert!(!message(&a, DIRECT, &key).can.contains(&Can::Edit));
+    assert!(fake.typed.lock().unwrap().len() > 1);
+    act_on(&a, Action::Delete { key: key.clone() });
+    until("deleted", || message(&a, DIRECT, &key).sent == Some(Sent::HandedOff));
+    assert_eq!(message(&a, DIRECT, &key).body, Body::Deleted);
+    assert_eq!(a.window(ME, DIRECT, None, 200).unwrap().messages.len(), 1);
+    assert_eq!(fake.typed.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_message_disappears_some_time_after_it_was_read() {
+    let fake = fake();
+    let (a, heard) = open(&fake, &dir("disappearing"));
+    until("listed", || find(&a, DIRECT).disappearing.is_some_and(|d| d.can_set && d.after_s == 0));
+    fake.receive("direct", "stays", fake.now());
+    a.changed(Some("direct"));
+    until("stays", || shown(&a, DIRECT) == ["stays"]);
+    read_up_to_the_end(&a);
+    a.manage(ME, DIRECT, Change::SetDisappearing { after_s: 2 }).unwrap();
+    until("set", || find(&a, DIRECT).disappearing.is_some_and(|d| d.after_s == 2));
+
+    let timed = Some(Disappears { after_s: 2, at_ms: None });
+    for text in ["one", "two"] {
+        fake.receive("direct", text, fake.now());
+        fake.with("direct", |_, all| {
+            let m = all.last_mut().unwrap();
+            (m.message_id, m.disappears) = (Some(text.into()), timed);
+        });
+        a.changed(Some("direct"));
+    }
+    until("arrived", || shown(&a, DIRECT) == ["stays", "one", "two"]);
+    assert_eq!(find(&a, DIRECT).unread, 2);
+    assert_eq!(fake.held.lock().unwrap().begun, Vec::<String>::new(), "nobody has read them");
+    let one = a.window(ME, DIRECT, None, 200).unwrap().messages.remove(1).key;
+    act_on(&a, Action::MarkRead { key: one.clone() });
+    until("begun", || message(&a, DIRECT, &one).disappears.is_some_and(|d| d.at_ms.is_some()));
+    assert_eq!(fake.held.lock().unwrap().begun.len(), 1);
+    assert_eq!(find(&a, DIRECT).unread, 1);
+
+    // It is gone at its time, whether chat_module has erased it or not. The other waits for who reads it.
+    until("disappeared", || shown(&a, DIRECT) == ["stays", "two"]);
+    fake.sweep("direct", false);
+    std::thread::sleep(Duration::from_millis(100));
+    heard.0.lock().unwrap().clear();
+    a.disappeared("direct");
+    assert!(heard.0.lock().unwrap().contains(&format!("changed {DIRECT}")), "the UI asks again");
+    until("read anew", || shown(&a, DIRECT) == ["stays", "two"]);
+    assert_eq!(find(&a, DIRECT).unread, 1);
+}
+
+#[test]
+fn what_we_sent_disappears_and_stays_away() {
+    let (fake, dir) = (fake(), dir("disappearing-own"));
+    let (a, _) = open(&fake, &dir);
+    fake.receive("direct", "stays", fake.now());
+    let text = a.act(ME, DIRECT, say(&a, "secret", "r1")).unwrap().unwrap();
+    let image = a.act(ME, DIRECT, picture(&a, 20_000, "look", "r2")).unwrap().unwrap();
+    until("sent", || [&text, &image].iter().all(|key| message(&a, DIRECT, key).sent == Some(Sent::HandedOff)));
+    let soon = Some(Disappears { after_s: 1, at_ms: Some(fake.now() + 1000) });
+    fake.with("direct", |_, all| all[1].disappears = soon);
+    fake.typed.lock().unwrap().iter_mut().for_each(|(_, m)| m.disappears = soon);
+    a.disappeared("direct");
+    drop(a);
+    let (a, _) = open(&fake, &dir);
+    until("gone", || shown(&a, DIRECT) == ["stays"]);
+    fake.sweep("direct", true);
+    a.disappeared("direct");
+    fake.receive("direct", "later", fake.now());
+    a.changed(Some("direct"));
+    until("later", || shown(&a, DIRECT) == ["stays", "later"]);
+}
+
+#[test]
+fn the_outbox_forgets_what_disappeared() {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir("disappearing-outbox"));
+    let text = a.act(ME, DIRECT, say(&a, "secret", "r1")).unwrap().unwrap();
+    let image = a.act(ME, DIRECT, picture(&a, 20_000, "look", "r2")).unwrap().unwrap();
+    until("sent", || [&text, &image].iter().all(|key| message(&a, DIRECT, key).sent == Some(Sent::HandedOff)));
+    let soon = Some(Disappears { after_s: 1, at_ms: Some(fake.now() + 300) });
+    fake.with("direct", |_, all| all.iter_mut().for_each(|m| m.disappears = soon));
+    fake.typed.lock().unwrap().iter_mut().for_each(|(_, m)| m.disappears = soon);
+    for m in fake.typed.lock().unwrap().clone() {
+        a.message_changed("direct", &m.1.message_id.unwrap());
+    }
+    until("gone", || shown(&a, DIRECT).is_empty());
+    fake.sweep("direct", true);
+    a.disappeared("direct");
+    fake.receive("direct", "later", fake.now());
+    a.changed(Some("direct"));
+    until("later", || shown(&a, DIRECT) == ["later"]);
+}
+
+#[test]
+fn who_chose_a_time_is_said() {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir("disappearing-said"));
+    for (seconds, from_self) in [(3600, false), (0, true)] {
+        let choice = Typed {
+            from_self,
+            sender: (!from_self).then(|| BOB.to_string()),
+            timestamp_ms: fake.now(),
+            content_type: "text/x-disappearing".into(),
+            payload_base64: BASE64_STANDARD.encode(format!(r#"{{"seconds":{seconds},"at":1}}"#)),
+            progress: Progress::Sent,
+            ..Default::default()
+        };
+        fake.record("direct", choice);
+    }
+    a.changed(Some("direct"));
+    let said = || a.window(ME, DIRECT, None, 200).unwrap().messages.into_iter().map(|m| format!("{:?}", m.body)).collect::<Vec<_>>();
+    until("said", || said().len() == 2);
+    assert!(said()[0].contains("Bob set new messages to disappear 1 hour after they're read."), "{:?}", said());
+    assert!(said()[1].contains("You turned off disappearing messages."));
     assert_eq!(find(&a, DIRECT).unread, 0);
 }

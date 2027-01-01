@@ -278,6 +278,10 @@ that differs; "Address" in full, wrapped, in a `LogosCopyableText` (direct only)
 `LogosListRow` with `LogosSwitch` for "Pinned" and "Muted"; "Members (24)", or "Who was here (24)" once it is over, with a filter field from 20 up, and per member a menu: Message, Name this person…,
 Verify this person… (or Remove the Verified mark), Copy address; "Invite people…" beside "Members" unless the chat's `invites` is `none`; last "Leave…" or "Delete chat…".
 
+"Disappearing messages", a `LogosListRow` with a `LogosComboBox`, where the chat's `disappearing` says that we may set it: Off, 30 seconds, 5 minutes, 1 hour, 8 hours,
+1 day, 1 week, 4 weeks, and what somebody else chose elsewhere. While it is on, line 2 of the header has a clock and how long, right after the security, and Message info says when a
+message disappears.
+
 **Running a group**, in Details. Everything here is shown only where the adapter offers it, in the conversation's `can` or the member's `can`, so most members
 see none of it.
 - "Rename for everyone", a link under "Rename for me", turns into a field with the group's own name, "Save" and "Cancel". Enter saves, Esc cancels. What was

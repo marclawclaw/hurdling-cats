@@ -138,7 +138,7 @@ list, and any of it across module boundaries.
 | Read | `accounts`, `conversations`, `window(conversation, before, limit)`, `members`, `spaces`, `threads`. `image(conversation, key)` fetches a picture |
 | Write | `act`: send, with a picture or not, retry, edit, delete, react, start a thread, mark read or unread |
 | Start | `open_chat(address)`, `accept_invite`, `leave`, `create_group(name)`, `invite(conversation, addresses)`, `invite_link(conversation)`. A conversation says in `invites` which of the two it takes, if any, and an account in `new_groups` what a group it makes will take: addresses in Logos Chat and Matrix, a link in Freenet, when it is there |
-| Run a group | `manage(conversation, change)`: rename, who may invite, make or unmake an admin, remove somebody. What is possible now is in the `can` of the conversation and of each member, and a conversation says in `leaving` what `leave` does to it. So far the mock has all of it and Matrix all but reading a group after leaving it; the others offer none |
+| Run a group | `manage(conversation, change)`: rename, who may invite, make or unmake an admin, remove somebody, how long new messages stay (also in a direct chat). What is possible now is in the `can` of the conversation and of each member, and a conversation says in `leaving` what `leave` does to it. So far the mock has all of it and Matrix all but reading a group after leaving it; the others offer none |
 | Events | `changed(conversation)`, `conversations_changed(account)`, `accounts_changed`. What needs attention is part of an account's state |
 
 - **Events carry no content.** The signer manager's source notes that the event plane is
@@ -184,7 +184,11 @@ Thin translation, but these behaviours shape it:
 - **Several identities**, also throwaway ones, in one module. They share one network node, so they can be linked.
 - **Hiding where one writes from** is one setting for all of them, because there is one node. Nothing is sent while it
   can't be honoured.
-- **Small pictures only**, and no edits. A message over about 3 KB doesn't fit Logos' mixnet and goes
+- **Edits, deletions and disappearing messages are our own additions**, as typed messages that point at the message they change, and an optional
+  timer in the message envelope. Logos has neither. The module keeps only what its author sent about a message, the latest
+  edit wins, and a deletion is final. What an edited or deleted message says of its delivery is about the change.
+  A message with a timer is erased by the module, not by the adapter, which tells it what was read.
+- **Small pictures only.** A message over about 3 KB doesn't fit Logos' mixnet and goes
   outside it, which shows the other servers more about who sends. So a picture is made to fit 40 KB and sent in up to
   35 pieces of 1,200 bytes, with the piece format of LIP 243 ([nim-segmentation](https://github.com/logos-messaging/nim-segmentation)) in
   our fork's typed messages (`core/src/pieces.rs`). This is our own addition. A picture with a lost piece says how many came. There are no spare pieces yet: add them if

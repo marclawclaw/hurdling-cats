@@ -1,6 +1,7 @@
 //! What the adapter asks of chat_module, as the .lidl of our fork, phi_chat_module, declares it.
 
 use hurdling_cats_interface::contract::{Change, Inviters};
+use hurdling_cats_interface::Disappears;
 
 /// Why a call to chat_module failed.
 #[derive(Clone, Debug)]
@@ -67,6 +68,8 @@ pub struct Conversation {
     pub inviters: Option<Inviters>,
     /// Set once we are no longer in the group.
     pub out: Option<Out>,
+    /// For messages sent from now on, in seconds. 0 if they stay for good.
+    pub disappear_after_s: u32,
 }
 
 /// How far a message of ours went.
@@ -88,6 +91,8 @@ pub struct Reaction {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Message {
+    /// Grows with each that chat_module records for an identity, and is not that of a `Typed`.
+    pub seq: i64,
     pub from_self: bool,
     pub content: String,
     pub timestamp_ms: u64,
@@ -98,6 +103,11 @@ pub struct Message {
     /// The `message_id` that it answers.
     pub reply_to: Option<String>,
     pub reactions: Vec<Reaction>,
+    pub edited: bool,
+    /// Its author deleted it, so nothing else is left of it. If that is us, `progress` is that of the deletion, as it is that
+    /// of our edit for an edited one.
+    pub deleted: bool,
+    pub disappears: Option<Disappears>,
 }
 
 /// A message that isn't text. chat_module keeps them apart from `Message`s and from a conversation's counts.
@@ -114,6 +124,8 @@ pub struct Typed {
     pub progress: Progress,
     pub reply_to: Option<String>,
     pub reactions: Vec<Reaction>,
+    pub deleted: bool,
+    pub disappears: Option<Disappears>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -147,6 +159,11 @@ pub trait Chat: Send + Sync + 'static {
     fn send_typed(&self, conversation: &str, content_type: &str, payload_base64: &str, reply_to: Option<&str>) -> Result<()>;
     /// Some of those after `after`, oldest first. None if there are no more.
     fn typed(&self, conversation: &str, after: i64) -> Result<Vec<Typed>>;
+    fn edit(&self, conversation: &str, message: &str, text: &str) -> Result<()>;
+    /// Deletes messages of ours for everybody. The first stays, as deleted, and the others are gone.
+    fn delete_messages(&self, conversation: &str, messages: &[String]) -> Result<()>;
+    /// The person has read these, so the time of those that disappear begins.
+    fn mark_read(&self, conversation: &str, messages: &[String]) -> Result<()>;
     /// Sends a message that failed once more, under the id it has.
     fn resend(&self, conversation: &str, message: &str) -> Result<()>;
     fn react(&self, conversation: &str, message: &str, emoji: &str, on: bool) -> Result<()>;

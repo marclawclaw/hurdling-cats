@@ -18,7 +18,7 @@ use std::hash::{BuildHasher, Hasher, RandomState};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The contract's version. While it is 0.x, hub and adapter must agree on the first two numbers.
-pub const VERSION: &str = "0.7.0";
+pub const VERSION: &str = "0.7.1";
 
 /// The most messages one window holds. A larger `limit` is treated as this.
 pub const MAX_WINDOW: u32 = 200;
@@ -72,8 +72,8 @@ pub trait Provider: Send + Sync {
     /// Also how an invite is declined, and how what is kept of an `Ended` conversation is deleted. What it does to any other
     /// is `Conversation::leaving`.
     fn leave(&self, account: &str, conversation: &str) -> Result<()>;
-    /// Changes how a group is run, which may take a minute too. `NotPossible` unless `Conversation::can` or the member's `can`
-    /// offers it, `NotFound` for somebody who isn't a member, and `Invalid` for a blank name. Success means that the protocol
+    /// Changes how a group is run, which may take a minute too. `NotPossible` unless `Conversation::can`, its `disappearing` or
+    /// the member's `can` offers it, `NotFound` for somebody who isn't a member, and `Invalid` for a blank name. Success means that the protocol
     /// took it: `changed` follows once it shows. Asking for what is so already succeeds.
     fn manage(&self, account: &str, conversation: &str, _change: Change) -> Result<()> {
         // `NotFound` if there is no such conversation.
@@ -188,6 +188,19 @@ pub struct Conversation {
     /// The app at the other end shows nothing but text, so `Send` takes no image here, whatever `Account::sends_images` says.
     #[serde(default)]
     pub text_only: bool,
+    /// `None` where messages here can't be made to disappear. Came after 0.7.0.
+    #[serde(default)]
+    pub disappearing: Option<Disappearing>,
+}
+
+/// How long messages in a conversation stay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Disappearing {
+    /// In seconds, counted for everybody from when they read a message, and for one of ours from when it was sent. 0 if they
+    /// stay for good. Says nothing of messages that are there already: each has its own `Message::disappears`.
+    pub after_s: u32,
+    /// Whether we may choose another with `Change::SetDisappearing`, also in a direct chat. Any time will do.
+    pub can_set: bool,
 }
 
 /// What `leave` does to a conversation that isn't an invitation and hasn't ended.
@@ -349,14 +362,27 @@ pub enum Action {
     },
 }
 
-/// What `manage` changes, for everybody in the group.
+/// What `manage` changes, for everybody in the conversation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Change {
-    Rename { name: String },
-    SetInviters { who: Inviters },
-    SetRole { address: String, role: Role },
-    Remove { address: String },
+    Rename {
+        name: String,
+    },
+    SetInviters {
+        who: Inviters,
+    },
+    SetRole {
+        address: String,
+        role: Role,
+    },
+    Remove {
+        address: String,
+    },
+    /// `Disappearing::after_s`, for messages sent from now on.
+    SetDisappearing {
+        after_s: u32,
+    },
 }
 
 /// A picture to send. The hub made it: upright, without what the file said of the place and the camera.

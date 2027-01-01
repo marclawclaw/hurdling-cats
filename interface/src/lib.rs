@@ -52,6 +52,17 @@ pub struct Message {
     pub thread: Option<Thread>,
     /// What this account can do to this message now.
     pub can: Vec<Can>,
+    /// Set if it goes by itself. The adapter then takes it out of the conversation. Came after 0.7.0.
+    #[serde(default)]
+    pub disappears: Option<Disappears>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Disappears {
+    /// In seconds, from when it was read, or sent if it is ours.
+    pub after_s: u32,
+    /// `None` until that time has started.
+    pub at_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -193,6 +193,32 @@ ListView {
                     }
                 }
             }
+            LogosListRow {
+                id: disappearingRow
+                objectName: "disappearingRow"
+                readonly property var offer: root.chat.disappearing || null
+                readonly property var chosen: root.listed ? root.store.changing(root.listed.place, "set_disappearing")[0] : undefined
+                readonly property int seconds: chosen ? chosen.after_s : offer ? offer.after_s : 0
+                readonly property var choices: Logic.spans(seconds)
+                visible: !!offer && offer.can_set
+                Layout.fillWidth: true
+                title: "Disappearing messages"
+                subtitle: chosen ? "Changing…" : seconds ? "New messages go for everyone, this long after they're read" : ""
+                accessory: LogosComboBox {
+                    objectName: "disappearing"
+                    // Narrower than its like above, for the longer title.
+                    implicitWidth: 120
+                    enabled: !disappearingRow.chosen
+                    model: disappearingRow.choices.map(function (s) { return s ? Logic.span(s) : "Off" })
+                    currentIndex: disappearingRow.choices.indexOf(disappearingRow.seconds)
+                    Accessible.name: disappearingRow.title
+                    onActivated: function (index) {
+                        var seconds = disappearingRow.choices[index]
+                        if (seconds !== disappearingRow.seconds)
+                            root.store.manage(root.listed.place, { type: "set_disappearing", after_s: seconds }, "Couldn't change how long messages stay")
+                    }
+                }
+            }
         }
 
         RowLayout {

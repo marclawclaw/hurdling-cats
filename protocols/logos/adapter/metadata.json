@@ -9,7 +9,7 @@
   "category": "chat",
   "description": "Logos Chat for Hurdling Cats",
   "main": "hurdling_cats_logos_module_plugin",
-  "dependencies": [{ "name": "phi_chat_module", "version": "0.4.1" }],
+  "dependencies": [{ "name": "phi_chat_module", "version": "0.5.0" }],
   "codegen": { "rust": { "crate": "rust-lib" }, "lidl": "module.lidl" },
   "nix": {
     "packages": { "build": [], "runtime": [] },

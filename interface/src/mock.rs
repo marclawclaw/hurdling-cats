@@ -90,6 +90,7 @@ struct Conv {
     role: Role,
     admins: Vec<String>,
     inviters: Inviters,
+    after_s: u32,
     rows: Vec<Row>,
     unread: u32,
     mentions: u32,
@@ -320,6 +321,7 @@ impl State {
                 activity_ms: t.rows.last().map_or(0, |r| r.timestamp_ms),
             }),
             can: can(c, r),
+            disappears: None,
         }
     }
 
@@ -352,6 +354,17 @@ impl State {
     }
 
     fn manage(&mut self, at: usize, change: Change) -> Result<()> {
+        if let Change::SetDisappearing { after_s } = change {
+            let c = &mut self.conversations[at];
+            if c.state != ConversationState::Joined {
+                return Err(not_possible());
+            }
+            if std::mem::replace(&mut c.after_s, after_s) != after_s {
+                let did = if after_s == 0 { "turned off disappearing messages" } else { "made new messages disappear" };
+                self.notice(at, None, did);
+            }
+            return Ok(());
+        }
         let c = &self.conversations[at];
         if !c.ours() {
             return Err(not_possible());
@@ -378,6 +391,7 @@ impl State {
                 (did.replace("{}", &called(address)), c.role_of(address) != *role)
             }
             Change::Remove { address } => (format!("removed {}", called(address)), true),
+            Change::SetDisappearing { .. } => return Err(not_possible()),
         };
         let c = &mut self.conversations[at];
         match change {
@@ -393,6 +407,7 @@ impl State {
                 c.admins.retain(|a| *a != address);
                 c.others.retain(|(a, _)| *a != address);
             }
+            Change::SetDisappearing { .. } => {}
         }
         if new {
             self.notice(at, None, &did);
@@ -617,6 +632,7 @@ impl Provider for Mock {
                 leaving: if c.kind == Kind::Group { Leaving::Kept } else { Leaving::Gone },
                 changing: Vec::new(),
                 text_only: false,
+                disappearing: (c.state == ConversationState::Joined).then_some(Disappearing { after_s: c.after_s, can_set: true }),
             })
             .collect())
     }
@@ -830,6 +846,7 @@ fn conv(id: &str, name: &str, kind: Kind, state: ConversationState, others: Vec<
         role: Role::Member,
         admins: Vec::new(),
         inviters: Inviters::Everyone,
+        after_s: 0,
         rows: Vec::new(),
         unread: 0,
         mentions: 0,

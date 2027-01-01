@@ -418,6 +418,7 @@ impl<N: Node> Provider for Adapter<N> {
                 leaving: Leaving::Forgotten,
                 changing: vec![],
                 text_only: false,
+                disappearing: None,
                 state,
                 security: if room.private() { "Private room, end-to-end encrypted" } else { "Public room, anyone can read it" }.into(),
                 unread: summary.unread,
@@ -472,6 +473,7 @@ impl<N: Node> Provider for Adapter<N> {
             sender: sender(&room, r.author, r.mine),
             timestamp_ms: millis(&r),
             can: if joined { can(&r, &room, &held) } else { vec![] },
+            disappears: None,
             // What a reply says of the message it answers is unproven, so it is not shown for one we never had.
             reply_to: quote.map(|to| Quote {
                 key: to.as_ref().map(|t| t.id.to_string()),

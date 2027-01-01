@@ -68,6 +68,12 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
   unencrypted.
 - **Pictures only work with people who use Hurdling Cats**, and arrive small, at most 40 KB, because that is what fits
   through Logos' mixnet. Logos' own Chat app can't show them, so none are sent to it.
+- **Editing, deleting and disappearing messages only work with people who use Hurdling Cats**, and are a request, not a
+  guarantee. Everybody's app is asked to follow. Someone may have seen or copied the message before, and somebody whose app is
+  off keeps it until they are back. You can edit and delete your own messages only. Whoever gets an edit or a deletion can
+  tell that there was one.
+- **Messages that disappear** go from each person's computer the chosen time after that person read them, and from yours that
+  time after you sent them. Anybody in the chat can change the time, for new messages.
 - Both people must be on the same network. This app starts on `logos.dev`; the stock Chat app defaults to
   `logos.test`.
 - Hurdling Cats uses [φ Chat Module](https://github.com/marclawclaw/logos-chat-module), our fork of Logos' own, with an

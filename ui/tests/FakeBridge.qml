@@ -123,6 +123,8 @@ QtObject {
                     c.name = change.name
                 else if (change.type === "set_inviters")
                     c.inviters = change.who
+                else if (change.type === "set_disappearing")
+                    c.disappearing = { after_s: change.after_s, can_set: true }
             })
             if (change.type === "remove")
                 memberList = memberList.filter(function (m) { return !about(m) })

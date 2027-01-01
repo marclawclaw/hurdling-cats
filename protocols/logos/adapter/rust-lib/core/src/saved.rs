@@ -16,7 +16,8 @@ pub struct Saved {
     pub hide: bool,
     /// When the adapter first ran: what arrived before counts as read.
     pub since: u64,
-    /// By conversation id, the time of the newest text seen. By the id and "/pictures", the `seq` of the newest picture.
+    /// By conversation id and "/texts", the `seq` of the newest text seen. By the id and "/pictures", that of the newest picture.
+    /// By the id alone, the time of the newest text, from before 0.8.0.
     pub read: BTreeMap<String, u64>,
 }
 

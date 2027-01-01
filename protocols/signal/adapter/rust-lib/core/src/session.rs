@@ -245,6 +245,7 @@ impl Session {
                     leaving: Leaving::None,
                     changing: vec![],
                     text_only: false,
+                    disappearing: None,
                     id,
                 })
             })
@@ -306,6 +307,7 @@ impl Session {
             sender: people.sender(&self.me, &row.name.author),
             timestamp_ms: row.at,
             can: if writable { can(&row) } else { vec![] },
+            disappears: None,
             reply_to: row.quote.map(|q| Quote {
                 sender: people.name(&q.name.author).or_else(|| Some(people.address(&self.me, &q.name.author))),
                 preview: held.as_ref().map(|r| translate::preview(&r.body)).or(q.text),

@@ -256,7 +256,7 @@ Item {
                     }
                     _reindex()
                     _nameNew()
-                    Object.keys(_changes).forEach(function (k) { _settle(k, ["rename", "set_inviters"]) })
+                    Object.keys(_changes).forEach(function (k) { _settle(k, ["rename", "set_inviters", "set_disappearing"]) })
                     done()
                 }
             }

@@ -36,7 +36,7 @@ ColumnLayout {
     property string reading: ""
     property int _reads: 0
     readonly property bool sendsImages: {
-        var listed = store.index.byKey[Logic.key(timeline.place)]
+        var listed = timeline.place ? store.index.byKey[Logic.key(timeline.place)] : null
         return !!account && account.sends_images && !(listed && listed.conversation.text_only)
     }
     readonly property bool sendable: editing !== "" ? field.text.trim() !== "" : reading === "" && (field.text.trim() !== "" || !!image)

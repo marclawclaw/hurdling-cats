@@ -109,6 +109,7 @@ where
             }),
             thread,
             can: can(ev, rights),
+            disappears: None,
         });
     }
     messages.reverse();

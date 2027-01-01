@@ -15,7 +15,7 @@ This is a set of tests with generated inputs, not a proof and not a model. No ve
 | Code | What it decides |
 |---|---|
 | `Timeline.qml`: `seen`, `unseen`, `markRead`, `paused`, `goTo`; `Store.qml`: `seen`, `markReadTo`, `markRead`, `_unmark`, `open`, `_attempt` | When the UI says `MarkRead` or takes the unread mark away, and up to which message |
-| Logos `adapter.rs`: `unread`, `window`, `Action::MarkRead` | |
+| Logos `adapter.rs`: `unread`, `read`, `read_by_seq`, `window`, `Action::MarkRead` | |
 | Signal `chats.rs`: `add`, `read_up_to`, `first_unread`, `summary`, `take`; `session.rs`: `window`, `Action::MarkRead` | |
 | Matrix `session.rs`: `still_unread`, `read_to`, `mark_read`, `tell_read` | |
 
@@ -36,7 +36,7 @@ Covered file: `protocols/matrix/adapter/rust-lib/core/src/session.rs`
 .claude/skills/verify-read-by-person/check.sh self-test       # after changing the checks; also takes names
 ```
 
-It needs Nix, `jq` and Cargo. It runs your files as they are, committed or not, in a copy under `target/verify-read-by-person`, and never changes them. `VERBOSE=1` also prints the orders of events that lead to each known finding. `LENGTH=<n>` tries longer orders, and takes about ten times as long or more for each event added. Logos has been tried up to 5, with nothing new. The UI needs well over ten minutes for 5, and Matrix fails at 3, as the throwaway server can't keep up with 3,000 rooms.
+It needs Nix, `jq` and Cargo. It runs your files as they are, committed or not, in a copy under `target/verify-read-by-person`, and never changes them. `VERBOSE=1` also prints the orders of events that lead to each known finding. `LENGTH=<n>` tries longer orders, and takes about ten times as long or more for each event added. Logos had been tried up to 5 before it had messages that disappear, with nothing new. The UI needs well over ten minutes for 5, and Matrix fails at 3, as the throwaway server can't keep up with 3,000 rooms.
 
 | Exit | Meaning | What to do |
 |---|---|---|
@@ -87,7 +87,7 @@ If the user decides that one is wanted, keep its line, and say so here.
 | Check | Real code | Stand-in | Events | Longest order |
 |---|---|---|---|---|
 | `ui` | `Store.qml`, `Timeline.qml` | the hub (`FakeBridge`) | 14, with automatic reading on and off | 4 |
-| `logos` | the adapter | chat_module, from the adapter's tests | 8, and a restart at any point | 4 |
+| `logos` | the adapter | chat_module, from the adapter's tests | 13, and a restart at any point | 4, with at most one message that disappears, is deleted or is edited |
 | `signal` | the adapter with its database | Signal's servers, from the adapter's tests | 12, and a restart at any point | 3 |
 | `matrix` | the adapter and the Matrix SDK | none: a throwaway Tuwunel server | 10, and a restart at any point | 2 |
 
@@ -101,6 +101,6 @@ It leaves out:
 
 - The hub. It passes `MarkRead` on as it is, and keeps its own unread marks (`act` and `mark_unread` in `hub/rust-lib/core/src/lib.rs`).
 - What counts as read from the start: messages from before the account was added. If the Logos adapter can't read its `state.json`, it starts over, and everything until then counts as read.
-- Encrypted rooms and threads in Matrix, groups in Signal, the thread pane in the UI, several chats influencing each other, and disappearing messages.
+- Encrypted rooms and threads in Matrix, groups in Signal, the thread pane in the UI, several chats influencing each other, and messages that disappear elsewhere than in Logos Chat.
 - A new break in an order that also holds a known one with the same last event. It shows once the known one is fixed.
 - The opposite: messages that stay unread although they were read.

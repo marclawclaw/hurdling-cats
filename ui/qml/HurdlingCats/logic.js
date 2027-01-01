@@ -871,6 +871,29 @@ function plural(n, one, many) {
     return n + " " + (n === 1 ? one : many)
 }
 
+// How long something takes, in the largest unit that fits.
+function span(seconds) {
+    var units = [[604800, "week"], [86400, "day"], [3600, "hour"], [60, "minute"], [1, "second"]]
+    var unit = units.filter(function (u) { return seconds % u[0] === 0 })[0]
+    return plural(seconds / unit[0], unit[1], unit[1] + "s")
+}
+
+// What may be chosen for how long messages stay, and what was chosen elsewhere.
+function spans(now) {
+    var all = [0, 30, 300, 3600, 28800, 86400, 604800, 2419200]
+    if (now && all.indexOf(now) < 0)
+        all = all.concat([now]).sort(function (a, b) { return a - b })
+    return all
+}
+
+// When a message disappears, for Message info.
+function vanishing(message) {
+    if (!message || !message.disappears)
+        return ""
+    return message.disappears.at_ms ? "Disappears " + fullTime(message.disappears.at_ms)
+                                    : "Disappears " + span(message.disappears.after_s) + " after you read it"
+}
+
 function threadLine(thread, now) {
     return plural(thread.count, "reply", "replies") + " · " + (sameDay(thread.activity_ms, now) ? clock(thread.activity_ms)
                                                                                                 : time(thread.activity_ms, now))

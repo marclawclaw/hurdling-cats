@@ -125,7 +125,7 @@ Item {
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     height: 20
-                    readonly property var widths: [address, nameLink, protocol, speaker].map(function (i) {
+                    readonly property var widths: [vanishing, address, nameLink, protocol, speaker].map(function (i) {
                         return i.wanted ? i.implicitWidth + separation : 0
                     })
                     readonly property int separation: 14
@@ -162,8 +162,34 @@ Item {
                             text: root.titled ? Logic.clean(root.titled.conversation.security) : ""
                         }
                         Part {
-                            id: address
+                            id: vanishing
                             place: 0
+                            readonly property var set: root.titled && root.titled.conversation.disappearing || null
+                            wanted: !!set && set.after_s > 0
+                            Dot {}
+                            Glyph {
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "clock"
+                                color: Theme.palette.textSecondary
+                            }
+                            LogosText {
+                                objectName: "headerDisappearing"
+                                leftPadding: 4
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: vanishing.wanted ? Logic.span(vanishing.set.after_s) : ""
+                                color: Theme.palette.textSecondary
+                                font.pixelSize: Theme.typography.secondaryText
+                                HoverHandler { id: overVanishing }
+                                LogosToolTip {
+                                    text: "New messages disappear " + parent.text + " after they're read"
+                                    visible: overVanishing.hovered
+                                    placement: 7
+                                }
+                            }
+                        }
+                        Part {
+                            id: address
+                            place: 1
                             wanted: root.peer !== ""
                             Dot {}
                             LogosText {
@@ -184,7 +210,7 @@ Item {
                         }
                         Part {
                             id: nameLink
-                            place: 1
+                            place: 2
                             wanted: root.unnamed
                             Dot {}
                             LogosLink {
@@ -197,7 +223,7 @@ Item {
                         }
                         Part {
                             id: protocol
-                            place: 2
+                            place: 3
                             wanted: !!root.adapter
                             Dot {}
                             LogosText {
@@ -209,7 +235,7 @@ Item {
                         }
                         Part {
                             id: speaker
-                            place: 3
+                            place: 4
                             wanted: composer.severalAccounts
                             Dot {}
                             LogosText {
