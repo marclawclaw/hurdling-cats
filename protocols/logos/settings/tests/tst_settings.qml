@@ -22,6 +22,7 @@ TestCase {
             signal intentRequested(string requestId, string intent, var params, string requesterName)
             property var settings
             property var refusal: null
+            property var answers: ({})
             property bool dead: false
             property var calls: []
             property var responses: []
@@ -33,7 +34,7 @@ TestCase {
                 if (dead)
                     return done('{"error":"timeout"}')
                 var reply = method !== "settings" && refusal ? { error: { code: "invalid", message: refusal } }
-                          : { ok: method === "settings" ? settings : null }
+                          : { ok: method === "settings" ? settings : answers[method] || null }
                 done(JSON.stringify(JSON.stringify(reply)))
             }
             function request(intent, params, done) { requests.push({ intent: intent, params: params, done: done }) }
@@ -47,7 +48,8 @@ TestCase {
     Component { id: apps; Main {} }
 
     function none(more) {
-        return Object.assign({ identities: [], preset: null, presets: ["logos.dev", "logos.test"], running: false,
+        return Object.assign({ identities: [], preset: null, presets: ["logos.dev", "logos.test"],
+                               networks: { private: null, joined: [], after_restart: false }, running: false,
                                connection: { type: "attention", value: "stopped" }, hide: false, hiding: { type: "off" },
                                busy: false, error: null, in_hub: false, ended: 0 }, more)
     }
@@ -239,6 +241,66 @@ TestCase {
         compare(bridge.calls.pop(), ["hide", false])
         verify(shown("hide").checked)
         compare(shown("error").message, "That can't be saved.")
+    }
+
+    readonly property var family: ({ id: "f00d", name: "Royer\u202e family" })
+
+    function test_joining_a_private_network_says_first_who_runs_it() {
+        start(none())
+        bridge.answers = { read_invitation: { id: "f00d", name: "Royer\u202e family", hosts: ["chat.example.org"], private_lookups: false,
+                                              known: false, text: "{}" } }
+        press("joinNetwork")
+        verify(!shown("readInvitation").enabled)
+        shown("invitation").text = "{ pasted }"
+        press("readInvitation")
+        compare(bridge.calls, [["read_invitation", "{ pasted }"]])
+        compare(shown("joiningTitle").text, "Join Royer  family?")
+        compare(shown("hosts").text, "chat.example.org")
+        verify(shown("joiningText").text.includes("your internet provider"))
+        press("join")
+        compare(bridge.calls.pop(), ["join", "{}"])
+        verify(!shown("joining"))
+    }
+
+    function test_an_invitation_that_is_none_is_refused_in_place() {
+        start(some())
+        bridge.refusal = "that isn't an invitation"
+        press("joinNetwork")
+        shown("invitation").text = "hello"
+        press("readInvitation")
+        compare(shown("joiningError").message, "That isn't an invitation")
+        verify(!shown("error"))
+        verify(shown("invitation"))
+        press("cancelJoining")
+        verify(!shown("joiningError"))
+    }
+
+    function test_a_private_network_shows_and_can_be_left() {
+        start(some({ networks: { private: family, joined: [family], after_restart: false } }))
+        compare(shown("network").text, "Royer  family (private)")
+        verify(shown("privateText"))
+        verify(!shown("hide"), "it has no mix network")
+        press("copyInvitation")
+        compare(bridge.calls.pop(), ["invitation"])
+        compare(shown("useNetwork").text, "Go to Logos' public network")
+        press("useNetwork")
+        compare(bridge.calls.pop(), ["use_network", ""])
+        bridge.now(some({ networks: { private: null, joined: [family], after_restart: true } }))
+        compare(shown("afterRestart").title, "Restart Basecamp to go to Logos' public network")
+        compare(shown("useNetwork").text, "Go to Royer  family")
+        verify(!shown("network"))
+    }
+
+    function test_nothing_says_that_we_are_on_a_private_network_before_the_restart() {
+        start(some({ networks: { private: family, joined: [family], after_restart: true } }))
+        verify(shown("afterRestart"))
+        verify(!shown("privateText"))
+    }
+
+    function test_a_private_network_is_tried_again_without_choosing_one() {
+        start(none({ networks: { private: family, joined: [family], after_restart: false } }))
+        verify(shown("start"))
+        verify(!shown("preset"))
     }
 
     function test_deleting_ended_chats_is_asked_twice() {

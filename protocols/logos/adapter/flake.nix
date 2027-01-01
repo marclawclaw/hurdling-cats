@@ -5,7 +5,7 @@
     logos-module-builder.url = "github:logos-co/logos-module-builder/0.4.0";
     # The input's name is the dependency's name, which is how the builder finds it. It keeps its own
     # builder, so it is built as released.
-    phi_chat_module.url = "github:marclawclaw/logos-chat-module/0eb5def14b2a954b997603a9679a9d84899f839a";
+    phi_chat_module.url = "github:marclawclaw/logos-chat-module/5464207c5c959fee2c3d6ac19a219700b4d29456";
   };
 
   outputs = inputs@{ logos-module-builder, phi_chat_module, ... }:
@@ -63,6 +63,6 @@
             delivery_module = delivery;
             inherit (delivery.inputs) logos-delivery rln_module rln_lez_module membership_allocation_client_module;
           }));
-        });
+        } // nixpkgs.lib.optionalAttrs (chat ? community-server) { inherit (chat) community-server; });
     };
 }

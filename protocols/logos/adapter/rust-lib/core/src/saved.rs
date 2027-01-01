@@ -1,16 +1,24 @@
-//! The only thing the adapter writes to disk: no message text, names or keys, and nothing of a temporary identity.
+//! The only thing the adapter writes to disk: no message text, names of people or keys, and nothing of a temporary
+//! identity.
 //! chat_module keeps the history itself.
 
+use crate::community::Invitation;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Saved {
     /// The network the person chose, once they have started the account here.
     pub preset: Option<String>,
+    /// The private networks that were joined.
+    #[serde(default)]
+    pub joined: Vec<Invitation>,
+    /// The id of the one of them that was chosen, if it isn't one of Logos' networks.
+    #[serde(default)]
+    pub private: Option<String>,
     /// Whether to send through the mix network or not at all.
     #[serde(default)]
     pub hide: bool,

@@ -184,6 +184,9 @@ Thin translation, but these behaviours shape it:
 - **Several identities**, also throwaway ones, in one module. They share one network node, so they can be linked.
 - **Hiding where one writes from** is one setting for all of them, because there is one node. Nothing is sent while it
   can't be honoured.
+- **Private networks** come from an invitation, which `phi-community-server` in the fork writes. The fork keeps an account and
+  chats for each network, so the adapter keeps its own state for each too. There is one network node, started once, so
+  another network comes with the next start of Basecamp. A way to take the invitation back doesn't exist yet.
 - **Small pictures, files and voice messages only**, and no edits. A message over about 3 KB doesn't fit Logos' mixnet and goes
   outside it, which shows the other servers more about who sends. So a picture is made to fit 40 KB and sent in up to
   35 pieces of 1,200 bytes, with the piece format of LIP 243 ([nim-segmentation](https://github.com/logos-messaging/nim-segmentation)) in
