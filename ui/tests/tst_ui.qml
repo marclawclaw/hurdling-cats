@@ -181,7 +181,105 @@ TestCase {
     function test_search_filters_the_list() {
         one("search").text = "chat y"
         waitForRendering(app)
-        shows(["Chats", "Chat y"])
+        shows(["Chats", "Chat y", "Messages"])
+    }
+
+    // --- searching messages ---
+
+    // Types it, and waits until the search is done.
+    function search(text) {
+        app.store.search.delay = 0
+        one("search").text = text
+        tryCompare(app.store.search, "phase", "done")
+        waitForRendering(app)
+    }
+
+    function lines() {
+        return all("rowLine").sort((a, b) => a.mapToItem(app, 0, 0).y - b.mapToItem(app, 0, 0).y).map(t => t.text)
+    }
+
+    function test_a_found_message_says_where_and_by_whom() {
+        const hostile = "<img src='https://evil.example/x'> the cat sat"
+        bridge.history = { x: [bridge.message("m1", "A Cat", true)], y: [bridge.message("m2", hostile, false)] }
+        bridge.peopleList = [{ module: "one", address: "@them", name: "Zoe <b>" }]
+        bridge.event("conversations_changed")
+        search("cat")
+        shows(["Messages", "Chat x", "Chat y"])
+        compare(lines(), ["You: A <b>Cat</b>", "Zoe &lt;b&gt;: …the <b>cat</b> sat"])
+        compare(one("searchNote").text, "Searched the newest 500 messages of 2 chats")
+        // The picture in it, which starts earlier, is text too.
+        search("evil")
+        compare(lines(), ["Zoe &lt;b&gt;: …src='https://<b>evil</b>.example/x'&gt; the cat sat"])
+    }
+
+    function test_no_match_is_said_only_once_it_is_known() {
+        bridge.fill("x", 3)
+        one("search").text = "zebra"
+        waitForRendering(app)
+        verify(!one("emptyList").visible)
+        compare(one("searchNote").text, "Searching…")
+        search("zebras")
+        tryVerify(() => one("emptyList").visible)
+        compare(one("emptyList").title, "No match for zebras")
+        compare(one("emptyList").message, "Searched the newest 500 messages of 2 chats")
+        // With a chat of that name there is a list, which says it at its end.
+        search("chat")
+        compare(one("searchNote").text, "No match in the newest 500 messages of 2 chats")
+    }
+
+    function test_a_found_message_opens_in_its_chat() {
+        bridge.fill("x", 450)
+        bridge.fill("y", 3)
+        search("text 77")
+        shows(["Messages", "Chat x", "Chat x", "Chat x", "1 more in Chat x"])
+        mouseClick(all("moreFound:" + JSON.stringify(["one", "a", "x"]))[0])
+        waitForRendering(app)
+        mouseClick(all("hit:" + JSON.stringify(["one", "a", "x"]) + "x77")[0])
+        const list = one("messageList")
+        const top = () => all("message:x77")[0].mapToItem(list, 0, 0).y
+        tryVerify(() => all("message:x77").length === 1 && Math.abs(top() - list.height / 4) < 3)
+        compare(app.store.main.marked, "x77")
+        tryCompare(app.store.main, "marked", "", 3000)
+        verify(Math.abs(top() - list.height / 4) < 3, "it stays there")
+        // The next one is a click away.
+        compare(one("search").text, "text 77")
+        verify(!one("farNew").visible)
+    }
+
+    function test_more_found_in_a_chat_are_shown_by_keyboard_in_a_narrow_window() {
+        app.width = 420
+        bridge.fill("x", 20)
+        keyClick(Qt.Key_F, Qt.ControlModifier)
+        search("text 1")
+        shows(["Messages", "Chat x", "Chat x", "Chat x", "8 more in Chat x"])
+        compare(lines(), ["@them: <b>text</b> <b>1</b>9", "@them: <b>text</b> <b>1</b>8", "@them: <b>text</b> <b>1</b>7"])
+        const list = one("chatList")
+        keyClick(Qt.Key_Down)
+        tryVerify(() => list.activeFocus)
+        for (let i = 0; i < 3; ++i)
+            keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => list.count === 14)
+        // Past the last one is only what the search says of itself.
+        for (let i = 0; i < 20; ++i)
+            keyClick(Qt.Key_Down)
+        compare(list.currentIndex, 12)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => one("messageList").visible)
+        compare(app.store.main.marked, "x1")
+        // Another search starts with few again.
+        search("text")
+        compare(list.count, 6)
+    }
+
+    function test_enter_opens_a_found_message_before_it_starts_a_chat() {
+        bridge.history = { x: [bridge.message("m1", "my umbrella", false)] }
+        keyClick(Qt.Key_F, Qt.ControlModifier)
+        search("umbrella")
+        shows(["Messages", "Chat x", "Start a chat with umbrella…"])
+        keyClick(Qt.Key_Return)
+        compare(app.store.selected.conversation, "x")
+        verify(!app.dialogOpen)
     }
 
     function test_a_narrow_window_shows_one_pane() {
@@ -380,7 +478,7 @@ TestCase {
     function test_a_space_found_by_search_opens_in_its_tab() {
         spaces()
         one("search").text = "space c"
-        shows(["Channels", "general", "nix", "lobby", "Spaces", "Space cats"])
+        shows(["Channels", "general", "nix", "lobby", "Spaces", "Space cats", "Messages"])
         click("Space cats")
         compare(one("search").text, "")
         compare(app.store.ui.tab, "spaces")

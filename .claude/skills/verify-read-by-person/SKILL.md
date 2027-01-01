@@ -14,7 +14,7 @@ This is a set of tests with generated inputs, not a proof and not a model. No ve
 
 | Code | What it decides |
 |---|---|
-| `Timeline.qml`: `seen`, `unseen`, `markRead`, `paused`; `Store.qml`: `seen`, `markReadTo`, `markRead`, `_unmark`, `open`, `_attempt` | When the UI says `MarkRead` or takes the unread mark away, and up to which message |
+| `Timeline.qml`: `seen`, `unseen`, `markRead`, `paused`, `goTo`; `Store.qml`: `seen`, `markReadTo`, `markRead`, `_unmark`, `open`, `_attempt` | When the UI says `MarkRead` or takes the unread mark away, and up to which message |
 | Logos `adapter.rs`: `unread`, `window`, `Action::MarkRead` | |
 | Signal `chats.rs`: `add`, `read_up_to`, `first_unread`, `summary`, `take`; `session.rs`: `window`, `Action::MarkRead` | |
 | Matrix `session.rs`: `still_unread`, `read_to`, `mark_read`, `tell_read` | |
@@ -86,7 +86,7 @@ If the user decides that one is wanted, keep its line, and say so here.
 
 | Check | Real code | Stand-in | Events | Longest order |
 |---|---|---|---|---|
-| `ui` | `Store.qml`, `Timeline.qml` | the hub (`FakeBridge`) | 13, with automatic reading on and off | 4 |
+| `ui` | `Store.qml`, `Timeline.qml` | the hub (`FakeBridge`) | 14, with automatic reading on and off | 4 |
 | `logos` | the adapter | chat_module, from the adapter's tests | 8, and a restart at any point | 4 |
 | `signal` | the adapter with its database | Signal's servers, from the adapter's tests | 12, and a restart at any point | 3 |
 | `matrix` | the adapter and the Matrix SDK | none: a throwaway Tuwunel server | 10, and a restart at any point | 2 |
@@ -94,7 +94,8 @@ If the user decides that one is wanted, keep its line, and say so here.
 It takes for granted:
 
 - What the network does is what the stand-ins do.
-- `MessageList.qml` tells the timeline rightly which message is the newest on screen. All above that one counts as seen, whether or not the person scrolled past it.
+- `MessageList.qml` tells the timeline rightly which message is the newest on screen. All above that one counts as seen, whether or not the person scrolled past it,
+  except after going to a message that a search found: what was passed over then is not read until the person goes to the newest message.
 
 It leaves out:
 

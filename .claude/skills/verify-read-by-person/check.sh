@@ -174,6 +174,7 @@ mistakes() {
       echo "what flashed by counts|ui/qml/HurdlingCats/Timeline.qml|markRead(Math.min(indexOf(was), indexOf(newestShown)))|markRead(indexOf(newestShown))"
       # This one and "what is fetched is read" end like known findings, and must not pass for them.
       echo "opening reads|ui/qml/HurdlingCats/Timeline.qml|        loaded = true|        loaded = true; if (first) markRead(list.length - 1)"
+      echo "going past messages reads them|ui/qml/HurdlingCats/Timeline.qml|_skipped = unread > 0 && _firstNew() < at|_skipped = false"
       echo "half a second is enough|ui/qml/HurdlingCats/Store.qml|if (time - _sampled < 1000)|if (time - _sampled < 400)"
       ;;
     logos) echo "reading counts until now|$core/adapter.rs|let at = found.map_or(0, \|m\| m.timestamp_ms);|let at = found.map_or(0, \|_\| now_ms());" ;;

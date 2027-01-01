@@ -316,6 +316,184 @@ TestCase {
         compare(store.main.farNew, 0)
     }
 
+    // --- searching messages ---
+
+    function search(text) {
+        store.search.delay = 0
+        store.search.retryDelay = 1
+        store.query = text
+        tryCompare(store.search, "phase", "done")
+        return store.search.found.map(f => JSON.parse(f.chat)[2] + ": " + f.messages.map(m => m.key).join(" "))
+    }
+
+    function asked() { return bridge.called("window").map(c => [JSON.parse(c.args[0]).conversation, c.args[1], c.args[2]]) }
+
+    function test_messages_are_found_by_all_words_in_any_order() {
+        const say = (key, body) => Object.assign(bridge.message(key, "", false), { body: body })
+        const text = s => ({ type: "text", value: { plain: s, html: null } })
+        bridge.history = { x: [say("a", text("The café is open")), say("b", text("OPEN the door\nat the Cafe")), say("c", text("open")),
+                               say("d", { type: "media", value: { kind: "image/png", name: "cafe-open.png", media: "m" } }),
+                               say("e", { type: "deleted" }), say("f", { type: "locked" }), say("g", { type: "unsupported", value: "open cafe" }),
+                               say("h", { type: "notice", value: "open cafe" })] }
+        compare(search("open CAFÉ"), ["x: d b a"])
+        compare(search("nothing"), [])
+    }
+
+    function test_the_latest_chats_are_searched_one_call_at_a_time() {
+        const list = []
+        for (let i = 0; i < 55; ++i)
+            list.push(Object.assign(bridge.chat("one", "c" + i)))
+        list.forEach((c, i) => c.conversation.activity_ms = i)
+        list[54].conversation.state = { type: "invited" }
+        list[53].conversation.state = { type: "joinable" }
+        bridge.chatList = list
+        bridge.event("conversations_changed")
+        bridge.hold = true
+        store.search.delay = 0
+        store.query = "text"
+        for (let i = 0; i < 50; ++i) {
+            tryVerify(() => bridge.held.length > 0)
+            wait(0)
+            compare(bridge.held.length, 1)
+            compare(store.search.searched, i)
+            bridge.release()
+        }
+        tryCompare(store.search, "phase", "done")
+        const chats = asked().map(a => a[0])
+        compare([chats.length, chats[0], chats[49]], [50, "c52", "c3"])
+    }
+
+    function test_the_newest_500_are_read_once_for_all_letters() {
+        bridge.fill("x", 700)
+        compare(search("text 20"), ["x: x620 x520 x420 x320 x220 x209 x208 x207 x206 x205 x204 x203 x202 x201 x200"])
+        compare(asked(), [["x", "", 200], ["x", "x500", 200], ["x", "x300", 100], ["y", "", 200]])
+        compare(search("text 207"), ["x: x207"])
+        compare(search("text 199"), [])
+        compare(asked().length, 4)
+        // What arrives meanwhile is found too.
+        bridge.history.x.push(bridge.message("new", "text 207", false))
+        bridge.chatList[0].conversation.activity_ms = 2
+        bridge.event("conversations_changed")
+        compare(search("207"), ["x: new x207"])
+        const before = asked().length
+        store.query = ""
+        compare([store.search.phase, store.search.found.length], ["idle", 0])
+        search("207")
+        compare(asked().length, before + 4, "nothing was kept")
+    }
+
+    function test_a_dropped_search_says_nothing() {
+        bridge.fill("x", 3)
+        bridge.hold = true
+        store.search.delay = 0
+        store.query = "text"
+        tryVerify(() => bridge.held.length === 1)
+        store.query = "tex"
+        wait(20)
+        compare(bridge.held.length, 1, "the next waits for the call under way")
+        store.query = ""
+        bridge.release()
+        wait(20)
+        compare([store.search.phase, store.search.found.length, bridge.held.length], ["idle", 0, 0])
+        // One letter is no search.
+        store.query = "t"
+        wait(20)
+        compare([store.search.phase, bridge.held.length], ["idle", 0])
+    }
+
+    function test_chats_that_cannot_be_searched_are_counted() {
+        bridge.fill("x", 300)
+        bridge.fill("y", 3)
+        // The older ones of x never come.
+        bridge.failing = (method, args) => method === "window" && args[1] !== "" ? "unavailable" : ""
+        compare(search("text 2").length, 2)
+        compare([store.search.of, store.search.failed, store.search.partly], [2, 0, 1])
+        const note = () => JSON.parse(store.rows.get(store.rows.count - 1).json).title
+        compare(note(), "Searched the newest 500 messages of 2 chats, 1 of them only in part")
+        store.query = ""
+        bridge.failing = (method, args) => method === "window" && JSON.parse(args[0]).conversation === "x" ? "failed" : ""
+        compare(search("text 2"), ["y: y2"])
+        compare(note(), "Searched the newest 500 messages of 1 chat. 1 chat couldn't be searched")
+    }
+
+    function test_a_search_waits_for_messages_that_are_still_loading() {
+        bridge.fill("x", 300)
+        let n = 0
+        bridge.failing = (method, args) => method === "window" && ++n % 3 ? "unavailable" : ""
+        compare(search("text 30"), ["x: x230 x130 x30"])
+        compare(store.search.partly, 0)
+    }
+
+    function test_searching_marks_nothing_as_read() {
+        bridge.fill("x", 300)
+        unread(3)
+        search("text")
+        look("", 1000, 5000)
+        compare(bridge.called("act").length, 0)
+    }
+
+    function test_going_to_a_message_reads_only_what_was_shown() {
+        bridge.fill("x", 450)
+        bridge.readTo = { x: "x439" }
+        unread(10)
+        let reached = ""
+        store.main.reached.connect(key => reached = key)
+        bridge.hold = true
+        store.goTo(place(0), "x30")
+        for (let i = 0; i < 3; ++i) {
+            tryVerify(() => bridge.held.length > 0)
+            compare(reached, "")
+            // The newest messages are on screen on the way there.
+            look(i ? "x449" : "", 1000 + 3000 * i, 3000 + 3000 * i)
+            bridge.release()
+        }
+        tryVerify(() => reached === "x30")
+        bridge.hold = false
+        look("x34", 20000, 24000)
+        compare(marks(), [], "these were read before")
+        // In among the new ones, those before them were not shown.
+        store.goTo(place(0), "x445")
+        compare(reached, "x445")
+        look("x446", 30000, 34000)
+        compare(marks(), [])
+        look("x449", 35000, 38000)
+        compare(marks(), [{ type: "mark_read", key: "x449" }])
+    }
+
+    function test_going_to_a_message_leaves_the_mark_of_unread() {
+        bridge.fill("x", 3)
+        bridge.chatList[0].conversation.marked_unread = true
+        bridge.event("conversations_changed")
+        store.goTo(place(0), "x1")
+        compare(bridge.called("act").length, 0)
+        store.markUnread(bridge.chatList[0])
+        store.goTo(place(0), "x0")
+        look("x2", 1000, 5000)
+        compare(marks(), [])
+        compare(marks("mark_unread"), [{ type: "mark_unread", on: true }])
+    }
+
+    function test_a_message_that_is_gone_is_said_so() {
+        bridge.fill("x", 300)
+        const said = []
+        store.noticed.connect(text => said.push(text))
+        store.goTo(place(0), "other")
+        tryVerify(() => said.length)
+        compare(said, ["That message is no longer there."])
+        compare([store.main.target, store.main.messages.length], ["", 300])
+    }
+
+    function test_going_to_a_message_waits_for_those_still_loading() {
+        bridge.fill("x", 300)
+        let n = 0
+        bridge.failing = (method, args) => method === "window" && args[1] !== "" && ++n % 3 ? "unavailable" : ""
+        let reached = ""
+        store.main.reached.connect(key => reached = key)
+        store.goTo(place(0), "x10")
+        tryVerify(() => reached === "x10")
+        compare(store.main.error, "")
+    }
+
     function test_new_ones_below_are_counted() {
         bridge.fill("x", 10)
         store.open(place(0))

@@ -360,6 +360,28 @@ TestCase {
         compare(Logic.searchRows(x, options(), "zoe").length, 0)
     }
 
+    function shown(text, query) {
+        return Logic.marked(Logic.piece(text, Logic.words(query)))
+    }
+
+    function test_found_words_are_bold_data() {
+        const long = "one two three four five six seven eight nine ten eleven twelve"
+        return [
+            { tag: "case and accents", text: "Le Café est fermé", query: "CAFE ferme", html: "Le <b>Café</b> est <b>fermé</b>" },
+            { tag: "accents of their own", text: "Cafe\u0301 noir", query: "café", html: "<b>Cafe\u0301</b> noir" },
+            { tag: "a letter that becomes two", text: "İstanbul'da", query: "istanbul", html: "<b>İstanbul</b>'da" },
+            { tag: "in the middle", text: long, query: "ten", html: "…eight nine <b>ten</b> eleven twelve" },
+            { tag: "over each other", text: "concatenate", query: "cat ten caten", html: "con<b>caten</b>ate" },
+            { tag: "lines", text: "a\n\n  b\tc", query: "b", html: "a <b>b</b> c" },
+            { tag: "markup", text: "<img src='x'> & <b>cat</b> &lt;", query: "cat",
+              html: "…src='x'&gt; &amp; &lt;b&gt;<b>cat</b>&lt;/b&gt; &amp;lt;" },
+            { tag: "markup that is found", text: "a <b>", query: "<b>", html: "a <b>&lt;b&gt;</b>" }]
+    }
+
+    function test_found_words_are_bold(d) {
+        compare(shown(d.text, d.query), d.html)
+    }
+
     // --- messages ---
 
     readonly property double noon: new Date(2026, 11, 21, 12, 0).getTime()

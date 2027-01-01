@@ -56,7 +56,8 @@ Item {
         anchors.leftMargin: Theme.spacing.tiny
         anchors.rightMargin: Theme.spacing.tiny
         radius: Theme.spacing.radiusSmall
-        color: hover.hovered && root.menus && !root.notice || root.menus && root.menus.openKey === root.row.key
+        color: root.timeline.marked === root.row.key ? Theme.palette.surfaceInteractiveHover
+               : hover.hovered && root.menus && !root.notice || root.menus && root.menus.openKey === root.row.key
                ? Theme.palette.overlayLight : "transparent"
         border.width: root.focused ? Theme.size.focusWidth : 0
         border.color: Theme.palette.focus

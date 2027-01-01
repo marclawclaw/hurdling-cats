@@ -57,6 +57,8 @@ Item {
         case "section": return store.toggleUi("closed", row.id)
         case "more": return store.toggleExpanded(row.id)
         case "earlier": return store.toggleExpanded("earlier")
+        case "message": return store.goTo(store.index.byKey[row.of].place, row.message)
+        case "moreFound": return store.search.toggle(row.id)
         case "start": return newChat(row.address)
         case "found":
             clearSearch()
@@ -65,6 +67,11 @@ Item {
             store.setUi({ tab: "spaces" })
             return show("space:" + row.id)
         }
+    }
+
+    // Rows that only say something.
+    function idle(row) {
+        return row.type === "heading" || row.type === "note"
     }
 
     // What the row menu is about: a chat, a channel or a space.
@@ -98,7 +105,7 @@ Item {
 
     function _move(by) {
         var i = list.currentIndex + by
-        while (i >= 0 && i < list.count && rowAt(i).type === "heading")
+        while (i >= 0 && i < list.count && idle(rowAt(i)))
             i += by
         if (i < 0 || i >= list.count)
             return
@@ -173,7 +180,7 @@ Item {
             onTextChanged: root.store.query = text
             onSubmitted: {
                 for (var i = 0; i < root.store.rows.count; ++i)
-                    if (root.rowAt(i).type !== "heading")
+                    if (!root.idle(root.rowAt(i)))
                         return root.activate(root.rowAt(i))
             }
             Keys.onDownPressed: root._enterList()
@@ -278,19 +285,20 @@ Item {
                 required property string key
                 required property string json
                 readonly property var row: JSON.parse(json)
-                readonly property bool heading: row.type === "heading"
+                readonly property bool idle: root.idle(row)
                 readonly property bool open: !!row.chat && row.chat === root.store.selectedKey
 
                 objectName: key
                 width: ListView.view.width
                 height: content.height
                 color: open ? Theme.palette.surface
-                     : hover.hovered && !heading ? Theme.palette.overlayLight : "transparent"
+                     : hover.hovered && !idle ? Theme.palette.overlayLight : "transparent"
                 border.width: list.activeFocus && list.currentIndex === index ? Theme.size.focusWidth : 0
                 border.color: Theme.palette.focus
 
                 Accessible.role: Accessible.ListItem
-                Accessible.name: row.title + (row.verified ? ", verified" : "")
+                Accessible.name: row.type === "message" ? row.title + ", " + row.time + ", " + row.line
+                               : row.title + (row.verified ? ", verified" : "")
 
                 Rectangle {
                     objectName: "openBar"
@@ -302,12 +310,26 @@ Item {
                 Loader {
                     id: content
                     width: parent.width
-                    sourceComponent: line.row.type === "chat" ? chat : tree
+                    sourceComponent: line.row.type === "chat" || line.row.type === "message" ? chat : line.row.type === "note" ? note : tree
                 }
                 Component { id: chat; ChatRow { row: line.row } }
                 Component { id: tree; TreeRow { row: line.row } }
+                Component {
+                    id: note
+                    LogosText {
+                        objectName: "searchNote"
+                        leftPadding: Theme.spacing.medium
+                        rightPadding: Theme.spacing.medium
+                        topPadding: Theme.spacing.tiny
+                        bottomPadding: Theme.spacing.small
+                        text: line.row.title
+                        wrapMode: Text.Wrap
+                        color: Theme.palette.textTertiary
+                        font.pixelSize: 11
+                    }
+                }
 
-                HoverHandler { id: hover; cursorShape: line.heading ? Qt.ArrowCursor : Qt.PointingHandCursor }
+                HoverHandler { id: hover; cursorShape: line.idle ? Qt.ArrowCursor : Qt.PointingHandCursor }
                 TapHandler {
                     id: tap
                     onTapped: {
@@ -342,7 +364,7 @@ Item {
                      : root.store.filter.unread ? "Nothing unread"
                      : root.spaces ? "No spaces"
                      : kind === LogosStateView.Loading ? "Loading chats…" : "No chats yet"
-                message: root.searching || root.filtered ? "" : root.spaces ? "Spaces you join show up here."
+                message: root.searching ? Logic.searchNote(root.store.search, false) : root.filtered ? "" : root.spaces ? "Spaces you join show up here."
                        : kind !== LogosStateView.Empty || !addresses ? ""
                        : own.count > 0 ? "Give others your address, or write to theirs." : "Start one, or join one with an invitation."
                 rightActions: [

@@ -37,6 +37,7 @@ Item {
     // The rows of the list: see Logic.chatRows, spaceRows and searchRows.
     readonly property ListModel rows: ListModel {}
     property string query: ""
+    readonly property alias search: messageSearch
     property var filter: ({ unread: false, account: "" })
     // Lists opened for now: "earlier", and spaces whose channels to join are shown.
     property var expanded: ({})
@@ -113,6 +114,12 @@ Item {
         id: threadTimeline
         store: store
         unread: store.threadParent && store.threadParent.thread ? store.threadParent.thread.unread : 0
+    }
+
+    MessageSearch {
+        id: messageSearch
+        store: store
+        onChanged: store.showRows()
     }
 
     // --- calls ---
@@ -270,12 +277,15 @@ Item {
         })
         var o = { selected: selectedKey, drafts: drafts, failed: failed, filter: filter, open: ui.open, closed: ui.closed,
                   expanded: expanded }
-        var made = query.trim() !== "" ? Logic.searchRows(index, o, query)
+        var made = query.trim() !== "" ? Logic.searchRows(index, o, query, messageSearch)
                  : ui.tab === "spaces" ? Logic.spaceRows(index, o) : Logic.chatRows(index, o)
         Logic.sync(rows, made, function (r) { return r.key })
     }
 
-    onQueryChanged: showRows()
+    onQueryChanged: {
+        messageSearch.look(query)
+        showRows()
+    }
     onFilterChanged: showRows()
     onExpandedChanged: showRows()
 
@@ -459,12 +469,13 @@ Item {
 
     // --- the open chat ---
 
-    function open(place) {
+    // `going` is for a message in it, which leaves a mark of unread until something was read.
+    function open(place, going) {
         var k = place ? Logic.key(place) : ""
         var listed = index.byKey[k]
         if (place && k === selectedKey) {
             // Opened again, which is what ends "marked unread".
-            if (main.paused) {
+            if (main.paused && !going) {
                 main.paused = false
                 _unmark(place)
             }
@@ -478,11 +489,17 @@ Item {
         members = []
         threads = []
         main.open(place, listed ? listed.conversation.unread : 0)
-        if (listed && listed.conversation.marked_unread)
+        if (listed && listed.conversation.marked_unread && !going)
             _unmark(place)
         showRows()
         if (place)
             writing()
+    }
+
+    // Opens a chat at one of its messages, however far back.
+    function goTo(place, key) {
+        open(place, true)
+        main.goTo(key)
     }
 
     function closePanel() {

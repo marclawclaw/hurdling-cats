@@ -523,8 +523,8 @@ function looksLikeAddress(text) {
     return text.length >= 8 && !/\s/.test(text)
 }
 
-// What matches `query` in both tabs.
-function searchRows(x, o, query) {
+// What matches `query` in both tabs, then the messages that `search`, a MessageSearch, has found.
+function searchRows(x, o, query, search) {
     var q = query.trim().toLowerCase()
     // 0 for a name that starts with it, 1 for another match, -1 for none.
     var rank = function (names, others) {
@@ -563,8 +563,137 @@ function searchRows(x, o, query) {
             return all.concat(list.filter(function (e) { return e.rank === r }).map(function (e) { return e.row }))
         }, [])))
     })
-    if (!rows.length && looksLikeAddress(query.trim()))
+    var start = !rows.length && looksLikeAddress(query.trim())
+    var said = search ? messageRows(x, search) : []
+    // With nothing found at all, the list says so itself.
+    if (rows.length || start || search && (search.found.length || search.phase !== "done"))
+        rows = rows.concat(said)
+    // Last, so that Enter prefers a message that was found.
+    if (start)
         rows.push({ type: "start", key: "start", title: "Start a chat with " + short(query.trim()) + "…", address: query.trim() })
+    return rows
+}
+
+// --- searching messages ---
+
+// Text as it is compared: small letters without accents.
+function fold(text) {
+    return text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+}
+
+function words(query) {
+    return fold(clean(query)).split(/\s+/).filter(Boolean)
+}
+
+// What a message can be found by, "" for nothing.
+function searchable(body) {
+    return body.type === "text" ? clean(body.value.plain, true).slice(0, MAX_SHOWN)
+         : body.type === "media" ? clean(body.value.name) : ""
+}
+
+// How much of a message a row has room for, and how much of that comes before what was found.
+var PIECE = 160
+var LEAD = 16
+
+// The part of `text` around the first of `words`, as [{text, hit}] in order.
+function piece(text, words) {
+    var s = clean(text).replace(/\s+/g, " ").trim()
+    // An accent is a letter of its own here or none, so each folded letter needs to know where it came from.
+    var folded = "", from = []
+    for (var i = 0; i < s.length; ++i) {
+        var f = fold(s[i])
+        folded += f
+        for (var j = 0; j < f.length; ++j)
+            from.push(i)
+    }
+    from.push(s.length)
+    var hits = []
+    words.forEach(function (w) {
+        for (var at = folded.indexOf(w); at >= 0; at = folded.indexOf(w, at + w.length))
+            hits.push([from[at], Math.max(from[at] + 1, from[at + w.length])])
+    })
+    hits.sort(function (a, b) { return a[0] - b[0] })
+    var start = 0
+    if (hits.length && hits[0][0] > LEAD) {
+        start = hits[0][0] - LEAD
+        // From the start of a word, if one is near.
+        var space = s.indexOf(" ", start)
+        if (space >= 0 && space < hits[0][0])
+            start = space + 1
+    }
+    var end = Math.min(s.length, start + PIECE)
+    var out = start > 0 ? [{ text: "…", hit: false }] : []
+    var put = function (to, hit) {
+        var last = out[out.length - 1]
+        if (to > start && last && last.hit && hit)
+            last.text += s.slice(start, to)
+        else if (to > start)
+            out.push({ text: s.slice(start, to), hit: hit })
+        start = Math.max(start, to)
+    }
+    hits.forEach(function (h) {
+        if (h[0] >= end)
+            return
+        put(h[0], false)
+        put(Math.min(h[1], end), true)
+    })
+    put(end, false)
+    return out
+}
+
+// The same for a text that takes markup. Only the bold is ours: whatever the message says stays text.
+function marked(pieces) {
+    return pieces.map(function (p) {
+        var s = p.text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        return p.hit ? "<b>" + s + "</b>" : s
+    }).join("")
+}
+
+// How far the search is, or how far it went. `none` words it for a place where messages would be listed.
+function searchNote(s, none) {
+    if (s.phase === "searching")
+        return "Searching…" + (s.of ? " " + s.searched + " of " + plural(s.of, "chat", "chats") : "")
+    if (s.phase !== "done" || !s.of)
+        return ""
+    var read = s.of - s.failed
+    return [read ? (none ? "No match in" : "Searched") + " the newest " + s.depth + " messages of " + plural(read, "chat", "chats")
+                   + (s.partly ? ", " + s.partly + " of them only in part" : "") : "",
+            s.failed ? plural(s.failed, "chat", "chats") + " couldn't be searched" : ""].filter(Boolean).join(". ")
+}
+
+// How many messages of one chat are listed at first.
+var FEW = 3
+
+function messageRows(x, s) {
+    var note = searchNote(s, !s.found.length)
+    if (!note)
+        return []
+    var found = s.found.filter(function (f) { return x.byKey[f.chat] })
+    // Told apart as chats, once each.
+    var chats = tellApart(x, found.map(function (f) {
+        return { type: "chat", chat: f.chat, title: title(x.byKey[f.chat]), extra: "" }
+    }))
+    var rows = [{ type: "heading", key: "heading:messages", title: "Messages" }]
+    found.forEach(function (f, i) {
+        var l = x.byKey[f.chat]
+        var row = function (m) {
+            m.pieces = m.pieces || piece(m.text, s.words)
+            var who = person(m.sender, l.place.module, x.names).name
+            return { type: "message", key: "hit:" + f.chat + m.key, of: f.chat, message: m.key, title: chats[i].title, extra: chats[i].extra,
+                     face: chatFace(l), time: time(m.timestamp_ms, x.now), pinned: false, muted: false, bold: false, badge: { text: "", tone: "" },
+                     mark: m.file ? "file" : "", line: who + ": " + m.pieces.map(function (p) { return p.text }).join(""),
+                     pieces: [{ text: who + ": ", hit: false }].concat(m.pieces) }
+        }
+        rows = rows.concat(f.messages.slice(0, FEW).map(row))
+        var more = f.messages.slice(FEW)
+        if (!more.length)
+            return
+        rows.push({ type: "moreFound", key: "moreFound:" + f.chat, id: f.chat, title: more.length + " more in " + chats[i].title,
+                    open: !!s.open[f.chat] })
+        if (s.open[f.chat])
+            rows = rows.concat(more.map(row))
+    })
+    rows.push({ type: "note", key: "note:messages", title: note })
     return rows
 }
 

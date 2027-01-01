@@ -5,6 +5,7 @@ Glyph 1.0 Glyph.qml
 Avatar 1.0 Avatar.qml
 Store 1.0 Store.qml
 Timeline 1.0 Timeline.qml
+MessageSearch 1.0 MessageSearch.qml
 Sidebar 1.0 Sidebar.qml
 ChatRow 1.0 ChatRow.qml
 TreeRow 1.0 TreeRow.qml
