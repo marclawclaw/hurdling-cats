@@ -252,9 +252,9 @@ there is no count.
 | The "New" line | Set when the chat opens, from `Window.read_to` **[C4]**. Stays until you leave the chat |
 | More unread than one window (200) | Opens at the newest, with "312 new · Go to first" at the top, which loads back to it |
 | Reading | `MarkRead` for the newest message that was on screen for 1 second, with the app shown and active. At most once a second. Reading a thread marks only the thread |
-| Go to a found message | Reads only what was on screen. If new messages were passed over, nothing until the person is at the newest, or back where the new ones start. A mark of unread stays until then |
+| Go to a found message | Reads only what was on screen. If new messages were passed over, nothing until the person is at the newest, or the first new one is on screen. A mark of unread stays until then |
 | Scrolled up when something arrives | Nothing moves. A button at the bottom right: "3 new", or a down arrow if none are new |
-| Send a message | Goes to the bottom; everything is read, except new messages that were passed over by going to a found one |
+| Send a message | Goes to the bottom; everything is read, except new messages that were passed over by going to a found one: they are read once the first of them is on screen |
 | Mark as unread | `MarkUnread { on: true }`. If the chat is open it stays open, and reading pauses until it is opened again. Opening it sends `on: false` |
 | Mark as read, from a row | Reads the newest key with `window(place, "", 1)`, then `MarkRead` |
 | "Mark chats read when I see them" is off | Only sending and "Mark as read" do it |

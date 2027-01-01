@@ -471,10 +471,27 @@ TestCase {
         // The app went down to the newest, not the person.
         look("x39", 4000, 8000)
         compare(marks(), [])
+        // Some of them on screen don't tell that the first ones were.
+        store.main.oldestShown = "x25"
+        look("x39", 8500, 8800)
+        compare(marks(), [])
         // Back where the new ones start, and down through them.
         look("x19", 9000, 12000)
         look("x30", 13000, 16000)
         compare(marks(), [{ type: "mark_read", key: "x30" }])
+    }
+
+    function test_an_answer_to_a_found_message_reads_the_new_ones_that_are_on_screen_with_it() {
+        bridge.fill("x", 40)
+        bridge.readTo = { x: "x35" }
+        unread(4)
+        store.goTo(place(0), "x5")
+        tryCompare(store.main, "marked", "x5")
+        store.send(store.main, "late answer", "x5")
+        compare(marks(), [])
+        store.main.oldestShown = "x30"
+        look("x39", 4000, 8000)
+        compare(marks(), [{ type: "mark_read", key: "x39" }])
     }
 
     function test_going_to_a_message_leaves_the_mark_of_unread() {

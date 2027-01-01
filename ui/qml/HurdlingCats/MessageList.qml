@@ -131,6 +131,11 @@ Item {
             for (var up = 1; i < 0 && visible && count && up < height; up += 8)
                 i = indexAt(root.margin, contentY + height - up)
             root.timeline.newestShown = i < 0 ? "" : JSON.parse(model.get(i).json).last
+            var top = -1
+            for (var down = 1; i >= 0 && top < 0 && down < height; down += 8)
+                top = indexAt(root.margin, contentY + down)
+            var oldest = top < 0 ? null : JSON.parse(model.get(top).json)
+            root.timeline.oldestShown = !oldest ? "" : oldest.messages ? oldest.messages[0].key : oldest.key
         }
         function move(by) {
             var i = Math.max(-1, Math.min(count - 1, currentIndex + by))

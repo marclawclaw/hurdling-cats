@@ -40,6 +40,8 @@ Item {
 
     // The view says which message is the newest on screen, "" while it shows none.
     property string newestShown: ""
+    // And which is the oldest, "" if that isn't known.
+    property string oldestShown: ""
     // The newest message that has been on screen, and how many from others came after it.
     property string newestSeen: ""
     property int newBelow: 0
@@ -92,6 +94,7 @@ Item {
         seeking = false
         paused = false
         newestShown = ""
+        oldestShown = ""
         newestSeen = ""
         newBelow = 0
         _unreadThen = unreadNow || 0
@@ -350,9 +353,10 @@ Item {
         if (at >= 0 && at === messages.length - 1 && !_sentPast)
             _astray = false
         if (_skipped) {
-            // Down at the newest, or back where the new ones start, what is on screen tells it again.
-            var first = _firstNew()
-            _skipped = unread > 0 && (at < 0 || first >= 0 && at > first && (_sentPast || at < messages.length - 1))
+            // Down at the newest, or where the new ones start, what is on screen tells it again.
+            var first = _firstNew(), top = indexOf(oldestShown)
+            _skipped = unread > 0 && (at < 0 || first >= 0 && at > first && (top < 0 || top > first)
+                                      && (_sentPast || at < messages.length - 1))
             _sentPast = _sentPast && _skipped
             return
         }
