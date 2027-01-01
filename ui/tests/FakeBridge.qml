@@ -79,6 +79,27 @@ QtObject {
         case "set_ui_state":
             uiState = args[0]
             return { ok: null }
+        case "manage": {
+            var managed = JSON.parse(args[0]), change = JSON.parse(args[1])
+            var about = function (m) { return m.address === change.address }
+            edit(managed, function (c) {
+                if (change.type === "rename")
+                    c.name = change.name
+                else if (change.type === "set_inviters")
+                    c.inviters = change.who
+            })
+            if (change.type === "remove")
+                memberList = memberList.filter(function (m) { return !about(m) })
+            else if (change.type === "set_role")
+                memberList = memberList.map(function (m) { return about(m) ? Object.assign({}, m, { role: change.role }) : m })
+            return { ok: null }
+        }
+        case "leave":
+            edit(JSON.parse(args[0]), function (c) {
+                if (c.leaving === "kept")
+                    c.state = { type: "ended", value: "You left this group." }
+            })
+            return { ok: null }
         case "open_chat": return { ok: { module: args[0], account: args[1], conversation: "with " + args[2] } }
         case "create_group": return { ok: { module: args[0], account: args[1], conversation: "group " + args[2] } }
         case "invite_link": return { ok: { link: "https://p.example/#" + (++nextKey) + "x".repeat(480), note: "Lets one person in" } }
@@ -115,6 +136,17 @@ QtObject {
         return { ok: null }
     }
 
+    // Gives the list a changed copy of a chat.
+    function edit(place, how) {
+        chatList = chatList.map(function (l) {
+            if (l.place.conversation !== place.conversation)
+                return l
+            var c = Object.assign({}, l.conversation)
+            how(c)
+            return Object.assign({}, l, { conversation: c })
+        })
+    }
+
     function message(key, text, me) {
         return { key: key, sender: { address: me ? "@me" : "@them", name: null, me: !!me }, timestamp_ms: 1,
                  body: { type: "text", value: { plain: text, html: null } }, reply_to: null, edited: false,
@@ -133,6 +165,17 @@ QtObject {
                  conversation: { id: id, name: "Chat " + id, kind: "direct", peer: null, state: { type: "joined" },
                                  security: "Sealed with wax", unread: unread || 0, mentions: unread || 0, unread_threads: 0,
                                  marked_unread: false, activity_ms: 1, preview: null, invites: "none" } }
+    }
+
+    // One that we run, and that stays to be read once we left.
+    function group(module, id) {
+        var listed = chat(module, id, 0)
+        Object.assign(listed.conversation, { kind: "group", leaving: "kept", can: ["rename", "set_inviters"], inviters: "everyone" })
+        return listed
+    }
+
+    function member(address, role, can) {
+        return { address: address, name: null, me: address === "@me", role: role || "member", can: can || [] }
     }
 
     // `sections` is {name: [ids]}, "" being the channels of no section.

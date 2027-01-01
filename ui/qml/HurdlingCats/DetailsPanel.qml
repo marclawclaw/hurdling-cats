@@ -77,6 +77,11 @@ ListView {
                 text: !root.peer ? "Rename for me" : root.listed.mark.name ? "Change the name" : "Name this person"
                 onActivated: root.nameRequested(root.listed)
             }
+            RenameGroup {
+                Layout.fillWidth: true
+                store: root.store
+                listed: root.listed
+            }
         }
 
         ColumnLayout {
@@ -103,6 +108,11 @@ ListView {
                 text: root.account ? [Logic.clean(root.account.name), Logic.short(root.account.address)].filter(Boolean).join(" · ") : ""
             }
             Fact { label: "Who can read this"; text: Logic.clean(root.chat.security) }
+            Fact {
+                objectName: "invitersFact"
+                label: "Who can invite"
+                text: invitersRow.visible || !root.chat.inviters ? "" : invitersRow.choices[root.chat.inviters === "admins" ? 1 : 0]
+            }
             Fact {
                 label: "In spaces"
                 text: root.listed ? (root.store.index.spacesOf[Logic.key(root.listed.place)] || []).map(Logic.spaceTitle).join(", ") : ""
@@ -138,6 +148,30 @@ ListView {
                 title: "Threads"
                 showChevron: true
                 onClicked: root.store.showPanel("threads")
+            }
+            LogosListRow {
+                id: invitersRow
+                objectName: "invitersRow"
+                readonly property var choices: ["Everyone", "Only admins"]
+                // What was just chosen, until it is so.
+                readonly property var chosen: root.listed ? root.store.changing(root.listed.place, "set_inviters")[0] : undefined
+                readonly property string who: chosen ? chosen.who : root.chat.inviters || ""
+                visible: Logic.can(root.chat, "set_inviters")
+                Layout.fillWidth: true
+                title: "Who can invite"
+                accessory: LogosComboBox {
+                    objectName: "inviters"
+                    implicitWidth: 140
+                    enabled: !invitersRow.chosen
+                    model: invitersRow.choices
+                    currentIndex: ["everyone", "admins"].indexOf(invitersRow.who)
+                    Accessible.name: invitersRow.title
+                    onActivated: function (index) {
+                        var who = index ? "admins" : "everyone"
+                        if (who !== invitersRow.who)
+                            root.store.manage(root.listed.place, { type: "set_inviters", who: who }, "Couldn't change who can invite")
+                    }
+                }
             }
         }
 
@@ -214,6 +248,22 @@ ListView {
                     text: member.modelData.me ? Logic.short(member.modelData.address) : member.who.address
                 }
             }
+            LogosText {
+                objectName: "memberChanging"
+                readonly property var place: root.listed ? root.listed.place : null
+                readonly property var mine: function (c) { return c.address === member.modelData.address }
+                visible: text !== ""
+                color: Theme.palette.textSecondary
+                font.pixelSize: Theme.typography.secondaryText
+                text: root.store.changing(place, "remove").some(mine) ? "Removing…"
+                      : root.store.changing(place, "set_role").some(mine) ? "Changing…" : ""
+            }
+            LogosBadge {
+                objectName: "memberRole"
+                visible: member.modelData.role === "admin"
+                text: "Admin"
+                color: Theme.palette.textSecondary
+            }
             LogosIconButton {
                 id: memberMore
                 objectName: "memberMore"
@@ -234,10 +284,12 @@ ListView {
         LogosButton {
             id: leave
             objectName: "detailsLeave"
-            visible: root.inside && !!root.store.current
+            readonly property bool busy: root.store.waiting[root.store.selectedKey] === "leave"
+            visible: root.inside && !!root.store.current && Logic.canLeave(root.listed)
             anchors.centerIn: parent
-            text: root.chat.state.type === "ended" ? "Delete chat…" : "Leave…"
+            text: !root.listed ? "" : !busy ? Logic.leaveLabel(root.listed) : root.chat.state.type === "ended" ? "Deleting…" : "Leaving…"
             compact: true
+            enabled: !busy
             onClicked: root.leaveRequested(root.listed)
         }
     }

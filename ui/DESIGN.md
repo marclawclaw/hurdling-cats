@@ -136,7 +136,7 @@ are left out; the space's last row is "4 more to join", which shows them in grey
 hub at most every 300 ms, however many events arrive.
 
 **Row menu** (right click, long press, Menu key; `LogosMenu.contextFor`): Mark as unread / Mark as read, Pin / Unpin, Mute / Unmute, Name this person… /
-Rename for me…, Copy address (direct), Details, Leave… . A space has: Pin, Mute, Rename for me… **[H2]**.
+Rename for me…, Copy address (direct), Details, Leave… ("Leave group…" for a group). A space has: Pin, Mute, Rename for me… **[H2]**.
 
 **Foot:** one row per account that is not online, at most two, then "3 accounts need attention" which opens Settings > Accounts: "Matrix: connecting…",
 "Matrix: offline", "Matrix needs attention", "Matrix isn't running". It replaces the notices across the top. Tapping a row does its fix: opens that settings
@@ -232,6 +232,17 @@ that differs; "Address" in full, wrapped, in a `LogosCopyableText` (direct only)
 `LogosListRow` with `LogosSwitch` for "Pinned" and "Muted"; "Members (24)", with a filter field from 20 up, and per member a menu: Message, Name this person…,
 Copy address; "Invite people…" beside "Members" unless the chat's `invites` is `none`; last "Leave…" or "Delete chat…".
 
+**Running a group**, in Details. Everything here is shown only where the adapter offers it, in the conversation's `can` or the member's `can`, so most members
+see none of it.
+- "Rename for everyone", a link under "Rename for me", turns into a field with the group's own name, "Save" and "Cancel". Enter saves, Esc cancels. What was
+  typed stays if it fails.
+- "Who can invite", a `LogosListRow` with a `LogosComboBox`: "Everyone" or "Only admins". Who may not change it reads it as a fact, under "Who can read this".
+- An admin has a `LogosBadge` "Admin", in grey, as it says what somebody may do and is nothing for you to act on. The member's menu gets "Make admin…" or "Remove as
+  admin", and "Remove from group…". Until the change shows, their row says "Changing…" or "Removing…".
+- "Leave group…" says what it does, which the conversation's `leaving` tells: see "Exact wording". It is left out where leaving isn't possible. If you are the only
+  admin and could make somebody else one, it asks for that first. Where leaving only deletes the chat here, it doesn't.
+- A group that you left, or were removed from, is ended: it stays open to read, and moves to "Earlier chats".
+
 **New chat**, `LogosDialog`: "From" (account; hidden if there is one, else the last used), "Address" (`address_hint` as placeholder), "Name, only for you"
 (optional, sets the local name). Under a line: "Your address, to give to others" with a copy button. An account without an address has "Invitation or address"
 for the first and nothing for the second. Line breaks in a pasted invitation are dropped. Last line, unless every account's `new_groups` is `none`: the link
@@ -284,7 +295,10 @@ When there was no answer, keep today's wording: "No answer. It may or may not ha
 | Connect dialog | **Connect Matrix?** / Hurdling Cats will read and send in all Matrix chats, for the accounts it has now and later. / Module: … · Asked by: … / Names aren't signed, so connect only what you installed yourself. / *Cancel* *Connect* |
 | Disconnect | **Disconnect Matrix?** / Its chats leave this list. Your account and its messages stay. / *Cancel* *Disconnect* |
 | Name a person | **Name this person** / Only you see it. Leave it empty to use their own name or address. / *Cancel* *Save*. For the rest: **Rename for me** / Only you see it. Leave it empty to use its own name. |
-| Leave | **Leave Core dev?** / You may need an invitation to come back. / *Cancel* *Leave* |
+| Leave | **Leave Core dev?** / You may need an invitation to come back. / *Cancel* *Leave*. Where it stays to be read: You get nothing new from it, and need an invitation to come back. What was said stays here to read, until you delete it. Where nobody is told: Its messages are removed from this computer. Nobody else is told. |
+| Leave, as the only admin | **Choose another admin first** / You're the only admin of Core dev. Once you leave, nobody could run it. Make somebody else an admin in the menu beside their name, then leave. / *Cancel* *Show members* |
+| Make an admin | **Make Bob an admin?** / They can then do here what you can, such as removing people. You may not be able to take it back. / *Cancel* *Make admin* |
+| Remove from a group | **Remove Bob from Core dev?** / They get nothing new from it. What they already have stays with them. / *Cancel* *Remove* |
 | Delete an ended chat, a message | **Delete this chat?** / Its messages are removed from this computer. / *Cancel* *Delete*. **Delete this message?** / This can't be undone, and others may have seen it. / *Cancel* *Delete* |
 
 Sentence case, contractions, no exclamation marks. Say "chat" for direct chats and groups, "channel" and "space" for the rest; never "room", "server",
@@ -376,7 +390,7 @@ Hub:
 **Later:**
 - Images and avatars (spike S3), files, link opening. Desktop notifications and a count on Basecamp's icon: neither turned up in Basecamp's source. Raise it upstream.
 - "Mark space as read", sending from an ended chat straight into a new one, `@` completion (needs mentions in `Send`), a full emoji picker, search in messages
-  (needs a contract method), renaming a group and removing people from it (need contract methods).
+  (needs a contract method).
 
 ## Choices the owner may want to overturn
 1. The same person on two protocols stays two rows.

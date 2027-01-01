@@ -2,6 +2,8 @@ import QtQuick
 
 import Logos.Controls
 
+import "logic.js" as Logic
+
 // What can be done to a chat, a channel or a space from its row or its header.
 LogosMenu {
     id: menu
@@ -65,8 +67,8 @@ LogosMenu {
     }
     MenuEntry {
         objectName: "leaveItem"
-        offered: menu.inside
-        text: menu.state_ === "ended" ? "Delete chat…" : "Leave…"
+        offered: menu.inside && Logic.canLeave(menu.listed)
+        text: menu.chat ? Logic.leaveLabel(menu.listed) : ""
         onTriggered: menu.leave(menu.listed)
     }
 }

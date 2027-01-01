@@ -45,8 +45,8 @@ TestCase {
         return findChild(app, name)
     }
 
-    function one(name) {
-        const found = all(name)
+    function one(name, item) {
+        const found = all(name, item)
         verify(found.length > 0, name)
         return found[0]
     }
@@ -1017,6 +1017,151 @@ TestCase {
         open(1)
         menu.itemAt(0).triggered()
         compare(bridge.called("open_chat")[0].args, ["one", "a", "@bob"])
+    }
+
+    // Opens the details of a group that we run, with Bob in it.
+    function openGroup(members) {
+        bridge.chatList = [bridge.group("one", "g")]
+        bridge.memberList = members || [bridge.member("@me", "admin"), bridge.member("@bob", "member", ["set_role", "remove"])]
+        bridge.event("conversations_changed")
+        open(0)
+        app.store.showPanel("details")
+        tryVerify(() => all("member").length === bridge.memberList.length)
+    }
+
+    function shown(name) {
+        return all(name).filter(i => i.visible)
+    }
+
+    function changes() {
+        return bridge.called("manage").map(c => JSON.parse(c.args[1]))
+    }
+
+    // Chooses an entry of a member's menu.
+    function choose(address, entry) {
+        const row = all("member").find(m => m.modelData.address === address)
+        mouseClick(one("memberMore", row))
+        const menu = child("memberMenu")
+        tryVerify(() => menu.opened)
+        verify(child(entry).visible, entry)
+        // The menu takes its new height a moment later.
+        tryVerify(() => child(entry).mapToItem(menu.contentItem, 0, child(entry).height).y <= menu.contentItem.height)
+        mouseClick(child(entry))
+        tryVerify(() => !menu.visible)
+    }
+
+    function confirm(title) {
+        tryVerify(() => child("askYes") && child("askYes").visible)
+        verify(all("member").length > 0)
+        compare(dialogTitle(), title)
+        // It opens with a short movement.
+        waitForRendering(app)
+        mouseClick(child("askYes"))
+    }
+
+    function dialogTitle() {
+        return child("askDialog").title
+    }
+
+    function test_an_admin_makes_another_one_and_removes_them() {
+        openGroup()
+        compare(shown("memberRole").length, 1)
+        choose("@bob", "roleItem")
+        confirm("Make @bob an admin?")
+        compare(changes()[0], { type: "set_role", address: "@bob", role: "admin" })
+        tryVerify(() => shown("memberRole").length === 2)
+        choose("@bob", "roleItem")
+        tryVerify(() => shown("memberRole").length === 1)
+        choose("@bob", "removeItem")
+        confirm("Remove @bob from Chat g?")
+        compare(changes()[2], { type: "remove", address: "@bob" })
+        tryVerify(() => all("member").length === 1)
+    }
+
+    function test_what_the_adapter_does_not_offer_is_not_shown() {
+        bridge.chatList = [bridge.chat("one", "x")]
+        Object.assign(bridge.chatList[0].conversation, { kind: "group", inviters: "admins", leaving: "none" })
+        bridge.memberList = [bridge.member("@me"), bridge.member("@bob", "admin")]
+        bridge.event("conversations_changed")
+        open(0)
+        app.store.showPanel("details")
+        tryVerify(() => all("member").length === 2)
+        for (const name of ["groupRename", "invitersRow", "detailsLeave"])
+            compare(shown(name).length, 0, name)
+        compare(one("invitersFact").text, "Only admins")
+        mouseClick(one("memberMore", all("member").find(m => m.modelData.address === "@bob")))
+        tryVerify(() => child("memberMenu").opened)
+        for (const name of ["roleItem", "removeItem"])
+            verify(!child(name).visible, name)
+    }
+
+    function test_a_group_is_renamed_in_place() {
+        openGroup()
+        mouseClick(one("groupRename"))
+        const field = one("groupNameField")
+        tryVerify(() => field.visible && field.textInput.activeFocus)
+        compare(field.text, "Chat g")
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !field.visible)
+        compare(app.store.panel, "details")
+        mouseClick(one("groupRename"))
+        tryVerify(() => field.textInput.activeFocus)
+        field.text = "  "
+        verify(!one("groupNameSave").enabled)
+        // What was typed is still there after a failure.
+        field.text = " Cats "
+        bridge.failures = { manage: "failed" }
+        keyClick(Qt.Key_Return)
+        compare(changes()[0], { type: "rename", name: "Cats" })
+        verify(field.visible)
+        compare(field.text, " Cats ")
+        bridge.failures = {}
+        mouseClick(one("groupNameSave"))
+        tryVerify(() => !field.visible)
+        tryCompare(one("detailsName"), "text", "Cats")
+    }
+
+    function test_who_can_invite_is_chosen_and_goes_back_after_a_failure() {
+        openGroup()
+        const box = one("inviters")
+        compare(box.currentIndex, 0)
+        bridge.hold = true
+        box.forceActiveFocus()
+        keyClick(Qt.Key_Down)
+        compare(changes()[0], { type: "set_inviters", who: "admins" })
+        verify(!box.enabled)
+        bridge.failures = { manage: "failed" }
+        while (bridge.held.length)
+            bridge.release()
+        tryCompare(box, "currentIndex", 0)
+        bridge.hold = false
+        bridge.failures = {}
+        box.forceActiveFocus()
+        keyClick(Qt.Key_Down)
+        compare(changes().length, 2)
+        tryCompare(box, "currentIndex", 1)
+        verify(box.enabled)
+    }
+
+    function test_the_only_admin_is_told_to_choose_another() {
+        openGroup()
+        one("detailsPanel").positionViewAtEnd()
+        mouseClick(one("detailsLeave"))
+        confirm("Choose another admin first")
+        compare(bridge.called("leave").length, 0)
+        compare(app.store.panel, "details")
+    }
+
+    function test_a_group_that_was_left_stays_to_be_read() {
+        openGroup([bridge.member("@me", "admin"), bridge.member("@bob", "admin")])
+        one("detailsPanel").positionViewAtEnd()
+        compare(one("detailsLeave").text, "Leave group…")
+        mouseClick(one("detailsLeave"))
+        tryVerify(() => child("askYes").visible)
+        verify(child("askDialog").message.indexOf("stays here to read") >= 0)
+        confirm("Leave Chat g?")
+        tryCompare(app.store.current.conversation.state, "type", "ended")
+        tryVerify(() => one("detailsLeave").text === "Delete chat…")
     }
 
     function test_changing_tabs_does_not_read_what_was_marked_unread() {

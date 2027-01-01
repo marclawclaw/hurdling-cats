@@ -623,6 +623,43 @@ function threadLine(thread, now) {
                                                                                                 : time(thread.activity_ms, now))
 }
 
+// --- groups ---
+
+// Whether the adapter offers `what` for a chat, a member or a message.
+function can(thing, what) {
+    return (thing.can || []).indexOf(what) >= 0
+}
+
+// Whether a chat stays, ended, once it is left.
+function keptWhenLeft(listed) {
+    return listed.conversation.leaving === "kept" && ["invited", "joinable", "ended"].indexOf(listed.conversation.state.type) < 0
+}
+
+function canLeave(listed) {
+    return listed.conversation.leaving !== "none" || isEnded(listed)
+}
+
+function leaveLabel(listed) {
+    return isEnded(listed) ? "Delete chat…" : listed.conversation.kind === "group" ? "Leave group…" : "Leave…"
+}
+
+// What leaving does, which differs by protocol.
+function leaveNote(listed) {
+    switch (listed.conversation.leaving) {
+    case "kept": return "You get nothing new from it, and need an invitation to come back. What was said stays here to read, "
+                        + "until you delete it."
+    case "forgotten": return "Its messages are removed from this computer. Nobody else is told."
+    }
+    return "You may need an invitation to come back."
+}
+
+// Whether we are the only admin among people of whom we could make another one.
+function onlyAdmin(members) {
+    return members.some(function (m) { return m.me && m.role === "admin" })
+           && !members.some(function (m) { return !m.me && m.role === "admin" })
+           && members.some(function (m) { return !m.me && can(m, "set_role") })
+}
+
 // --- accounts ---
 
 // Every account and adapter that is not working, as {text, module, fix: "settings", "reconnect" or ""}.
