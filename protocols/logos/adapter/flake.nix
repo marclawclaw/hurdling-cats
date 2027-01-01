@@ -5,10 +5,10 @@
     logos-module-builder.url = "github:logos-co/logos-module-builder/0.4.0";
     # The input's name is the dependency's name, which is how the builder finds it. It keeps its own
     # builder, so it is built as released.
-    chat_module.url = "github:logos-co/logos-chat-module/v0.4.1";
+    phi_chat_module.url = "github:marclawclaw/logos-chat-module/a695255c4a56d04b45312eebb54eabcbeb1f3400";
   };
 
-  outputs = inputs@{ logos-module-builder, chat_module, ... }:
+  outputs = inputs@{ logos-module-builder, phi_chat_module, ... }:
     let
       nixpkgs = logos-module-builder.inputs.nixpkgs;
       # Only what is built, so that other changes to the repository don't rebuild it.
@@ -33,8 +33,8 @@
       packages = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ] (system:
         let
           adapter = build system { src = source system; configFile = ./metadata.json; flakeInputs = inputs; };
-          chat = chat_module.packages.${system};
-          delivery = chat_module.inputs.logos-delivery-module;
+          chat = phi_chat_module.packages.${system};
+          delivery = phi_chat_module.inputs.logos-delivery-module;
         in
         adapter // {
           test-ui-lgx = (build system {
@@ -42,11 +42,11 @@
             configFile = ./test-ui/metadata.json;
             flakeInputs = inputs // { ${name}.packages.${system} = adapter; };
           }).lgx;
-          # What has to be installed beside the adapter, at the revisions chat_module pins.
-          chat_module-lgx = chat.lgx;
+          # What has to be installed beside the adapter, at the revisions phi_chat_module pins.
+          phi_chat_module-lgx = chat.lgx;
           inherit (chat) delivery_module-lgx rln_module-lgx rln_lez_module-lgx membership_allocation_client_module-lgx;
-          # The same for a released Basecamp. They are not re-exported, so they come from where chat_module gets them.
-          chat_module-lgx-portable = chat.lgx-portable;
+          # The same for a released Basecamp. They are not re-exported, so they come from where phi_chat_module gets them.
+          phi_chat_module-lgx-portable = chat.lgx-portable;
           delivery_module-lgx-portable = delivery.packages.${system}.lgx-portable;
           rln_module-lgx-portable = delivery.inputs.rln_module.packages.${system}.lgx-portable;
           rln_lez_module-lgx-portable = delivery.inputs.rln_lez_module.packages.${system}.lgx-portable;
@@ -59,7 +59,7 @@
             done
             echo "${module}: commit ${source.rev or "unknown"}" >> $out/SOURCES.txt
           '') {
-            inherit chat_module;
+            inherit phi_chat_module;
             delivery_module = delivery;
             inherit (delivery.inputs) logos-delivery rln_module rln_lez_module membership_allocation_client_module;
           }));

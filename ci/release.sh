@@ -187,7 +187,7 @@ Download the \`.lgx\` files and install them in Basecamp in this order: \`hurdli
 - The packages are not signed. Compare them with \`SHA256SUMS\`: \`sha256sum -c SHA256SUMS\`.
 END
   if grep -q '^hurdling_cats_logos_module ' <<<"$names"; then
-    echo "- Logos Chat also needs \`chat_module\` $(jq -r '.dependencies[] | select(.name? == "chat_module").version' protocols/logos/adapter/metadata.json) and the modules it depends on, which are not included."
+    echo "- Logos Chat also needs \`phi_chat_module\` $(jq -r '.dependencies[] | select(.name? == "phi_chat_module").version' protocols/logos/adapter/metadata.json) and the modules it depends on, which are not included."
   fi
   if grep -q '^hurdling_cats_signal_module ' <<<"$names"; then
     echo "- The Signal packages are under the AGPL-3.0, unlike the others: see \`hurdling_cats_signal_module-LICENSE.txt\`. Their source is \`hurdling_cats_signal_module-$1-source.tar.xz\`. Whoever passes them on has to pass that on too. Not made, supported or endorsed by Signal."

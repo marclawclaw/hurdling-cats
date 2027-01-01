@@ -45,14 +45,19 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
 - **After you restart, write first.** Chats with one person go on, but what they write before your next message
   is lost, and they aren't told. The chat says so until you write.
 - **If only the other person restarted, what you send is lost without a warning** until they write again.
+- **Groups only work with people who use Hurdling Cats.** Logos changed the group protocol after the release that its
+  own Chat app uses. Somebody there joins your group, but neither side gets the other's messages. Chats with one
+  person work with everybody.
 - **Every restart ends your groups.** They turn read-only. Ask a member to invite you again.
 - "Handed to the network" doesn't mean it arrived. Logos Chat doesn't report failed sends either.
 - Message history is stored by Logos Chat itself, under a key derived from the file's path. Treat it as
   unencrypted.
 - Both people must be on the same network. This app starts on `logos.dev`; the stock Chat app defaults to
   `logos.test`.
-- In a profile shared with the stock Chat app, both use one account: whichever starts first picks the
-  network, and "Leave" deletes the chat there too. `./dogfood.sh` uses its own profile.
+- Hurdling Cats uses [φ Chat Module](https://github.com/marclawclaw/logos-chat-module), our fork of Logos' own, with an
+  account of its own. It shares nothing with the stock Chat app, and both can be installed.
+- **If you used Logos Chat in Hurdling Cats before the fork, you start again** with a new address and no chats. Send
+  people your new address. The old account stays with Logos' `chat_module`, which the stock Chat app uses.
 
 ## Before you use Freenet
 

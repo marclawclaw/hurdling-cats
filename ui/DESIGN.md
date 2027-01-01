@@ -336,7 +336,7 @@ Same order in each, on one `LogosFormLayout` page with headings, so that the sec
 | Security | Is this device trusted; how messages are kept on this computer | Recovery key, verified or not, keyring warning; later emoji verification and device list | "Messages are kept here without real encryption." |
 | Privacy | What others learn from you | "Send read receipts" (on). Off sends private ones | Nothing yet: say that no read receipts exist |
 | Network | Where it connects | Homeserver | Network, with "Everyone you talk to must be on the same one." |
-| Limits | What will surprise you, in two or three sentences | Images show as names only; one account | After a restart, write first; restarts end groups; if the other person restarted, what you send is lost until they write; shared with the Logos Chat app |
+| Limits | What will surprise you, in two or three sentences | Images show as names only; one account | After a restart, write first; restarts end groups; if the other person restarted, what you send is lost until they write; groups only with Hurdling Cats users; separate from the Logos Chat app's account |
 | Leave | Sign out, and what is lost | As now | "Delete all ended chats"; stopping the account |
 
 For later apps: **Signal** needs linking by QR code, the linked device's name and safety numbers.
