@@ -22,7 +22,22 @@ TestCase {
 
     function place(i) { return bridge.chatList[i].place }
     function key(i) { return store.main.rows.get(i).key }
-    function sends() { return bridge.called("act").map(c => JSON.parse(c.args[1])).filter(a => a.type === "send") }
+    function sends() { return bridge.called("act").map(c => JSON.parse(c.args[1])).filter(a => a.type.indexOf("send") === 0) }
+
+    function test_what_waits_for_a_backend_that_stops_gets_an_answer() {
+        bridge.hold = true
+        const replies = []
+        store.call("people", [], r => replies.push(r.error.code))
+        bridge.viewModuleReadyChanged("hurdling_cats_ui", false)
+        store.call("people", [], r => replies.push(r.error.code))
+        compare(replies, ["unavailable", "unavailable"])
+        bridge.hold = false
+        bridge.release()
+        compare(replies.length, 2)
+        bridge.viewModuleReadyChanged("hurdling_cats_ui", true)
+        store.call("people", [], r => replies.push(r.ok))
+        compare(replies.length, 3)
+    }
 
     function test_window_is_newest_first_and_grows_backwards() {
         bridge.fill("x", 120)
@@ -780,7 +795,7 @@ TestCase {
         bridge.failures = { act: "not_possible" }
         store.send(store.main, "my cat", null, cat)
         store.send(store.main, "", null, cat)
-        store.setDraft(JSON.stringify(Object.values(place(1))), { text: "", replyTo: null, image: cat })
+        store.setDraft(JSON.stringify(Object.values(place(1))), { text: "", replyTo: null, attached: cat })
         store.keep()
         bridge.failures = {}
         verify(bridge.kept.indexOf("QUJD") < 0, "too large to keep")
@@ -788,10 +803,24 @@ TestCase {
         for (let i = 0; i < 2; ++i) {
             restart()
             compare(unsent(0).map(Logic.lostNote), [". cat.png wasn't kept, so sent again, it goes without it.", ". cat.png wasn't kept."])
-            compare(rows().find(r => r.title === "Chat y").line, "Draft: Picture")
+            compare(rows().find(r => r.title === "Chat y").line, "Draft: Attachment")
         }
         store.sendAgain(unsent(0)[0])
         compare([sends()[0].text, sends()[0].image], ["my cat", null])
+    }
+
+    function test_a_file_is_sent_as_one_and_its_name_survives_quitting() {
+        const trip = { name: "trip.pdf", mime: "application/pdf", duration_ms: null, data: "QUJD" }
+        store.open(place(0))
+        store.send(store.main, "my trip", "m1", trip)
+        const sent = sends()[0]
+        compare(sent, { type: "send_file", text: "my trip", reply_to: "m1", request: sent.request, run: "one 0", file: trip })
+        store.setDraft(JSON.stringify(Object.values(place(1))),
+                       { text: "", replyTo: null, attached: Object.assign({}, trip, { duration_ms: 900 }) })
+        store.keep()
+        verify(bridge.kept.indexOf("QUJD") < 0, "too large to keep")
+        restart()
+        compare(rows().find(r => r.title === "Chat y").line, "Draft: Attachment")
     }
 
     function test_a_message_that_was_sent_is_not_offered_again() {

@@ -38,7 +38,9 @@ LogosDialog {
                 return
             busy = false
             if (r.ok !== undefined) {
-                link = r.ok.link
+                var adapter = store.adapter(place.module), listed = store.index.byKey[Logic.key(place)]
+                // Not the name that we gave it, which is ours alone.
+                link = Logic.groupLink(r.ok.link, listed ? listed.conversation.name : "", adapter ? adapter.info.protocol : "")
                 note = Logic.clean(r.ok.note)
             } else {
                 error = r.error.code === "unavailable" ? "No answer. You can try again." : Logic.clean(r.error.message)
@@ -85,6 +87,13 @@ LogosDialog {
             copyText: root.link
             copyButtonItem.objectName: "copyLink"
             textItem.wrapMode: TextEdit.WrapAnywhere
+        }
+        LogosText {
+            visible: root.link.indexOf("basecamp:") === 0
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: Theme.palette.textSecondary
+            text: "It opens in Hurdling Cats, which they need to have. They can also paste it in a new chat there."
         }
         LogosText {
             objectName: "linkError"

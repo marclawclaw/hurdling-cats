@@ -30,10 +30,26 @@ pub trait HurdlingCatsModule: Send + Sync + 'static {
     fn members(&self, place: String) -> String;
     /// An empty `before` asks for the newest messages.
     fn window(&self, place: String, before: String, limit: i64) -> String;
-    /// A message's picture, as a data URL. Waits for the network, for up to a minute.
+    /// A message's picture, as a data URL. Waits for the network, for up to a minute. So do `save_file` and `play`.
     fn image(&self, place: String, key: String) -> String;
     /// The picture in this file, as `act` sends one.
     fn open_image(&self, path: String) -> String;
+    /// This file, as `act` sends one. It has at most `most` bytes.
+    fn open_file(&self, path: String, most: i64) -> String;
+    /// Writes a message's picture or file into the folder, under this name or one like it that is free. Answers which.
+    fn save_file(&self, place: String, key: String, folder: String, name: String) -> String;
+    /// Starts to record a voice message for which `most` bytes are enough.
+    fn record(&self, most: i64) -> String;
+    /// Ends it. Answers with the file, as `act` sends one.
+    fn recorded(&self, most: i64) -> String;
+    fn discard_recording(&self) -> String;
+    /// Plays a message's recording, in place of what plays.
+    fn play(&self, place: String, key: String) -> String;
+    /// The same for one that isn't sent yet, in base64.
+    fn play_file(&self, file: String) -> String;
+    fn stop_playing(&self) -> String;
+    /// How far the recording and the playing are. A recording that nobody asks about for 4 seconds is given up.
+    fn sound(&self) -> String;
     fn act(&self, place: String, action: String) -> String;
     /// This and the next six wait for the network, for up to a minute.
     fn open_chat(&self, module: String, account: String, address: String) -> String;
@@ -104,6 +120,11 @@ fn place(json: &str) -> Result<Place> {
     argument(json)
 }
 
+/// A size, as the calls have it.
+fn bytes(n: i64) -> usize {
+    usize::try_from(n).unwrap_or(0)
+}
+
 impl HurdlingCatsModule for Module {
     fn on_context_ready(&self, ctx: &RustModuleContext) {
         if !ctx.instance_persistence_path.is_empty() {
@@ -162,6 +183,42 @@ impl HurdlingCatsModule for Module {
 
     fn open_image(&self, path: String) -> String {
         self.answer(|h| h.open_image(&path))
+    }
+
+    fn open_file(&self, path: String, most: i64) -> String {
+        self.answer(|h| h.open_file(&path, bytes(most) as u64))
+    }
+
+    fn save_file(&self, at: String, key: String, folder: String, name: String) -> String {
+        self.answer(|h| h.save_file(&place(&at)?, &key, &folder, &name))
+    }
+
+    fn record(&self, most: i64) -> String {
+        self.answer(|h| h.record(bytes(most)))
+    }
+
+    fn recorded(&self, most: i64) -> String {
+        self.answer(|h| h.recorded(bytes(most)))
+    }
+
+    fn discard_recording(&self) -> String {
+        self.answer(|h| Ok(h.discard_recording()))
+    }
+
+    fn play(&self, at: String, key: String) -> String {
+        self.answer(|h| h.play(&place(&at)?, &key))
+    }
+
+    fn play_file(&self, file: String) -> String {
+        self.answer(|h| h.play_file(&file))
+    }
+
+    fn stop_playing(&self) -> String {
+        self.answer(|h| Ok(h.stop_playing()))
+    }
+
+    fn sound(&self) -> String {
+        self.answer(|h| Ok(h.sound()))
     }
 
     fn act(&self, at: String, action: String) -> String {

@@ -62,6 +62,8 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
 - **Groups only work with people who use Hurdling Cats.** Logos changed the group protocol after the release that its
   own Chat app uses. Somebody there joins your group, but neither side gets the other's messages. Chats with one
   person work with everybody, as plain text: their app can't show replies and reactions, so you aren't offered them.
+- **A link to your group lets in one person**, whoever uses it first, within 7 days. Your app lets them in while it is
+  running. Whoever sees the link can read your address and the group's name in it, so send it to one person, privately.
 - Changes to a group take about two minutes. The app shows them as pending until they are there, and says so if one didn't
   happen.
 - "Sent, arrival not confirmed" means that the network has it. "Delivered" comes when the other person's app confirms it: by itself
@@ -69,6 +71,18 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
 - "Send again" sends the same message, so nobody gets it twice, unless the app warns you that they may.
 - **You can have several identities**, each with its own address and chats. They share one connection to the network, so
   whoever runs the computers you connect to can tell that they belong together.
+- **You can use an identity on several computers, and get it back after losing one.** "Save a backup…" in Logos Chat Settings
+  writes its key and its messages to a file, locked with a passphrase that you choose. "Use a backup…" on the other computer
+  starts it there. Whoever has the file and the passphrase is you, and nobody can open it without the passphrase.
+- **A computer that starts from a backup has to be let back into your chats**, which happens by itself: about three minutes
+  after it starts if another of your computers is on, and about ten if only the people you write with are. What they write
+  before that doesn't reach it. In a group with somebody on an older Hurdling Cats, an admin's app has to let it in, and a chat
+  with somebody on Logos' own Chat app has to be started again.
+- Your computers don't share what you read, your drafts and the names you give people. "Delivered" only shows where you
+  wrote, and a link to your group only works while the computer that made it is on. Anybody can see how many you use.
+- **You can take a computer off an identity**, for example one that you gave away. It can't read or write from then on, but it
+  still has the key. If somebody stole it and can read its files, start a new identity. For a few minutes after, messages may
+  not go out, and the app says so.
 - **A throwaway identity is never saved**, and is erased when you close Basecamp. Nobody is told. Its address and name stay in
   Logos' public directory, and the names you gave people stay on this computer.
 - **"Hide where you write from" hides your IP address when you send, and nothing else.** It uses Logos' mix network. Without a
@@ -76,8 +90,12 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
   start a chat with people on other apps while it is on, and it starts and stops when you restart Basecamp.
 - Message history and keys are stored by Logos Chat itself, under a key derived from the file's path. Treat them as
   unencrypted.
-- **Pictures only work with people who use Hurdling Cats**, and arrive small, at most 40 KB, because that is what fits
-  through Logos' mixnet. Logos' own Chat app can't show them, so none are sent to it.
+- **Pictures, files and voice messages only work with people who use Hurdling Cats**, in this version or a later one. At most
+  40 KB fits through Logos' mixnet, so pictures arrive small, and a voice message has up to 50 seconds. Logos' own Chat app
+  can't show them, so none are sent to it. An older Hurdling Cats shows nothing of a file or a voice message.
+- **Files are sent as they are**, with all that is in them, such as the author of a document. Only pictures are made anew,
+  without the place and the camera.
+- Recording and playing need PipeWire or PulseAudio, which Fedora and most other desktops have.
 - Both people must be on the same network. This app starts on `logos.dev`; the stock Chat app defaults to
   `logos.test`.
 - Hurdling Cats uses [φ Chat Module](https://github.com/marclawclaw/logos-chat-module), our fork of Logos' own, with an

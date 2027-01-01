@@ -410,7 +410,7 @@ Item {
                         }
                         LogosLink {
                             objectName: "emptyCode"
-                            text: "Show as QR code"
+                            text: "QR code or link"
                             labelItem.font.pixelSize: Theme.typography.secondaryText
                             onActivated: root.codeRequested(account.modelData.place)
                         }

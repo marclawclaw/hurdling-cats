@@ -205,20 +205,34 @@ only there where the account has `sends_images`, and not in a chat that is `text
 - The app's sandbox can't read files or reach the network, so the hub does both (`image`, `open_image`), and makes every picture anew: upright, as JPEG or PNG,
   within 2048 px and 1 MiB to show, 2560 px and 3 MiB to send. What a file says of the camera and the place is gone then.
 - `Pictures` loads two at a time, the last one that came into view first, and keeps the last 40 that were on screen.
-- A moving GIF stands still. Videos and other files show as their names.
+- A moving GIF stands still. What an account can't send or open, such as a video in Matrix, shows as its name.
+
+**Files and voice messages** go where the account has a `max_file`, which is the largest it takes, and not in a chat that is `text_only`. There the button left
+of the field is a paperclip and picks any file: a picture is sent as one, all else as it is. A file shows as a card with its name, its size and "Save", and
+Enter on the message saves it too: in Downloads, next to what has its name already, and the toast says under which name. "Save in Downloads" is in the menu of pictures too.
+It is never opened from here.
+
+- The microphone, between the field and Send, records. In place of the field are then the time, how long it can get, how loud it is, and four ways on: discard
+  (Esc), stop, which lays it above the field to be heard first, and send (Return). When it is full, it stops by itself and waits there. Opening another
+  chat discards it.
+- A voice message shows as a card with Play, which is then Stop, how far it is, and its length. Enter on the message plays it. One plays at a time, and it stops when
+  its chat is left.
+- Basecamp gives an app neither microphone nor speakers, so the hub does both (`record`, `recorded`, `play`, `sound`), through the computer's sound server:
+  PipeWire or PulseAudio. It gives up a recording that the UI doesn't ask about for four seconds, so that none goes on unseen.
+- Speech is Ogg Opus, as in Signal, WhatsApp and Matrix: 16 kHz, 16 kbit/s, and less for a longer one. About 50 seconds fit in 40 KB.
 
 **In place of the composer.** Invited: "You're invited to this chat.", Accept, Decline. Joinable: "You haven't joined this channel.", Join. Read-only and
 ended: the adapter's reason, and on an ended direct chat the button "Continue in a new chat".
 
 ## What survives quitting
 Drafts, and every message that isn't sent, for whatever reason. The hub keeps them in a file of their own, encrypted, with the key in the system keyring, or in a
-file beside it if there is no keyring. What was typed over a sent message isn't kept, and neither is a picture, which can be larger than all of the rest.
+file beside it if there is no keyring. What was typed over a sent message isn't kept, and neither is a picture, a file or a recording, which can be larger than all of the rest.
 - After a restart their rows say "Draft: …" and "Not sent", as before. In the chat, the draft is in the field, and the message has its old reason, "Send again" and
   "Discard". Nothing is sent by itself.
 - A message that was on its way says "Closed while sending. It may or may not have been sent." Each one has the warning that sending again may repeat it, because
   adapters forget what they have sent when they stop.
 - If the message that it answers can't be found any more, it says so, and "Send again" sends it without the quote.
-- Where a picture was, its name stays, and that it wasn't kept. "Send again" then sends the words alone, and isn't there if there were none.
+- Where one was, its name stays, and that it wasn't kept. "Send again" then sends the words alone, and isn't there if there were none.
 - What is sent, discarded or emptied is removed at once. So is what belongs to a chat that was left or to an account that was signed out, ten seconds later. What belongs to an account that
   isn't running, or whose protocol was disconnected, stays.
 - Nothing of a throwaway account (`temporary`) is kept: no draft, no unsent message, no mark. Details says "throwaway" beside it. Only a name that you gave to somebody stays, as it is
@@ -292,13 +306,17 @@ see none of it.
 - A group that you left, or were removed from, is ended: it stays open to read, and moves to "Earlier chats".
 
 **New chat**, `LogosDialog`: "From" (account; hidden if there is one, else the last used), "Address" (`address_hint` as placeholder), "Name, only for you"
-(optional, sets the local name). Under a line: "Your address, to give to others" with a copy button and "Show as QR code". An account without an address has "Invitation or address"
+(optional, sets the local name). Under a line: "Your address, to give to others" with a copy button and "QR code or link". An account without an address has "Invitation or address"
 for the first and nothing for the second. Line breaks in a pasted invitation are dropped. Last line, unless every account's `new_groups` is `none`: the link
 "Make a group instead", to New group with the same account. Main button "Start chat".
 
 **Your address as a QR code**, `LogosDialog`: account and protocol, the code (`LogosQrCode`, black on white in both themes) of exactly the address, the address in
-full with a copy button, and what to do with it. "Show as QR code" opens it beside your address in New chat, Settings > Accounts, the empty list and "Verify this
-person". Not for an account without an address, and never for an invitation link: that is a secret, and a code on a screen can be photographed.
+full with a copy button, and what to do with it. "Copy link" copies a link that starts a chat with you. "QR code or link" opens it beside your address in New chat,
+Settings > Accounts, the empty list and "Verify this person". Not for an account without an address, and never for an invitation link: that is a secret, and a code on a screen can be photographed.
+
+**A link to somebody, or to their group**, clicked or pasted in "Address": New chat becomes "Start this chat?" with their address, or "Join this group?". It says that
+anybody can make such a link, with any name in it, and never takes that name for one that you gave. Nothing has the keyboard. A chat that is there already opens at once.
+Without an account of that protocol it first offers to add one, and goes on afterwards.
 
 **Verify this person**, `LogosDialog`: their address, large, in groups of 4 characters and 4 groups to a line, so that both people see the same lines; then yours in
 the same way, as they want to check you too. Buttons "Cancel", which has the keyboard, and "It matches".
@@ -314,7 +332,7 @@ to invite people with."
 person; after a failure, the reason and "Try again". The link is gone when the dialog closes.
 
 **Settings**, `LogosSections`:
-- *Accounts.* A card per adapter: protocol, state, and per account its name, address with a copy button and "Show as QR code" (if it has one), state. Buttons "Open settings" and, in `⋯`,
+- *Accounts.* A card per adapter: protocol, state, and per account its name, address with a copy button and "QR code or link" (if it has one), state. Buttons "Open settings" and, in `⋯`,
   "Disconnect…". Page button "Add account". "Reconnect" when one isn't running. The module name is small print.
 - *Chats.* "Send with" (Enter / Ctrl+Enter), "Mark chats read when I see them" (on), "Show message previews in the list" (on), and a line without a switch, "Drafts and
   unsent messages": "Kept on this computer when you quit, encrypted", or "…, without real encryption: there is no system keyring for the key", or "Lost when you quit:
@@ -323,7 +341,7 @@ person; after a failure, the reason and "Try again". The link is gone when the d
 ## First run and more accounts
 With nothing connected, one `LogosStateView` fills the app, with no empty panes. "Add account" opens Basecamp's chooser, then the protocol's settings app.
 Back here comes the connect dialog, then the Chats tab with "Loading chats…". With no chats yet it says "No chats yet", with "New chat" and the address of every
-account that has one, with a copy button and "Show as QR code". A second account is the same button in Settings > Accounts, for the same or another protocol. From then on rows name their
+account that has one, with a copy button and "QR code or link". A second account is the same button in Settings > Accounts, for the same or another protocol. From then on rows name their
 protocol. The settings app says so if its protocol allows only one account.
 
 ## States
@@ -371,7 +389,7 @@ Sentence case, contractions, no exclamation marks. Say "chat" for direct chats a
 | Ctrl+, and Ctrl+/ | Settings, keyboard list |
 | Enter, Shift+Enter | Send, new line (swapped by the setting: Ctrl+Enter sends, Enter is a new line) |
 | Up, in an empty composer | Edit your last message, if `can` has `edit` |
-| Shift+Tab, in the composer | To the messages. Then Up/Down moves, R reply, T thread, E edit, Del delete, C copy, Enter the picture, Menu the menu, Esc back |
+| Shift+Tab, in the composer | To the messages. Then Up/Down moves, R reply, T thread, E edit, Del delete, C copy, Enter shows the picture, plays or saves, Menu the menu, Esc back |
 | Up/Down, Enter, Menu, in the list | Move, open, row menu. In Spaces, Left/Right close and open |
 | Esc | The first that applies: close the menu or dialog, stop editing or replying, clear the search, close the panel, go back (narrow), go to the newest message |
 
@@ -391,7 +409,7 @@ All in the local clone and in what Basecamp 0.4.2 ships:
   `LogosLink`, `LogosDialog`, `LogosWarningDialog` (leave, delete), `LogosNotice`, `LogosToast`, `LogosStateView`, `LogosSpinner`, `LogosInfoButton`,
   `LogosToolTip`, `LogosCopyableText`, `LogosCopyButton`, `LogosTextArea`, `LogosTextField`, `LogosComboBox`, `LogosScrollBar`.
 - Ours, in `qml/HurdlingCats/`: `Avatar`, `Glyph`, `Tints`, `ChatRow`, `TreeRow`, `CountBadge`, `StatusLine`, `Timeline`, `MessageSearch`, `MessageRow`,
-  `Picture`, `PictureView`, `Composer`, `DetailsPanel`, `ThreadPanel`, `AccountPicker`, `VerifiedMark`. `Chip` goes.
+  `Picture`, `PictureView`, `FileCard`, `Composer`, `DetailsPanel`, `ThreadPanel`, `AccountPicker`, `VerifiedMark`. `Chip` goes.
   `LogosListRow` is too tall (52 to 64) for the sidebar.
 - `LogosIcons` has info, more, search, copy, close, back, arrows, check, warning, trash and refresh. Ship our own SVGs for plus, pin, mute, reply, thread,
   react, arrow-down, send, chat, channel, person, group, pencil, envelope, archive, clock, two checks, check in a ring, paperclip and lock in `qml/icons/`: 20 by 20, white, strokes
@@ -408,7 +426,7 @@ Same order in each, on one `LogosFormLayout` page with headings, so that the sec
 | Security | Is this device trusted; how messages are kept on this computer | Recovery key, verified or not, keyring warning; later emoji verification and device list | "Messages are kept here without real encryption." |
 | Privacy | What others learn from you | "Send read receipts" (on). Off sends private ones | "Hide where you write from" (off), and under it whether it is in force, never more than the network's node confirms. Say that no read receipts exist |
 | Network | Where it connects | Homeserver | Network, with "Everyone you talk to must be on the same one." |
-| Limits | What will surprise you, in two or three sentences | Videos and other files show as names only; one account | If somebody restarted Logos' own app, what you send is lost until they write; groups and pictures only with Hurdling Cats users; changes to a group take about two minutes; separate from the Logos Chat app's account |
+| Limits | What will surprise you, in two or three sentences | Videos and other files show as names only; one account | If somebody restarted Logos' own app, what you send is lost until they write; groups, pictures, files and voice messages only with Hurdling Cats users; changes to a group take about two minutes; separate from the Logos Chat app's account |
 | Leave | Sign out, and what is lost | As now | "Delete all ended chats"; stopping the account |
 
 For later apps: **Signal** needs linking by QR code, the linked device's name and safety numbers.
@@ -450,7 +468,7 @@ Hub:
 11. Settings apps: the common order, "Connected" state, Matrix read receipts, Logos limits and deleting ended chats.
 
 **Later:**
-- Avatars, files, pasting and dropping a picture, saving one, link opening.
+- Files and voice messages in Matrix and Signal. Avatars, pasting and dropping a picture, link opening.
 - "Mark space as read", sending from an ended chat straight into a new one, `@` completion (needs mentions in `Send`), a full emoji picker, search further back
   and in threads (needs a contract method).
 

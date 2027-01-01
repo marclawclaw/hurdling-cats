@@ -474,8 +474,15 @@ fn fake() -> Arc<Fake> {
     fake
 }
 
-const SHORT: Waits =
-    Waits { first_message: Duration::from_millis(300), offline: Duration::from_millis(300), change: Duration::from_millis(1500) };
+/// The largest file that the account says it takes.
+const MOST: usize = 40 << 10;
+
+const SHORT: Waits = Waits {
+    first_message: Duration::from_millis(300),
+    offline: Duration::from_millis(300),
+    change: Duration::from_millis(1500),
+    let_in: Duration::ZERO,
+};
 
 fn open(fake: &Arc<Fake>, dir: &std::path::Path) -> (Adapter, Arc<Heard>) {
     let heard = Arc::new(Heard::default());
@@ -976,7 +983,7 @@ fn groups() {
 
     let made = a.create_group(ME, " Dogs ").unwrap();
     let group = find(&a, &made);
-    assert_eq!((group.name.as_str(), group.kind, group.invites), ("Dogs", Kind::Group, Invites::Addresses));
+    assert_eq!((group.name.as_str(), group.kind, group.invites), ("Dogs", Kind::Group, Invites::Either));
     let invite = |to: &str, addresses: &[&str]| a.invite(ME, to, &addresses.iter().map(|a| a.to_string()).collect::<Vec<_>>());
     let bad = invite(&made, &[BOB, "bob"]).unwrap_err();
     assert!(bad.code == Code::Invalid && bad.message.starts_with("bob "), "{bad:?}");
@@ -1549,7 +1556,8 @@ fn nothing_but_text_goes_to_an_app_that_reads_only_that() {
     let react = Action::React { key: heard.key, emoji: "x".into(), on: true };
     assert_eq!(a.act(ME, DIRECT, react).unwrap_err().code, Code::NotPossible);
     assert!(find(&a, DIRECT).text_only);
-    assert!(a.act(ME, DIRECT, picture(&a, 10, "", "p")).unwrap_err().message.contains("can't show pictures"));
+    assert!(a.act(ME, DIRECT, picture(&a, 10, "", "p")).unwrap_err().message.contains("can't show anything but text"));
+    assert!(a.act(ME, DIRECT, file(&a, 10, None, "", "f")).unwrap_err().message.contains("can't show anything but text"));
     assert!(fake.all_typed("direct").is_empty());
 
     // A chat that was there only as history, as whoever it is with has no newer app than we knew.
@@ -1631,13 +1639,15 @@ fn nothing_of_a_throwaway_identity_is_written_down() {
         let key = a.window(ALT, DIRECT, None, 1).unwrap().messages.remove(0).key;
         a.act(ALT, DIRECT, Action::MarkRead { key }).unwrap();
         assert_eq!(a.conversations(ALT).unwrap()[0].unread, 0);
+        let group = a.create_group(ALT, "Alts").unwrap();
+        a.invite_link(ALT, &group).unwrap();
         // Something else that is saved.
         a.hide(false).unwrap();
         let saved = || std::fs::read_to_string(dir.join("state.json")).unwrap();
-        assert_eq!(saved().contains("new1"), !temporary, "{}", saved());
+        assert_eq!([saved().contains("new1"), saved().contains(ALT)], [!temporary; 2], "{}", saved());
         a.remove_identity(ALT).unwrap();
         until("removed", || a.accounts().unwrap().len() == 1 && !a.settings().busy);
-        assert!(!saved().contains("new1"));
+        assert!(!saved().contains("new1") && !saved().contains(ALT));
     }
 }
 
@@ -1713,7 +1723,14 @@ fn picture(a: &Adapter, bytes: usize, text: &str, request: &str) -> Action {
     Action::Send { text: text.into(), reply_to: None, request: request.into(), run: conformance::run_of(a, ME), image: Some(image) }
 }
 
-/// The messages that are pictures.
+/// A file of this many bytes. A voice message if it has a duration.
+fn file(a: &Adapter, bytes: usize, duration_ms: Option<u32>, text: &str, request: &str) -> Action {
+    let data = BASE64_STANDARD.encode((0..bytes).map(|i| (i * i % 251) as u8).collect::<Vec<_>>());
+    let file = NewFile { name: "trip.pdf".into(), mime: "application/pdf".into(), duration_ms, data };
+    Action::SendFile { text: text.into(), reply_to: None, request: request.into(), run: conformance::run_of(a, ME), file }
+}
+
+/// The messages that are pictures or files.
 fn pictures(a: &Adapter, conversation: &str) -> Vec<hurdling_cats_interface::Message> {
     let all = a.window(ME, conversation, None, 200).unwrap().messages;
     all.into_iter().filter(|m| matches!(m.body, Body::Media { .. })).collect()
@@ -1759,6 +1776,52 @@ fn a_picture_arrives_in_any_order() {
     assert_eq!((find(&a, DIRECT).unread, find(&a, DIRECT).preview.as_deref()), (1, Some("look")));
     a.act(ME, DIRECT, Action::MarkRead { key: whole.key }).unwrap();
     assert_eq!(find(&a, DIRECT).unread, 0);
+}
+
+#[test]
+fn a_file_and_a_voice_message_arrive_in_any_order() {
+    for (duration, what, kind) in [(None, "trip.pdf", "file"), (Some(7200), "Voice message", "audio")] {
+        let here = fake();
+        let (a, _) = open(&here, &dir(&format!("{kind}-here")));
+        let key = a.act(ME, DIRECT, file(&a, MOST, duration, "", "r")).unwrap().unwrap();
+        until("sent", || sent(&a, DIRECT, &key) == Sent::HandedOff);
+        let mut pieces = here.all_typed("direct");
+        assert!(pieces.iter().all(|p| p.content_type == "application/x-hurdling-cats-file"));
+        pieces.reverse();
+        let last = pieces.split_off(pieces.len() - 1);
+
+        let there = fake();
+        let (b, _) = open(&there, &dir(&format!("{kind}-there")));
+        there.arrive("direct", &pieces);
+        b.changed(Some("direct"));
+        until("begun", || pictures(&b, DIRECT).len() == 1);
+        let part = pictures(&b, DIRECT).remove(0);
+        let Body::Media { name, file: None, image: None, .. } = &part.body else { panic!("{:?}", part.body) };
+        assert_eq!(name, &format!("{} of {} parts arrived", pieces.len(), pieces.len() + 1));
+        assert_eq!(b.image(ME, DIRECT, &part.key).unwrap_err().code, Code::NotPossible);
+        there.arrive("direct", &last);
+        b.changed(Some("direct"));
+        until("whole", || b.image(ME, DIRECT, &part.key).is_ok());
+
+        // It is the same to who sent it.
+        for m in [pictures(&b, DIRECT).remove(0), pictures(&a, DIRECT).remove(0)] {
+            let Body::Media { kind: of, name, caption: None, image: None, file: Some(about) } = &m.body else { panic!("{:?}", m.body) };
+            assert_eq!((of.as_str(), name.as_str(), about.bytes, about.duration_ms), (kind, "trip.pdf", MOST as u32, duration));
+        }
+        let Action::SendFile { file: was, .. } = file(&a, MOST, duration, "", "") else { unreachable!() };
+        assert_eq!(b.image(ME, DIRECT, &part.key).unwrap(), was.data);
+        let chat = find(&b, DIRECT);
+        assert_eq!(chat.unread, 1);
+        assert!(chat.preview.as_deref().is_some_and(|p| p.contains(what)), "{:?}", chat.preview);
+    }
+}
+
+#[test]
+fn a_file_that_is_too_large_is_refused() {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir("too-large"));
+    assert_eq!(a.act(ME, DIRECT, file(&a, MOST + 1, None, "", "r")).unwrap_err().code, Code::NotPossible);
+    assert!(fake.all_typed("direct").is_empty());
 }
 
 #[test]
@@ -1878,7 +1941,7 @@ fn a_picture_that_nobody_could_read_any_more_goes_anew_while_we_have_it() {
     b.act(ME, DIRECT, Action::Retry { key: key.clone() }).unwrap();
     until("said", || shown(&b, DIRECT).contains(&"[unsent]".to_string()));
     let said = b.window(ME, DIRECT, None, 1).unwrap().messages.remove(0).body;
-    assert!(matches!(&said, Body::Notice(t) if t.contains("send it as a new picture")), "{said:?}");
+    assert!(matches!(&said, Body::Notice(t) if t.contains("attach it to a new message")), "{said:?}");
 
     fake.no_route.store(false, Ordering::Relaxed);
     let key = b.act(ME, DIRECT, picture(&b, 3000, "", "s")).unwrap().unwrap();
@@ -1991,4 +2054,122 @@ fn what_was_written_before_what_was_read_and_came_after_it_is_new() {
     let key = a.window(ME, DIRECT, None, 1).unwrap().messages.remove(0).key;
     a.act(ME, DIRECT, Action::MarkRead { key }).unwrap();
     assert_eq!(find(&a, DIRECT).unread, 0);
+}
+
+/// The request that an app sends with this link, as it comes from that person in their chat with us.
+fn ask(fake: &Fake, link: &str, from: &str, conversation: &str) {
+    let payload_base64 = BASE64_STANDARD.encode(link.split_once('/').unwrap().1);
+    let content_type = "application/x-hurdling-cats-join".into();
+    fake.record(
+        conversation,
+        Typed { content_type, payload_base64, sender: Some(from.into()), timestamp_ms: fake.now(), ..Default::default() },
+    );
+}
+
+fn notices(a: &Adapter, conversation: &str) -> Vec<String> {
+    let all = a.window(ME, conversation, None, 200).unwrap().messages;
+    all.into_iter().filter_map(|m| if let Body::Notice(text) = m.body { Some(text) } else { None }).collect()
+}
+
+#[test]
+fn a_link_to_a_group_lets_in_whoever_uses_it_first() {
+    let dir = dir("link");
+    let fake = fake();
+    let (a, _) = open(&fake, &dir);
+    fake.add("cat", Convo { peer: Some(CAT.into()), ..Default::default() });
+    let id = a.create_group(ME, "Dogs").unwrap();
+    let link = a.invite_link(ME, &id).unwrap().link;
+    let added = || fake.added.lock().unwrap().clone();
+
+    // As long as chat_module can't, it is tried again.
+    fake.refuse.store(true, Ordering::Relaxed);
+    ask(&fake, &link, BOB, "direct");
+    a.changed(Some("direct"));
+    until("asked", || notices(&a, DIRECT) == ["They used your link to Dogs. Your app is letting them in."]);
+    assert_eq!((added().len(), find(&a, DIRECT).unread), (0, 0));
+    fake.refuse.store(false, Ordering::Relaxed);
+    until("let in", || notices(&a, DIRECT) == ["They used your link to Dogs, and your app let them in."]);
+
+    // Somebody else, and Bob again.
+    ask(&fake, &link, CAT, "cat");
+    ask(&fake, &link, BOB, "direct");
+    a.changed(Some("cat"));
+    a.changed(Some("direct"));
+    until("refused", || notices(&a, OLD).iter().any(|n| n.contains("somebody else has used")));
+    assert_eq!((added(), notices(&a, DIRECT).len()), (vec![vec![BOB.to_string()]], 1));
+
+    // A restart reads the same requests again. Bob was removed meanwhile, and stays out.
+    drop(a);
+    fake.held.lock().unwrap().rosters.get_mut(&id).unwrap().retain(|m| m.address != BOB);
+    let (a, _) = open(&fake, &dir);
+    until("read", || notices(&a, DIRECT) == ["They used your link to Dogs, and your app let them in."]);
+    a.changed(None);
+    until("read all", || notices(&a, OLD).iter().any(|n| n.contains("somebody else has used")));
+    assert_eq!(added().len(), 1);
+    let saved = std::fs::read_to_string(dir.join("state.json")).unwrap();
+    assert!(saved.contains(BOB) && !saved.contains(link.split_once('/').unwrap().1), "{saved}");
+}
+
+#[test]
+fn a_link_made_up_or_sent_to_a_group_lets_nobody_in() {
+    let (fake, a, _, id) = our_group("made-up");
+    fake.added.lock().unwrap().clear();
+    let link = a.invite_link(ME, &id).unwrap().link;
+    ask(&fake, &format!("{ME}/{}", "0".repeat(32)), BOB, "direct");
+    // Whoever is in a group could send it on from there, in front of all.
+    ask(&fake, &link, EVE, &id);
+    a.changed(Some("direct"));
+    until("said", || notices(&a, DIRECT) == ["They asked to join a group with a link that doesn't work, or no longer."]);
+    // Another computer of ours may have made it.
+    let device = |id: &str, own| Device { id: id.into(), own };
+    fake.held.lock().unwrap().devices = vec![device("desk", true), device("lap", false)];
+    a.changed(None);
+    until("said", || notices(&a, DIRECT).iter().all(|n| n.contains("another computer of yours")));
+    a.changed(Some(&id));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(fake.added.lock().unwrap().is_empty());
+    // Left: nobody can be let in with what was given out.
+    a.leave(ME, &id).unwrap();
+    until("left", || find(&a, &id).invites == Invites::None);
+    assert_eq!(a.invite_link(ME, &id).unwrap_err().code, Code::NotPossible);
+    ask(&fake, &link, BOB, "direct");
+    a.changed(Some("direct"));
+    until("too late", || notices(&a, DIRECT).iter().any(|n| n.ends_with("you can't invite people there any more.")));
+    assert!(fake.added.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_link_sends_its_code_to_whoever_made_it() {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir("asking"));
+    let code = "0123456789abcdef".repeat(2);
+    for bad in [format!("{ME}/{code}"), format!("{EVE}/{}", &code[1..]), format!("eve/{code}"), format!("{EVE}/{code}0")] {
+        let e = a.open_chat(ME, &bad).unwrap_err();
+        assert!(e.code == Code::Invalid && !e.message.contains(&code[1..]), "{bad}: {e}");
+    }
+    assert_eq!(fake.opened(), 0);
+    let asked = Instant::now();
+    let chat = a.open_chat(ME, &format!(" {EVE}/{code}\n")).unwrap();
+    assert_eq!(chat, format!("p-{EVE}"));
+    assert!(notices(&a, &chat)[0].starts_with("You asked to join their group."));
+    until("sent", || !fake.all_typed("new1").is_empty());
+    assert!(asked.elapsed() >= SHORT.first_message, "they have to listen first");
+    let sent = &fake.all_typed("new1")[0];
+    assert_eq!(
+        (sent.content_type.as_str(), BASE64_STANDARD.decode(&sent.payload_base64).unwrap()),
+        ("application/x-hurdling-cats-join", code.clone().into())
+    );
+    a.changed(None);
+    // Again, as somebody would who waits.
+    a.open_chat(ME, &format!("{EVE}/{code}")).unwrap();
+    until("sent again", || fake.all_typed("new1").len() == 2);
+    a.changed(Some("new1"));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!((notices(&a, &chat).len(), fake.opened()), (1, 1));
+
+    // To somebody whose app can't read it.
+    fake.reads_text_only.store(true, Ordering::Relaxed);
+    let other = a.open_chat(ME, &format!("{ALT}/{code}")).unwrap();
+    until("not sent", || notices(&a, &other)[0].contains("wasn't sent"));
+    assert!(fake.all_typed("new2").is_empty());
 }

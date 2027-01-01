@@ -8,8 +8,8 @@ fn shapes() {
     v(to_value(Body::text("hi")).unwrap(), json!({"type": "text", "value": {"plain": "hi", "html": null}}));
     let image = Some(Size { width: 4, height: 3 });
     v(
-        to_value(Body::Media { kind: "image".into(), name: "cat.png".into(), caption: None, image }).unwrap(),
-        json!({"type": "media", "value": {"kind": "image", "name": "cat.png", "caption": null, "image": {"width": 4, "height": 3}}}),
+        to_value(Body::Media { kind: "image".into(), name: "cat.png".into(), caption: None, image, file: None }).unwrap(),
+        json!({"type": "media", "value": {"kind": "image", "name": "cat.png", "caption": null, "image": {"width": 4, "height": 3}, "file": null}}),
     );
     v(to_value(Body::Deleted).unwrap(), json!({"type": "deleted"}));
     v(to_value(Body::Notice("x joined".into())).unwrap(), json!({"type": "notice", "value": "x joined"}));
@@ -62,7 +62,7 @@ fn replies_survive_the_wire() {
 
 #[test]
 fn versions() {
-    assert!(compatible("0.7.9"));
+    assert!(compatible("0.8.9"));
     for v in ["0.3.0", "0.6.0", "1.7.0", "1", ""] {
         assert!(!compatible(v), "{v}");
     }

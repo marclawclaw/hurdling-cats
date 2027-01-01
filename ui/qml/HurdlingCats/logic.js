@@ -1,7 +1,7 @@
 .pragma library
 
 // The contract this app was written against. While it is 0.x, the first two numbers must match.
-var CONTRACT = "0.7"
+var CONTRACT = "0.8"
 
 function compatible(version) {
     var v = String(version)
@@ -49,7 +49,7 @@ function cut(text) {
 var KEEP = Math.floor((1 << 20) / 3)
 
 // Drafts and messages that aren't sent, as the text that the hub keeps, or "" for none. Messages go first, and what no
-// longer fits is left out: then `all` is false. Of a picture only the name is kept, as `lost`.
+// longer fits is left out: then `all` is false. Of a picture or a file only the name is kept, as `lost`.
 // Nothing of accounts that are `gone` with Basecamp, which are starts of keys.
 function toKeep(drafts, outbox, gone) {
     var goes = function (k) { return !!k && (gone || []).some(function (start) { return k.indexOf(start) === 0 }) }
@@ -75,7 +75,7 @@ function toKeep(drafts, outbox, gone) {
     })
     var written = {}
     Object.keys(drafts).forEach(function (k) {
-        var draft = Object.assign({}, drafts[k], { image: undefined, lost: lost(drafts[k]) })
+        var draft = Object.assign({}, drafts[k], { attached: undefined, lost: lost(drafts[k]) })
         if (!goes(k) && !goes(drafts[k].chat) && fits([k, draft]))
             written[k] = draft
     })
@@ -83,12 +83,12 @@ function toKeep(drafts, outbox, gone) {
     return { text: none ? "" : JSON.stringify({ drafts: written, outbox: messages }), all: all }
 }
 
-// The name of the picture that a draft or a message has, or had before the app closed.
+// The name of the picture or file that a draft or a message has, or had before the app closed.
 function lost(written) {
-    return written.image ? written.image.name : written.lost || undefined
+    return written.attached ? written.attached.name : written.lost || undefined
 }
 
-// What a message that wasn't sent says of its picture.
+// What a message that wasn't sent says of its picture or file.
 function lostNote(entry) {
     return !entry.lost ? "" : (/[.!?]$/.test(entry.note) ? " " : ". ") + clean(entry.lost) + " wasn't kept" + (entry.text ? ", so sent again, it goes without it." : ".")
 }
@@ -103,20 +103,18 @@ function fromKept(text) {
     return { drafts: kept && kept.drafts || {}, outbox: kept && kept.outbox || [] }
 }
 
-// A bridge payload as the hub's reply: {ok} or {error: {code, message}}.
+// What the backend passes on, as the hub's reply: {ok} or {error: {code, message}}.
 function reply(payload) {
     var value = null
     try {
         value = JSON.parse(payload)
-        if (typeof value === "string")
-            value = JSON.parse(value)
     } catch (e) {
         return failure("failed", "unreadable reply")
     }
     if (value && typeof value === "object") {
         if (value.error !== undefined && typeof value.error === "object")
             return value
-        // The bridge's own errors: the hub never answered.
+        // The backend's own error: the hub never answered.
         if (value.error !== undefined)
             return failure("unavailable", "no answer from Hurdling Cats")
         if (value.ok !== undefined)
@@ -131,6 +129,52 @@ function failure(code, message) {
 
 function key(place) {
     return JSON.stringify([place.module, place.account, place.conversation])
+}
+
+// --- links into this app ---
+
+// What a link asks for, and its parameter that an adapter's `open_chat` takes.
+var LINKS = { "chat.contact.add": "address", "chat.group.join": "invitation" }
+var MAX_LINK = 8192
+
+// One that Basecamp opens as this intent. Whoever gets it reads all that is in it.
+function link(intent, params) {
+    return "basecamp://intent/" + intent + "?p=" + Qt.btoa(JSON.stringify(params)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+}
+
+// A link with which others start a chat with this account.
+function contactLink(account, protocol) {
+    var params = { protocol: protocol, address: account.address }
+    if (named(account.name))
+        params.name = named(account.name)
+    return link("chat.contact.add", params)
+}
+
+// An invitation to a group, as a link that opens this app. One that is a link of its own protocol stays as it is.
+function groupLink(invitation, group, protocol) {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(invitation))
+        return invitation
+    return link("chat.group.join", { protocol: protocol, invitation: invitation, name: named(group) })
+}
+
+// What somebody's link asks for: {intent, to, protocol, name}, or null if that makes no sense. Anybody can have written it.
+function asked(intent, params) {
+    var p = params || {}, to = LINKS.hasOwnProperty(intent) ? p[LINKS[intent]] : undefined
+    if (typeof to !== "string" || typeof p.protocol !== "string" || !to.trim() || to.length > MAX_LINK || clean(to) !== to || !named(p.protocol))
+        return null
+    return { intent: intent, to: to.trim(), protocol: p.protocol, name: typeof p.name === "string" ? chosen(p.name).slice(0, 60) : "" }
+}
+
+// The same for the text of a link, or null if it is none of ours. It may have been copied with line breaks in it.
+function readLink(text) {
+    var found = /^basecamp:\/\/intent\/([a-z.]+)\?p=([\w-]+)$/i.exec(text.length > MAX_LINK ? "" : text.replace(/\s+/g, ""))
+    if (!found)
+        return null
+    try {
+        return asked(found[1].toLowerCase(), JSON.parse(Qt.atob(found[2].replace(/-/g, "+").replace(/_/g, "/"))))
+    } catch (e) {
+        return null
+    }
 }
 
 // --- names ---
@@ -425,7 +469,7 @@ function chatRow(x, l, o) {
     var protocol = protocolLabel(x.adapters, l.place.module, l.place.account, l.protocol)
     var preview = x.previews ? clean(c.preview) : ""
     var kept = k !== o.selected && o.drafts[k]
-    var draft = kept ? clean(kept.text).trim() || (kept.image || kept.lost ? "Picture" : "") : ""
+    var draft = kept ? clean(kept.text).trim() || (kept.attached || kept.lost ? attachedKind(kept.attached) : "") : ""
     var says = isInvited(l) ? preview || "Invited you" : isEnded(l) ? "Ended" : preview
     var mark = o.failed[k] ? "failed" : draft ? "draft" : isInvited(l) ? "invited" : isEnded(l) ? "ended" : ""
     return {
@@ -857,8 +901,10 @@ function bodyNote(body) {
     case "media": {
         var name = clean(body.value.name) || "no name"
         // One that is too large, or still on its way.
-        return body.value.image ? "Picture" : body.value.kind === "image" ? "Picture not shown: " + name
-                                : "Attachment: " + name + " (" + clean(body.value.kind) + ")\nOnly pictures can be shown here."
+        return body.value.image ? "Picture" : isVoice(body) ? "Voice message" : hasFile(body) ? "File: " + name
+             : body.value.kind === "image" ? "Picture not shown: " + name
+             : ["file", "audio"].indexOf(body.value.kind) >= 0 ? "File not shown: " + name
+                                           : "Attachment: " + name + " (" + clean(body.value.kind) + ")\nIt can't be opened here."
     }
     case "notice": return clean(body.value)
     case "deleted": return "Message deleted"
@@ -879,6 +925,43 @@ function said(body) {
 
 function hasPicture(body) {
     return body.type === "media" && !!body.value.image
+}
+
+function hasFile(body) {
+    return body.type === "media" && !!body.value.file
+}
+
+function isVoice(body) {
+    return hasFile(body) && typeof body.value.file.duration_ms === "number"
+}
+
+// What the hub made of a picked file or a recording. Only pictures have a size in pixels.
+function isPicture(attached) {
+    return !!attached && attached.width !== undefined
+}
+
+function attachedKind(attached) {
+    return !attached ? "Attachment" : isPicture(attached) ? "Picture" : attached.duration_ms !== null ? "Voice message" : "File"
+}
+
+// Whether the hub can make a picture of the file with this name.
+function namesPicture(name) {
+    return /\.(jpe?g|png|gif|webp)$/i.test(name)
+}
+
+// Of a file in base64.
+function bytesOf(data) {
+    return data.length / 4 * 3 - (data.match(/=*$/)[0].length)
+}
+
+function fileSize(bytes) {
+    return bytes < 1024 ? plural(bytes, "byte", "bytes") : bytes < 1048576 ? Math.ceil(bytes / 1024) + " KB" : (bytes / 1048576).toFixed(1) + " MB"
+}
+
+// Of a recording: "0:07".
+function length(ms) {
+    var s = Math.round(ms / 1000)
+    return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0")
 }
 
 function preview(body) {

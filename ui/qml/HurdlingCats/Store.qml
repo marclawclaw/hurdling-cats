@@ -1,3 +1,4 @@
+import QtCore
 import QtQuick
 
 import "logic.js" as Logic
@@ -9,7 +10,6 @@ Item {
     // Basecamp's `logos`, or a stand-in for it in tests.
     property var bridge: null
 
-    readonly property string hubModule: "hurdling_cats_module"
     readonly property string selfApp: "hurdling_cats_ui"
     readonly property int pageSize: 50
     property int retryDelay: 2000
@@ -70,6 +70,7 @@ Item {
     property var drafts: ({})
     property var outbox: ({})
     readonly property alias pictures: loadedPictures
+    readonly property alias sounds: allSounds
     readonly property alias alerts: desktopAlerts
     // The message whose picture is shown large, as {place, message}, or null.
     property var viewing: null
@@ -95,6 +96,8 @@ Item {
     signal called()
     // The drafts from before quitting are there.
     signal draftsLoaded()
+    // Somebody's link was opened, as Logic.asked has it.
+    signal linkOpened(var link)
 
     property int _generation: 0
     // Counts what was last asked to be in the panel.
@@ -128,6 +131,7 @@ Item {
     }
 
     Pictures { id: loadedPictures; store: store }
+    Sounds { id: allSounds; store: store }
     Alerts { id: desktopAlerts; store: store }
     MessageSearch {
         id: messageSearch
@@ -137,10 +141,53 @@ Item {
 
     // --- calls ---
 
+    // The app's own backend, which passes on what we ask of the hub, and has the links that Basecamp was given.
+    property var backend: null
+    property int _asked: 0
+    // By the number of the call, what waits for its reply.
+    property var _waiting: ({})
+
     function call(method, args, done, timeout) {
-        bridge.callModuleAsync(hubModule, method, args, function (payload) {
-            done(Logic.reply(payload))
-        }, timeout || 15000)
+        if (!backend)
+            return done(Logic.failure("unavailable", "Hurdling Cats isn't running"))
+        var id = ++_asked
+        _waiting[id] = done
+        backend.ask(id, method, JSON.stringify(args), timeout || 15000)
+    }
+
+    function _answered(id, reply) {
+        var done = _waiting[id]
+        delete _waiting[id]
+        if (done)
+            done(Logic.reply(reply))
+    }
+
+    function _start() {
+        if (backend || !bridge || !bridge.isViewModuleReady(selfApp))
+            return
+        backend = bridge.module(selfApp)
+        alerts.start()
+        refreshAll()
+        _loadKept()
+        _takeLink()
+    }
+
+    Connections {
+        target: store.backend
+
+        function onAnswered(id, reply) { store._answered(id, reply) }
+        function onLinkChanged() { store._takeLink() }
+
+        function onHappened(event, place) {
+            if (event === "adapters_changed")
+                store.refreshAll()
+            else if (event === "conversations_changed")
+                store.refreshConversations()
+            else if (event === "changed")
+                store.refreshPlace(JSON.parse(place))
+            else if (event === "notification_clicked")
+                store.alerts.clicked(place)
+        }
     }
 
     // Calls that wait for a protocol's network.
@@ -452,7 +499,7 @@ Item {
         })
     }
 
-    // Null takes it away. A picture that wasn't kept is there as `lost`, its name.
+    // Null takes it away. A picture or file that wasn't kept is there as `lost`, its name.
     function setDraft(k, draft) {
         if (draft)
             drafts[k] = Object.assign({ chat: selectedKey }, draft)
@@ -755,11 +802,11 @@ Item {
         })
     }
 
-    // `image` is what the hub made of a picked file, or null.
-    function send(timeline, text, replyTo, image) {
+    // `attached` is what the hub made of a picked file or a recording, or null.
+    function send(timeline, text, replyTo, attached) {
         var entry = {
             request: Date.now().toString(36) + "-" + (++_requests) + "-" + Math.random().toString(36).slice(2, 8),
-            place: timeline.place, text: text, replyTo: replyTo || null, image: image || null,
+            place: timeline.place, text: text, replyTo: replyTo || null, attached: attached || null,
             // The chat it belongs to, and the message its thread hangs from.
             chat: selectedKey, parent: timeline === thread ? threadParent : null,
             state: "sending", note: "", attempts: 0, due: 0, key: null,
@@ -808,8 +855,11 @@ Item {
         if (entry.run === "")
             entry.run = runOf(entry.place)
         _outboxTouched()
-        var action = { type: "send", text: entry.text, reply_to: entry.replyTo, request: entry.request, run: entry.run || "",
-                       image: entry.image || null }
+        var action = { type: "send", text: entry.text, reply_to: entry.replyTo, request: entry.request, run: entry.run || "" }
+        if (entry.attached && !Logic.isPicture(entry.attached))
+            Object.assign(action, { type: "send_file", file: entry.attached })
+        else
+            action.image = entry.attached || null
         call("act", [JSON.stringify(entry.place), JSON.stringify(action)], function (r) {
             if (r.ok !== undefined) {
                 entry.state = "sent"
@@ -843,6 +893,17 @@ Item {
             }
             _outboxTouched()
             showRows()
+        })
+    }
+
+    // Saves a message's picture or file in Downloads, next to what has its name already.
+    function save(place, message) {
+        var folder = Logic.path(StandardPaths.writableLocation(StandardPaths.DownloadLocation))
+        callSlow("save_file", [JSON.stringify(place), message.key, folder, message.body.value.name], function (r) {
+            if (r.ok === undefined)
+                _failed("Couldn't save it", r.error)
+            else
+                noticed("Saved in Downloads: " + Logic.clean(r.ok))
         })
     }
 
@@ -1096,10 +1157,24 @@ Item {
         })
     }
 
-    // --- connecting adapters ---
+    // --- what comes from outside the app ---
+
+    function _takeLink() {
+        if (!backend.link)
+            return
+        var asked = JSON.parse(backend.link)
+        backend.linkTaken()
+        var link = Logic.asked(asked.intent, asked.params)
+        if (link)
+            linkOpened(link)
+    }
 
     function handleIntent(requestId, intent, params, requester) {
-        if (intent !== "chat.adapter.register") {
+        var link = Logic.asked(intent, params)
+        if (link) {
+            bridge.respond(requestId, true, {}, "")
+            linkOpened(link)
+        } else if (intent !== "chat.adapter.register") {
             bridge.respond(requestId, false, null, "bad_request")
         } else if (registering || (confirm && !confirm.refusal)) {
             bridge.respond(requestId, false, null, "failed")
@@ -1304,35 +1379,21 @@ Item {
         target: store.bridge
         ignoreUnknownSignals: true
 
-        function onModuleEventReceived(module, event, data) {
-            if (module !== store.hubModule)
-                return
-            if (event === "adapters_changed") {
-                store.refreshAll()
-            } else if (event === "conversations_changed") {
-                store.refreshConversations()
-            } else if (event === "changed") {
-                var place = null
-                try { place = JSON.parse(data[0]) } catch (e) { return }
-                store.refreshPlace(place)
-            } else if (event === "notification_clicked") {
-                store.alerts.clicked(data[0])
-            }
-        }
-
         function onIntentRequested(requestId, intent, params, requesterName) {
             store.handleIntent(requestId, intent, params, requesterName)
         }
+
+        function onViewModuleReadyChanged(module, ready) {
+            if (module !== store.selfApp)
+                return
+            if (ready)
+                return store._start()
+            // It stopped, so nobody answers any more. Basecamp says to open the app again.
+            store.backend = null
+            for (var id in store._waiting)
+                store._answered(id, '{"error":"unavailable"}')
+        }
     }
 
-    Component.onCompleted: {
-        if (!bridge)
-            return
-        ;["adapters_changed", "conversations_changed", "changed", "notification_clicked"].forEach(function (e) {
-            bridge.onModuleEvent(hubModule, e)
-        })
-        alerts.start()
-        refreshAll()
-        _loadKept()
-    }
+    Component.onCompleted: _start()
 }

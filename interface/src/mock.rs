@@ -6,12 +6,13 @@
 //! and `lobby` (not joined).
 
 use crate::contract::*;
-use crate::{Body, Can, Message, Older, Quote, Reaction, Sender, Sent, Size, Thread, Window};
+use crate::{Body, Can, File, Message, Older, Quote, Reaction, Sender, Sent, Size, Thread, Window};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const ACCOUNT: &str = "main";
+const MAX_FILE: u32 = 40 << 10;
 
 /// A cat's head, as a PNG in base64.
 const CAT: &str = "iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAAnElEQVR42u3YMQqAMAwF0ByngyfS83hLj+Hk5FDooFDSn3xNIZBN8/soklLl3L\
@@ -411,7 +412,7 @@ impl State {
     fn act(&mut self, account: &str, conversation: &str, action: Action) -> Result<(Option<String>, bool)> {
         action.meant_for(&self.run)?;
         let at = self.index(account, conversation)?;
-        if let Action::Send { request, .. } = &action
+        if let Action::Send { request, .. } | Action::SendFile { request, .. } = &action
             && let Some(key) = self.requests.get(&(conversation.into(), request.clone()))
         {
             return Ok((Some(key.clone()), false));
@@ -427,24 +428,33 @@ impl State {
         };
         let c = &self.conversations[at];
         match action {
-            Action::Send { text, reply_to, request, image, .. } => {
+            Action::Send { ref text, ref reply_to, ref request, .. } | Action::SendFile { ref text, ref reply_to, ref request, .. } => {
                 if !joined {
                     return Err(not_possible());
                 }
-                if let Some(key) = &reply_to {
+                if let Some(key) = reply_to {
                     find(c, key, Some(Can::Reply))?;
                 }
-                let body = match &image {
-                    Some(i) => Body::Media {
-                        kind: "image".into(),
-                        name: i.name.clone(),
-                        caption: Some(text).filter(|t| !t.is_empty()),
-                        image: Some(Size { width: i.width, height: i.height }),
-                    },
-                    None => Body::text(text),
+                let (reply_to, request, caption) = (reply_to.clone(), request.clone(), Some(text.clone()).filter(|t| !t.is_empty()));
+                let (body, data) = match action {
+                    Action::Send { image: Some(i), .. } => {
+                        let image = Some(Size { width: i.width, height: i.height });
+                        (Body::Media { kind: "image".into(), name: i.name, caption, image, file: None }, Some(i.data))
+                    }
+                    Action::SendFile { file: f, .. } => {
+                        // What base64 makes of it.
+                        let bytes = (f.data.len() / 4 * 3 - f.data.matches('=').count()) as u32;
+                        if bytes > MAX_FILE {
+                            return Err(not_possible());
+                        }
+                        let kind = if f.duration_ms.is_some() { "audio" } else { "file" };
+                        let file = Some(File { bytes, duration_ms: f.duration_ms });
+                        (Body::Media { kind: kind.into(), name: f.name, caption, image: None, file }, Some(f.data))
+                    }
+                    _ => (Body::text(caption.unwrap_or_default()), None),
                 };
                 let mut row = self.row(None, body);
-                row.image = image.map(|i| i.data);
+                row.image = data;
                 row.reply_to = reply_to;
                 row.sent = Some(self.outcome());
                 let key = row.key.clone();
@@ -588,6 +598,7 @@ impl Provider for Mock {
             new_groups: s.config.invites,
             temporary: s.config.temporary,
             sends_images: true,
+            max_file: MAX_FILE,
             run: s.run.clone(),
         }])
     }
@@ -683,7 +694,7 @@ impl Provider for Mock {
         let s = self.answer();
         let row = s.conv(account, conversation)?.rows.iter().find(|r| r.key == key).ok_or_else(|| not_found("message"))?;
         match row.body {
-            Body::Media { image: Some(_), .. } => Ok(row.image.clone().unwrap_or_else(|| CAT.into())),
+            Body::Media { image: Some(_), .. } | Body::Media { file: Some(_), .. } => Ok(row.image.clone().unwrap_or_else(|| CAT.into())),
             _ => Err(not_possible()),
         }
     }
@@ -747,7 +758,7 @@ impl Provider for Mock {
     fn invite(&self, account: &str, conversation: &str, addresses: &[String]) -> Result<()> {
         let mut s = self.answer();
         let at = s.index(account, conversation)?;
-        if s.invites(&s.conversations[at]) != Invites::Addresses {
+        if !s.invites(&s.conversations[at]).by_address() {
             return Err(not_possible());
         }
         if let Some(bad) = addresses.iter().find(|a| !is_person(a) || **a == s.config.address) {
@@ -769,7 +780,7 @@ impl Provider for Mock {
     fn invite_link(&self, account: &str, conversation: &str) -> Result<InviteLink> {
         let mut s = self.answer();
         let at = s.index(account, conversation)?;
-        if s.invites(&s.conversations[at]) != Invites::Link {
+        if !s.invites(&s.conversations[at]).by_link() {
             return Err(not_possible());
         }
         s.next_key += 1;
@@ -901,7 +912,13 @@ fn seed(config: Config) -> State {
     for body in [
         Body::Notice("Bob joined".into()),
         Body::Text { plain: "bold".into(), html: Some("<b>bold</b>".into()) },
-        Body::Media { kind: "image".into(), name: "cat.png".into(), caption: None, image: Some(Size { width: 48, height: 32 }) },
+        Body::Media {
+            kind: "image".into(),
+            name: "cat.png".into(),
+            caption: None,
+            image: Some(Size { width: 48, height: 32 }),
+            file: None,
+        },
         Body::Deleted,
         Body::Locked,
         Body::Unsupported("a poll".into()),

@@ -28,18 +28,22 @@ ColumnLayout {
     // {key, sender, preview}, and the key of the message being edited.
     property var replyTo: null
     property string editing: ""
-    // What the hub made of a picked file, as it is sent, or null.
-    property var image: null
-    // The name of a picture that was in the draft when the app closed, which only keeps the words.
+    // What the hub made of a picked file or a recording, as it is sent, or null.
+    property var attached: null
+    // The name of a picture or file that was in the draft when the app closed, which only keeps the words.
     property string lost: ""
     // The name of a file that the hub is reading, or "".
     property string reading: ""
     property int _reads: 0
-    readonly property bool sendsImages: {
-        var listed = store.index.byKey[Logic.key(timeline.place)]
-        return !!account && account.sends_images && !(listed && listed.conversation.text_only)
+    readonly property bool textOnly: {
+        var listed = store.index.byKey[timeline.key]
+        return !!listed && !!listed.conversation.text_only
     }
-    readonly property bool sendable: editing !== "" ? field.text.trim() !== "" : reading === "" && (field.text.trim() !== "" || !!image)
+    readonly property bool sendsImages: !!account && account.sends_images && !textOnly
+    // The largest file that can be sent here, in bytes. 0 if none can.
+    readonly property int maxFile: account && !textOnly ? account.max_file || 0 : 0
+    readonly property bool records: store.sounds.recorder === root
+    readonly property bool sendable: editing !== "" ? field.text.trim() !== "" : reading === "" && (field.text.trim() !== "" || !!attached)
     property alias text: field.text
     readonly property bool compact: width < 420
 
@@ -92,7 +96,7 @@ ColumnLayout {
         }
     }
 
-    function pickImage() {
+    function pickFile() {
         stopEditing()
         picker.open()
     }
@@ -101,23 +105,51 @@ ColumnLayout {
     function attach(path) {
         var k = shownKey, read = ++_reads
         reading = Logic.clean(path.split("/").pop())
-        store.callSlow("open_image", [path], function (r) {
+        var picture = sendsImages && Logic.namesPicture(path)
+        store.callSlow(picture ? "open_image" : "open_file", picture ? [path] : [path, maxFile], function (r) {
             if (read !== _reads)
                 return
             reading = ""
             if (r.ok === undefined)
                 return store.noticed("Couldn't attach it: " + Logic.clean(r.error.message))
-            image = r.ok
-            lost = ""
-            _save()
-            focusField()
+            _take(r.ok)
+        })
+    }
+
+    function _take(what) {
+        attached = what
+        lost = ""
+        _save()
+        focusField()
+    }
+
+    function record() {
+        store.sounds.record(root, maxFile)
+        recorder.forceActiveFocus()
+    }
+
+    function stopRecording() {
+        store.sounds.discard(root)
+        focusField()
+    }
+
+    // Ends the recording, to be listened to, or sent at once.
+    function recorded(send) {
+        var k = shownKey
+        store.sounds.finish(root, maxFile, function (file) {
+            // Another chat was opened meanwhile.
+            if (k !== shownKey)
+                return
+            _take(file)
+            if (send)
+                submit()
         })
     }
 
     function detach() {
         _reads++
         reading = ""
-        image = null
+        attached = null
         lost = ""
         _save()
         focusField()
@@ -133,14 +165,14 @@ ColumnLayout {
             stopEditing()
         } else {
             var to = replyTo ? replyTo.key : null
-            var picture = image
+            var what = attached
             replyTo = null
-            image = null
+            attached = null
             lost = ""
             field.text = ""
-            // Changing the text saves, but a picture can be sent without any.
+            // Changing the text saves, but a file can be sent without any.
             _save()
-            store.send(timeline, value, to, picture)
+            store.send(timeline, value, to, what)
         }
     }
 
@@ -159,28 +191,29 @@ ColumnLayout {
             store.edits[_editKey(editing)] = field.text
             return
         }
-        store.setDraft(shownKey, field.text === "" && !replyTo && !image && lost === "" ? null
-                                 : { text: field.text, replyTo: replyTo, image: image, lost: lost })
+        store.setDraft(shownKey, field.text === "" && !replyTo && !attached && lost === "" ? null
+                                 : { text: field.text, replyTo: replyTo, attached: attached, lost: lost })
     }
 
     function _load() {
         var draft = store.drafts[shownKey]
         // Setting the text saves, so take the rest first.
         replyTo = draft ? draft.replyTo : null
-        image = draft && draft.image || null
+        attached = draft && draft.attached || null
         lost = draft && draft.lost || ""
         field.text = draft ? draft.text : ""
         field.cursorPosition = field.length
     }
 
     function _switch() {
+        store.sounds.discard(root)
         _reads++
         reading = ""
         editing = ""
         shownKey = ""
         field.text = ""
         replyTo = null
-        image = null
+        attached = null
         lost = ""
         shownKey = timeline.key
         _load()
@@ -188,6 +221,7 @@ ColumnLayout {
 
     spacing: Theme.spacing.tiny
     Component.onCompleted: _switch()
+    Component.onDestruction: store.sounds.discard(root)
 
     Connections {
         target: root.timeline
@@ -198,7 +232,7 @@ ColumnLayout {
         target: root.store
         // What is being typed stays.
         function onDraftsLoaded() {
-            if (root.editing === "" && field.text === "" && !root.replyTo && !root.image)
+            if (root.editing === "" && field.text === "" && !root.replyTo && !root.attached)
                 root._load()
         }
     }
@@ -228,27 +262,42 @@ ColumnLayout {
 
     RowLayout {
         objectName: "attached"
-        visible: root.editing === "" && (!!root.image || root.reading !== "" || root.lost !== "")
+        visible: root.editing === "" && (!!root.attached || root.reading !== "" || root.lost !== "")
         Layout.fillWidth: true
         Layout.bottomMargin: Theme.spacing.tiny
         spacing: Theme.spacing.small
         Picture {
-            visible: !!root.image
+            readonly property var image: Logic.isPicture(root.attached) ? root.attached : null
+            visible: !!image
             pictures: root.store.pictures
-            what: root.image ? { id: "draft:" + root.timeline + root._reads, image: root.image } : null
-            size: root.image ? Qt.size(root.image.width, root.image.height) : Qt.size(0, 0)
+            what: image ? { id: "draft:" + root.timeline + root._reads, image: image } : null
+            size: image ? Qt.size(image.width, image.height) : Qt.size(0, 0)
             room: Qt.size(120, 90)
             name: attachedName.text
+        }
+        Loader {
+            readonly property var file: Logic.isPicture(root.attached) ? null : root.attached
+            active: !!file
+            visible: active
+            sourceComponent: FileCard {
+                sounds: root.store.sounds
+                soundId: "draft:" + root.timeline + root._reads
+                what: parent.file
+                name: parent.file ? parent.file.name : ""
+                bytes: parent.file ? Logic.bytesOf(parent.file.data) : 0
+                duration: parent.file ? parent.file.duration_ms : null
+            }
         }
         LogosText {
             id: attachedName
             objectName: "attachedName"
+            visible: !root.attached || Logic.isPicture(root.attached)
             Layout.fillWidth: true
             Layout.maximumWidth: implicitWidth + 1
             elide: Text.ElideMiddle
             color: Theme.palette.textSecondary
             font.pixelSize: Theme.typography.secondaryText
-            text: root.reading !== "" ? "Reading " + root.reading + "…" : root.image ? Logic.clean(root.image.name)
+            text: root.reading !== "" ? "Reading " + root.reading + "…" : root.attached ? Logic.clean(root.attached.name)
                 : root.lost !== "" ? Logic.clean(root.lost) + " wasn't kept. Attach it again to send it." : ""
         }
         LogosIconButton {
@@ -257,7 +306,7 @@ ColumnLayout {
             size: 24
             iconSize: 14
             iconSource: LogosIcons.close
-            Accessible.name: "Remove the picture"
+            Accessible.name: "Remove it"
             onClicked: root.detach()
         }
         Item { Layout.fillWidth: true }
@@ -265,15 +314,16 @@ ColumnLayout {
 
     FileDialog {
         id: picker
-        title: "Choose a picture"
+        title: root.maxFile ? "Choose a picture, or a file of up to " + Logic.fileSize(root.maxFile) : "Choose a picture"
         currentFolder: StandardPaths.writableLocation(StandardPaths.PicturesLocation)
-        nameFilters: ["Pictures (*.jpg *.jpeg *.png *.gif *.webp *.JPG *.JPEG *.PNG *.GIF *.WEBP)"]
+        nameFilters: (root.maxFile ? ["All files (*)"] : [])
+                     .concat(root.sendsImages ? ["Pictures (*.jpg *.jpeg *.png *.gif *.webp *.JPG *.JPEG *.PNG *.GIF *.WEBP)"] : [])
         onAccepted: root.attach(Logic.path(selectedFile))
     }
 
     LogosText {
         objectName: "sendingAs"
-        visible: root.severalAccounts && (field.text !== "" || !!root.image)
+        visible: root.severalAccounts && (field.text !== "" || !!root.attached)
         Layout.fillWidth: true
         elide: Text.ElideMiddle
         color: Theme.palette.textTertiary
@@ -281,21 +331,94 @@ ColumnLayout {
         text: "as " + root.speaker
     }
 
+    // In place of the field while it records.
     RowLayout {
+        id: recorder
+        readonly property var now: root.records ? root.store.sounds.recording : null
+        objectName: "recorder"
+        visible: root.records
+        Layout.fillWidth: true
+        Layout.preferredHeight: Theme.touch ? 44 : 38
+        spacing: Theme.spacing.small
+        Keys.onEscapePressed: root.stopRecording()
+        Keys.onReturnPressed: root.recorded(true)
+        Keys.onEnterPressed: root.recorded(true)
+        // There is no room for more.
+        onNowChanged: if (now && now.full) Qt.callLater(root.recorded, false)
+
+        LogosIconButton {
+            objectName: "discardRecording"
+            flat: true
+            size: 38
+            iconSource: LogosIcons.close
+            Accessible.name: "Discard the recording"
+            onClicked: root.stopRecording()
+            LogosToolTip { text: "Discard"; visible: parent.hovered }
+        }
+        Rectangle {
+            Layout.preferredWidth: 10
+            Layout.preferredHeight: 10
+            radius: 5
+            color: Theme.palette.error
+        }
+        LogosText {
+            objectName: "recordedTime"
+            text: recorder.now ? "Recording " + Logic.length(recorder.now.ms)
+                                 + (recorder.now.most_ms ? " of " + Logic.length(recorder.now.most_ms) : "") : ""
+        }
+        // How loud it is, so that one sees that the microphone works.
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 4
+            radius: 2
+            color: Theme.palette.backgroundMuted
+            Rectangle {
+                objectName: "recordedLevel"
+                // Speech is far below the loudest there is.
+                width: parent.width * (recorder.now ? Math.sqrt(recorder.now.level / 100) : 0)
+                height: parent.height
+                radius: 2
+                color: Theme.palette.primary
+                Behavior on width { NumberAnimation { duration: 150 } }
+            }
+        }
+        LogosIconButton {
+            objectName: "stopRecording"
+            size: 38
+            iconSource: Icons.stop
+            iconColor: Theme.palette.text
+            Accessible.name: "Stop, and listen before sending"
+            onClicked: root.recorded(false)
+            LogosToolTip { text: "Stop, and listen before sending"; visible: parent.hovered }
+        }
+        LogosIconButton {
+            objectName: "sendRecording"
+            size: 38
+            iconSource: Icons.send
+            iconColor: Theme.palette.primary
+            Accessible.name: "Send the recording"
+            onClicked: root.recorded(true)
+            LogosToolTip { text: "Send"; visible: parent.hovered }
+        }
+    }
+
+    RowLayout {
+        visible: !root.records
         Layout.fillWidth: true
         spacing: Theme.spacing.small
 
         LogosIconButton {
+            readonly property string does: root.maxFile ? "Attach a picture or a file" : "Send a picture"
             objectName: "attachButton"
-            visible: root.sendsImages && root.editing === ""
+            visible: (root.sendsImages || root.maxFile > 0) && root.editing === ""
             Layout.alignment: Qt.AlignBottom
             flat: true
             size: 38
-            iconSource: Icons.image
+            iconSource: root.maxFile ? Icons.clip : Icons.image
             iconColor: Theme.palette.textSubtle
-            Accessible.name: "Send a picture"
-            onClicked: root.pickImage()
-            LogosToolTip { text: "Send a picture"; visible: parent.hovered }
+            Accessible.name: does
+            onClicked: root.pickFile()
+            LogosToolTip { text: parent.does; visible: parent.hovered }
         }
         LogosScrollView {
             id: scroll
@@ -341,6 +464,18 @@ ColumnLayout {
                     event.accepted = true
                 }
             }
+        }
+        LogosIconButton {
+            objectName: "recordButton"
+            visible: root.maxFile > 0 && root.editing === "" && !root.attached && root.reading === ""
+            Layout.alignment: Qt.AlignBottom
+            flat: true
+            size: 38
+            iconSource: Icons.mic
+            iconColor: Theme.palette.textSubtle
+            Accessible.name: "Record a voice message"
+            onClicked: root.record()
+            LogosToolTip { text: "Record a voice message"; visible: parent.hovered }
         }
         LogosButton {
             objectName: "sendButton"
