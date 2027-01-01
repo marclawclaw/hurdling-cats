@@ -310,13 +310,17 @@ see none of it.
 - A group that you left, or were removed from, is ended: it stays open to read, and moves to "Earlier chats".
 
 **New chat**, `LogosDialog`: "From" (account; hidden if there is one, else the last used), "Address" (`address_hint` as placeholder), "Name, only for you"
-(optional, sets the local name). Under a line: "Your address, to give to others" with a copy button and "Show as QR code". An account without an address has "Invitation or address"
+(optional, sets the local name). Under a line: "Your address, to give to others" with a copy button and "QR code or link". An account without an address has "Invitation or address"
 for the first and nothing for the second. Line breaks in a pasted invitation are dropped. Last line, unless every account's `new_groups` is `none`: the link
 "Make a group instead", to New group with the same account. Main button "Start chat".
 
 **Your address as a QR code**, `LogosDialog`: account and protocol, the code (`LogosQrCode`, black on white in both themes) of exactly the address, the address in
-full with a copy button, and what to do with it. "Show as QR code" opens it beside your address in New chat, Settings > Accounts, the empty list and "Verify this
-person". Not for an account without an address, and never for an invitation link: that is a secret, and a code on a screen can be photographed.
+full with a copy button, and what to do with it. "Copy link" copies a link that starts a chat with you. "QR code or link" opens it beside your address in New chat,
+Settings > Accounts, the empty list and "Verify this person". Not for an account without an address, and never for an invitation link: that is a secret, and a code on a screen can be photographed.
+
+**A link to somebody, or to their group**, clicked or pasted in "Address": New chat becomes "Start this chat?" with their address, or "Join this group?". It says that
+anybody can make such a link, with any name in it, and never takes that name for one that you gave. Nothing has the keyboard. A chat that is there already opens at once.
+Without an account of that protocol it first offers to add one, and goes on afterwards.
 
 **Verify this person**, `LogosDialog`: their address, large, in groups of 4 characters and 4 groups to a line, so that both people see the same lines; then yours in
 the same way, as they want to check you too. Buttons "Cancel", which has the keyboard, and "It matches".
@@ -332,7 +336,7 @@ to invite people with."
 person; after a failure, the reason and "Try again". The link is gone when the dialog closes.
 
 **Settings**, `LogosSections`:
-- *Accounts.* A card per adapter: protocol, state, and per account its name, address with a copy button and "Show as QR code" (if it has one), state. Buttons "Open settings" and, in `⋯`,
+- *Accounts.* A card per adapter: protocol, state, and per account its name, address with a copy button and "QR code or link" (if it has one), state. Buttons "Open settings" and, in `⋯`,
   "Disconnect…". Page button "Add account". "Reconnect" when one isn't running. The module name is small print.
 - *Chats.* "Send with" (Enter / Ctrl+Enter), "Mark chats read when I see them" (on), "Show message previews in the list" (on), and a line without a switch, "Drafts and
   unsent messages": "Kept on this computer when you quit, encrypted", or "…, without real encryption: there is no system keyring for the key", or "Lost when you quit:
@@ -341,7 +345,7 @@ person; after a failure, the reason and "Try again". The link is gone when the d
 ## First run and more accounts
 With nothing connected, one `LogosStateView` fills the app, with no empty panes. "Add account" opens Basecamp's chooser, then the protocol's settings app.
 Back here comes the connect dialog, then the Chats tab with "Loading chats…". With no chats yet it says "No chats yet", with "New chat" and the address of every
-account that has one, with a copy button and "Show as QR code". A second account is the same button in Settings > Accounts, for the same or another protocol. From then on rows name their
+account that has one, with a copy button and "QR code or link". A second account is the same button in Settings > Accounts, for the same or another protocol. From then on rows name their
 protocol. The settings app says so if its protocol allows only one account.
 
 ## States

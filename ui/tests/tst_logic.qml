@@ -7,7 +7,7 @@ TestCase {
     name: "Logic"
 
     function test_contract_versions() {
-        verify(Logic.compatible("0.7.9"))
+        verify(Logic.compatible("0.8.9"))
         for (const v of ["0.6.0", "1.7.0", "1", "", "0.70.0"])
             verify(!Logic.compatible(v), v)
     }
@@ -58,12 +58,12 @@ TestCase {
         verify(Logic.cut("x".repeat(30000)).length < 21000)
     }
 
-    function test_replies_from_the_bridge() {
-        compare(Logic.reply(JSON.stringify('{"ok":3}')).ok, 3)
-        compare(Logic.reply(JSON.stringify('{"ok":null}')).ok, null)
-        compare(Logic.reply(JSON.stringify('{"error":{"code":"not_found","message":"m"}}')).error.code, "not_found")
-        // The bridge's own errors mean the hub did not answer.
-        compare(Logic.reply('{"error":"timeout","module":"x"}').error.code, "unavailable")
+    function test_replies_from_the_backend() {
+        compare(Logic.reply('{"ok":3}').ok, 3)
+        compare(Logic.reply('{"ok":null}').ok, null)
+        compare(Logic.reply('{"error":{"code":"not_found","message":"m"}}').error.code, "not_found")
+        // The backend's own error means the hub did not answer.
+        compare(Logic.reply('{"error":"unavailable"}').error.code, "unavailable")
         compare(Logic.reply("nonsense").error.code, "failed")
     }
 
@@ -490,6 +490,22 @@ TestCase {
         compare(texts([a("not_running", []), a("incompatible", [])]), ["Matrix isn't running", "Matrix needs an update"])
         compare(texts([a("running", ["online"]), a("running", ["offline"])]), ["Matrix: offline"])
         compare(texts([a("running", ["connecting", "attention"])]), ["Matrix (@0): connecting…", "Matrix (@1) needs attention"])
+    }
+
+    // --- links into this app ---
+
+    function test_only_links_that_make_sense_are_taken() {
+        const good = { protocol: "P", address: "@zoe", name: "Zoë" }
+        const link = p => Logic.link("chat.contact.add", p)
+        compare(Logic.readLink(link(good)), { intent: "chat.contact.add", to: "@zoe", protocol: "P", name: "Zoë" })
+        compare(Logic.asked("chat.contact.add", { protocol: "P", address: "@zoe" }).name, "")
+        compare(Logic.asked("chat.contact.add", Object.assign({}, good, { name: "x".repeat(500) })).name.length, 60)
+        for (const bad of [{}, { protocol: "P" }, { address: "@zoe" }, { protocol: "P", address: 5 }, { protocol: "P", address: " " },
+                           { protocol: "\u200b", address: "@zoe" }, { protocol: "P", address: "@zoe\u202e" }, { protocol: "P", address: "x".repeat(9000) }])
+            compare([Logic.asked("chat.contact.add", bad), Logic.readLink(link(bad))], [null, null], JSON.stringify(bad))
+        for (const text of ["", "@zoe", "basecamp://intent/chat.contact.add", "basecamp://intent/chat.contact.add?p=!!", "basecamp://intent/chat.contact.add?p=abcd",
+                            Logic.link("toString", good), "https://x.example/?" + link(good), link(good) + "&p=x"])
+            compare(Logic.readLink(text), null, text)
     }
 
     // --- what survives quitting ---

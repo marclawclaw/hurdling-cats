@@ -27,6 +27,8 @@ LogosDialog {
     property int asked: 0
 
     // Invites to this group, or makes one: from the account with this key, or the one used last.
+    signal linkRequested(var place)
+
     function begin(place_, from) {
         place = place_
         made = false
@@ -139,6 +141,18 @@ LogosDialog {
             wrapMode: Text.Wrap
             text: root.byLink ? "Once it is made, its details give you a link to invite people with."
                               : "Their addresses, with spaces or commas between them."
+        }
+        LogosLink {
+            objectName: "groupByLink"
+            readonly property var listed: root.place ? root.store.index.byKey[Logic.key(root.place)] : null
+            visible: !!listed && listed.conversation.invites === "either"
+            text: "Invite with a link instead"
+            labelItem.font.pixelSize: Theme.typography.secondaryText
+            onActivated: {
+                var to = root.place
+                root.close()
+                root.linkRequested(to)
+            }
         }
         LogosText {
             id: problem

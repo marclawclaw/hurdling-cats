@@ -3,11 +3,18 @@
   "display_name": "φ Hurdling Cats",
   "version": "0.0.1",
   "type": "ui_qml",
+  "interface": "universal",
   "category": "chat",
   "description": "Chats from privacy-focused and peer-to-peer messengers side by side",
+  "main": "hurdling_cats_ui_plugin",
+  "backend": "module",
+  "codegen": { "rep": "src/hurdling_cats_ui.rep" },
   "view": "qml/Main.qml",
   "icon": "icons/hurdling_cats_ui.png",
   "dependencies": ["hurdling_cats_module"],
+  "interface_dependencies": [
+    { "name": "intents", "file": "contracts/intents.lidl", "input": "logos-intents-module" }
+  ],
   "uses": [
     { "intent": "basecamp.apps.launch" },
     { "intent": "chat.account.add" }
@@ -17,6 +24,26 @@
       "intent": "chat.adapter.register",
       "params": [{ "name": "module", "type": "string", "required": true }],
       "handoff": true
+    },
+    {
+      "intent": "chat.contact.add",
+      "params": [
+        { "name": "protocol", "type": "string", "required": true },
+        { "name": "address", "type": "string", "required": true },
+        { "name": "name", "type": "string", "required": false }
+      ],
+      "handoff": true,
+      "web": true
+    },
+    {
+      "intent": "chat.group.join",
+      "params": [
+        { "name": "protocol", "type": "string", "required": true },
+        { "name": "invitation", "type": "string", "required": true },
+        { "name": "name", "type": "string", "required": false }
+      ],
+      "handoff": true,
+      "web": true
     }
   ],
   "nix": {

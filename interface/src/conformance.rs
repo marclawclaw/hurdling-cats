@@ -289,10 +289,10 @@ pub fn refused_groups(p: &dyn Provider) -> Check {
     let all = everything(p)?;
     for (a, c) in &all {
         let what = format!("{a}/{}: invite", c.id);
-        if c.invites != Invites::Link {
+        if !c.invites.by_link() {
             expect_code(p.invite_link(a, &c.id), Code::NotPossible, &format!("{what}_link, which it doesn't offer"))?;
         }
-        if c.invites != Invites::Addresses {
+        if !c.invites.by_address() {
             expect_code(p.invite(a, &c.id, &[UNKNOWN.into()]), Code::NotPossible, &format!("{what}, which it doesn't offer"))?;
             continue;
         }
@@ -580,7 +580,7 @@ pub fn group(p: &dyn Provider, account: &str) -> Check {
     let members = p.members(account, &id).context("members of a new group")?;
     ensure!(members.iter().all(|m| m.me), "create_group: others are in it already");
     refused_groups(p)?;
-    if c.invites == Invites::Link {
+    if c.invites.by_link() {
         let link = || p.invite_link(account, &id).context("invite_link, which the group offers");
         let (one, two) = (link()?, link()?);
         ensure!(!one.link.is_empty() && !one.note.is_empty(), "invite_link: no link, or no note");

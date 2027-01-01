@@ -1,6 +1,8 @@
 //! The only thing the adapter writes to disk: no message text, names or keys, and nothing of a temporary identity.
+//! Of a link to a group it has who used it, and not the code.
 //! chat_module keeps the history itself.
 
+use crate::joining::Invitation;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -17,8 +19,11 @@ pub struct Saved {
     /// When the adapter first ran: what arrived before counts as read.
     pub since: u64,
     /// By conversation id and "/texts", the `seq` of the newest text seen. By the id and "/pictures", that of the newest picture.
-    /// By the id alone, the time of the newest text, from before 0.8.0.
+    /// By the id alone, the time of the newest text, from before those went by it.
     pub read: BTreeMap<String, u64>,
+    /// Our links to groups, by the names of their codes.
+    #[serde(default)]
+    pub invitations: BTreeMap<String, Invitation>,
 }
 
 pub fn now_ms() -> u64 {

@@ -1,7 +1,7 @@
 .pragma library
 
 // The contract this app was written against. While it is 0.x, the first two numbers must match.
-var CONTRACT = "0.7"
+var CONTRACT = "0.8"
 
 function compatible(version) {
     var v = String(version)
@@ -103,20 +103,18 @@ function fromKept(text) {
     return { drafts: kept && kept.drafts || {}, outbox: kept && kept.outbox || [] }
 }
 
-// A bridge payload as the hub's reply: {ok} or {error: {code, message}}.
+// What the backend passes on, as the hub's reply: {ok} or {error: {code, message}}.
 function reply(payload) {
     var value = null
     try {
         value = JSON.parse(payload)
-        if (typeof value === "string")
-            value = JSON.parse(value)
     } catch (e) {
         return failure("failed", "unreadable reply")
     }
     if (value && typeof value === "object") {
         if (value.error !== undefined && typeof value.error === "object")
             return value
-        // The bridge's own errors: the hub never answered.
+        // The backend's own error: the hub never answered.
         if (value.error !== undefined)
             return failure("unavailable", "no answer from Hurdling Cats")
         if (value.ok !== undefined)
@@ -131,6 +129,52 @@ function failure(code, message) {
 
 function key(place) {
     return JSON.stringify([place.module, place.account, place.conversation])
+}
+
+// --- links into this app ---
+
+// What a link asks for, and its parameter that an adapter's `open_chat` takes.
+var LINKS = { "chat.contact.add": "address", "chat.group.join": "invitation" }
+var MAX_LINK = 8192
+
+// One that Basecamp opens as this intent. Whoever gets it reads all that is in it.
+function link(intent, params) {
+    return "basecamp://intent/" + intent + "?p=" + Qt.btoa(JSON.stringify(params)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+}
+
+// A link with which others start a chat with this account.
+function contactLink(account, protocol) {
+    var params = { protocol: protocol, address: account.address }
+    if (named(account.name))
+        params.name = named(account.name)
+    return link("chat.contact.add", params)
+}
+
+// An invitation to a group, as a link that opens this app. One that is a link of its own protocol stays as it is.
+function groupLink(invitation, group, protocol) {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(invitation))
+        return invitation
+    return link("chat.group.join", { protocol: protocol, invitation: invitation, name: named(group) })
+}
+
+// What somebody's link asks for: {intent, to, protocol, name}, or null if that makes no sense. Anybody can have written it.
+function asked(intent, params) {
+    var p = params || {}, to = LINKS.hasOwnProperty(intent) ? p[LINKS[intent]] : undefined
+    if (typeof to !== "string" || typeof p.protocol !== "string" || !to.trim() || to.length > MAX_LINK || clean(to) !== to || !named(p.protocol))
+        return null
+    return { intent: intent, to: to.trim(), protocol: p.protocol, name: typeof p.name === "string" ? chosen(p.name).slice(0, 60) : "" }
+}
+
+// The same for the text of a link, or null if it is none of ours. It may have been copied with line breaks in it.
+function readLink(text) {
+    var found = /^basecamp:\/\/intent\/([a-z.]+)\?p=([\w-]+)$/i.exec(text.length > MAX_LINK ? "" : text.replace(/\s+/g, ""))
+    if (!found)
+        return null
+    try {
+        return asked(found[1].toLowerCase(), JSON.parse(Qt.atob(found[2].replace(/-/g, "+").replace(/_/g, "/"))))
+    } catch (e) {
+        return null
+    }
 }
 
 // --- names ---

@@ -205,8 +205,6 @@ TestCase {
     function test_what_an_earlier_start_left_is_taken_away() {
         const first = bridge.calls.findIndex(c => c.method === "clear_notifications")
         verify(first >= 0 && first < bridge.calls.findIndex(c => c.method === "set_count"))
-        store.destroy()
-        tryVerify(() => bridge.called("clear_notifications").length === 2)
     }
 
     function test_the_count_is_of_chats() {

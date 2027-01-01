@@ -8,6 +8,8 @@
                                 the public one can't be reached: a node that the peer's and the app's meet at, and
                                 that keeps messages for who is away. MIX=1 adds five nodes that are a mix network
                                 The peer runs Logos' released chat module, or ours with PEER=phi before it
+                                WITH=<run> before it puts this run on that one's network, for two people who both
+                                use the app. This one has no peer then
                                 "freenet" adds Freenet, on a network of two nodes that nobody else is in: the
                                 app's own, and one with a person who uses River's riverctl: the peer
                                 "ratspeak" adds Ratspeak, and a person at a node of their own, who takes connections
@@ -30,6 +32,9 @@
   app list [filter]             every handle on screen, with its text
   app shot <name>               a screenshot of the whole display
   app pause <s>                 let time pass, to show that something doesn't happen
+  app in <run> <command ...>    the same command in another run, such as `app in bob click copyLink`
+  app visit <handle> [run]      open the link that is on screen there, in that run if given, as the system does when somebody
+                                clicks on one: it starts Basecamp with the link. The log doesn't have the link
   app note <text>               a line in the log
   app receive <chat> <text>     somebody writes in a chat of the mock, as if from the network
   app expel <chat>              somebody removes us from a group of the mock
@@ -107,7 +112,7 @@ several on screen, @2 at the end takes the second from the top. Only what is in 
 {server} in any argument is the test homeserver's address, {peer} the peer's in Logos Chat or Ratspeak, {node} the
 peer's Freenet or Ratspeak node's. RUN=<name> names the run ("main" if not given): runs with different names don't touch each other.
 """
-import base64, datetime, json, os, random, re, secrets, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, time, urllib.parse, urllib.request
+import base64, concurrent.futures, datetime, json, os, random, re, secrets, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -383,12 +388,13 @@ def build(what=""):
     if what == "ratspeak":
         refs["ratspeak-programs"] = f"git+file://{REPO}?dir=protocols/ratspeak/adapter#ratspeak"
     print("Building. The first time takes a while: Basecamp and the Matrix SDK are compiled.", flush=True)
-    jobs = {}
-    for name, ref in refs.items():
-        out = open(BUILDS / f"{name}.log", "w")
-        arguments = [*programs, ref] if ref == "riverctl" else [ref]
-        jobs[name] = subprocess.Popen(["nix", "build", "--accept-flake-config", *arguments, "-o", str(BUILDS / name)], stdout=out, stderr=out)
-    bad = [name for name, job in jobs.items() if job.wait()]
+    def job(name):
+        arguments = [*programs, refs[name]] if refs[name] == "riverctl" else [refs[name]]
+        with open(BUILDS / f"{name}.log", "w") as out:
+            return subprocess.run(["nix", "build", "--accept-flake-config", *arguments, "-o", str(BUILDS / name)], stdout=out, stderr=out).returncode
+    # More at once ran out of memory with 15 GB: each takes up to 1.5 GB only to read what it is to build.
+    with concurrent.futures.ThreadPoolExecutor(3) as some:
+        bad = [name for name, code in zip(refs, some.map(job, refs)) if code]
     if bad:
         raise Failed("not built: " + ", ".join(f"{b} (see {BUILDS / b}.log)" for b in bad))
     if what == "signal":
@@ -455,7 +461,9 @@ def start(what=""):
             desktop_start(run)
         if what == "freenet":
             node_start(run, node_port)
-        if what == "logos" and os.environ.get("LOCAL"):
+        if what == "logos" and os.environ.get("WITH"):
+            network_share(run, os.environ["WITH"])
+        elif what == "logos" and os.environ.get("LOCAL"):
             network_start(run, node_port)
         if what == "signal":
             phone_start(run)
@@ -469,7 +477,7 @@ def start(what=""):
                "--allow-unsigned", "--file", str(package), "install", env=environment(run))
         basecamp(run)
         until("the homeserver has no users; see homeserver.log", lambda: "access_token" in matrix(run, "frank", "GET", "/_matrix/client/v3/account/whoami", token=True), 60)
-        if what == "logos":
+        if what == "logos" and not os.environ.get("WITH"):
             peer_start(run)
     except BaseException:
         log(run, "start failed")
@@ -1062,6 +1070,15 @@ def registry(port):
     ThreadingHTTPServer(("127.0.0.1", int(port)), Handler).serve_forever()
 
 
+def network_share(run, other):
+    """Puts this run on the network of another one, which has to run for as long."""
+    theirs = BASE / "runs" / f"{other}.json"
+    if not theirs.exists() or "net" not in (theirs := json.loads(theirs.read_text())):
+        raise Failed(f"no run named {other} with a network of its own. Start it with: LOCAL=1 RUN={other} app start logos")
+    run |= {"net": {}, "known": theirs["known"], "network": theirs["network"] | {"LOGOS_CHAT_DELIVERY_CONFIG_PATH": f"{run['root']}/app.json"}}
+    save(run)
+
+
 def network_start(run, port):
     """A registry, and nodes of Logos' own delivery module that stay, so that either side can restart. The first also keeps messages
     for who is away. With MIX=1, five more are a mix network."""
@@ -1490,6 +1507,13 @@ def typing(run, handle, text):
     time.sleep(0.2)
 
 
+def visit(run, handle, other=RUN):
+    there = json.loads((BASE / "runs" / f"{other}.json").read_text())
+    link = one(there, handle)["text"]
+    env = environment(run) | {"QT_QPA_PLATFORM": "wayland", "LOGOS_NO_SCHEME_REGISTER": "1"}
+    subprocess.run([exe("LogosBasecamp"), "--user-dir", f"{run['root']}/profile", "--uri", link], env=env, check=True, capture_output=True, timeout=30)
+
+
 def leave_basecamp(run):
     key(run, "ctrl+q")
     until("Basecamp doesn't quit", lambda: not ours(run, r"LogosBasecamp|logos_host"), 20)
@@ -1561,6 +1585,8 @@ def main():
         return globals()[command](*args)
     if command in ("mouse", "registry"):
         return globals()[command](*args)
+    if command == "in":
+        sys.exit(subprocess.run([sys.executable, __file__, *args[1:]], env=os.environ | {"RUN": args[0]}).returncode)
     run = load()
     args = [a.replace("{server}", run["server"]).replace("{peer}", run.get("peer", "{peer}")).replace("{node}", run.get("node", "{node}")) for a in args]
     said = " ".join(args)  # An invitation is a secret, so the log doesn't have it.
@@ -1597,6 +1623,7 @@ def main():
             result = unreadable(run, *args)
             print(result)
         elif command == "connect": connect(run, *args)
+        elif command == "visit": visit(run, *args)
         elif command == "follow": return follow(run, *args)
         elif command == "peer": peer(run, *args)
         elif command == "phone": phone(run, *args)

@@ -4,8 +4,20 @@ import QtQuick
 QtObject {
     id: bridge
 
-    signal moduleEventReceived(string module, string event, var data)
     signal intentRequested(string requestId, string intent, var params, string requesterName)
+
+    signal viewModuleReadyChanged(string module, bool ready)
+
+    property bool backendReady: true
+    readonly property QtObject backend: QtObject {
+        property string link: ""
+        signal answered(int id, string reply)
+        signal happened(string event, string place)
+        function linkTaken() { link = "" }
+        function ask(id, method, args, timeout) {
+            bridge.ask(method, JSON.parse(args), function (reply) { answered(id, reply) }, timeout)
+        }
+    }
 
     // Every call to the hub, request made of Basecamp and answer given to an intent.
     property var calls: []
@@ -46,6 +58,7 @@ QtObject {
     readonly property string cat: "iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAAnElEQVR42u3YMQqAMAwF0ByngyfS83hLj+Hk5FDooFDSn3xNIZBN"
             + "8/soklLl3LdQJQnyA5WywMvoe0WfWAvT6HvnBLVEwDTaOyHokThkAnoFSGy5lqf+IEuBIJKmbxL483TcFdMcYpvkMw1xDv0Meode"
             + "x1qrs3DnnQRRQbEGI8lEOVwTlINx8rMs4mlvNHFvriSKw1Xa0ZE/G9R1A+LXKqnwaWYkAAAAAElFTkSuQmCC"
+    property string invitation: "https://p.example/#"
     // What `open_image` answers.
     property var picked: ({ name: "cat.png", mime: "image/png", width: 48, height: 32, data: cat })
 
@@ -55,16 +68,17 @@ QtObject {
     property var recording: null
     property var playing: null
 
-    function onModuleEvent(module, event) { return true }
+    function isViewModuleReady(module) { return backendReady }
+    function module(name) { return name === "hurdling_cats_ui" ? backend : null }
 
-    function callModuleAsync(module, method, args, done, timeout) {
+    function ask(method, args, done, timeout) {
         calls.push({ method: method, args: args, timeout: timeout })
         var answer = function () {
             var code = failures[method] || failing && failing(method, args)
             var reply = code ? { error: { code: code, message: "no" } } : bridge.answer(method, args)
             if (method === "act" && losesAnswers)
                 reply = { error: { code: "unavailable", message: "no answer" } }
-            done(JSON.stringify(JSON.stringify(reply)))
+            done(JSON.stringify(reply))
         }
         if (method === "kept" || method === "set_kept" ? holdKept : hold)
             held.push(answer)
@@ -118,7 +132,7 @@ QtObject {
             return { ok: null }
         case "open_chat": return { ok: { module: args[0], account: args[1], conversation: "with " + args[2] } }
         case "create_group": return { ok: { module: args[0], account: args[1], conversation: "group " + args[2] } }
-        case "invite_link": return { ok: { link: "https://p.example/#" + (++nextKey) + "x".repeat(480), note: "Lets one person in" } }
+        case "invite_link": return { ok: { link: invitation + (++nextKey) + "x".repeat(480), note: "Lets one person in" } }
         case "inspect_adapter":
             return infos[args[0]] ? { ok: infos[args[0]] } : { error: { code: "unavailable", message: "gone" } }
         case "manage": {
@@ -242,7 +256,7 @@ QtObject {
             restartAdapter(module)
         return { module: module, state: state || "running", accounts: [{ id: "a", address: "@me", name: null,
                  state: { type: "online" }, new_groups: "none", run: !state || state === "running" ? module + " " + (stops[module] || 0) : "", sends_images: true, max_file: 40960 }],
-                 info: { contract: "0.7.0", protocol: "P-" + module, settings_app: module + "_ui", address_hint: "@x" } }
+                 info: { contract: "0.8.0", protocol: "P-" + module, settings_app: module + "_ui", address_hint: "@x" } }
     }
 
     function chat(module, id, unread) {
@@ -280,6 +294,6 @@ QtObject {
     }
 
     function event(name, place) {
-        moduleEventReceived("hurdling_cats_module", name, place ? [JSON.stringify(place)] : [])
+        backend.happened(name, place ? JSON.stringify(place) : "")
     }
 }

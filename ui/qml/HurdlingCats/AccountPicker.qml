@@ -13,8 +13,12 @@ ColumnLayout {
     required property var store
     // Only accounts that can make groups.
     property bool forGroups: false
+    // Only accounts of this protocol, if set.
+    property string protocol: ""
     property alias name: picker.objectName
     readonly property var accounts: store.adapters.reduce(function (all, a) {
+        if (root.protocol !== "" && a.info.protocol !== root.protocol)
+            return all
         return all.concat(a.accounts.filter(function (x) { return !root.forGroups || x.new_groups !== "none" }).map(function (x) {
             return { key: JSON.stringify([a.module, x.id]), label: Logic.accountLabel(a.accounts, x, a.info.protocol),
                      module: a.module, account: x.id, address: x.address, newGroups: x.new_groups, hint: Logic.clean(a.info.address_hint) }

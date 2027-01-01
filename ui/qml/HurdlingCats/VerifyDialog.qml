@@ -79,7 +79,7 @@ LogosDialog {
             }
             LogosLink {
                 objectName: "verifyOwnCode"
-                text: "Show as QR code"
+                text: "QR code or link"
                 labelItem.font.pixelSize: Theme.typography.secondaryText
                 onActivated: root.codeRequested(root.place)
             }

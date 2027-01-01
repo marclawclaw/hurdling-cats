@@ -18,7 +18,7 @@ use std::hash::{BuildHasher, Hasher, RandomState};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The contract's version. While it is 0.x, hub and adapter must agree on the first two numbers.
-pub const VERSION: &str = "0.7.1";
+pub const VERSION: &str = "0.8.1";
 
 /// The most messages one window holds. A larger `limit` is treated as this.
 pub const MAX_WINDOW: u32 = 200;
@@ -53,7 +53,8 @@ pub trait Provider: Send + Sync {
     /// thread's conversation id. The rest answer `None`.
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>>;
     /// Starts or finds the direct chat with an address, or joins the room it names. Answers its id. Where
-    /// `Info::address_hint` says so it also takes an invitation, which is a secret: never logged or put in an error.
+    /// `Info::address_hint` says so, or groups are `Invites::Either`, it also takes an invitation, which is a secret: never logged
+    /// or put in an error. If a member has to let us in first, the answer is the chat with them.
     fn open_chat(&self, account: &str, address: &str) -> Result<String>;
     /// Makes a private group with only us in it, and answers its id. Others come in by invitation only, and it is
     /// end-to-end encrypted where the protocol can. A blank name is `Invalid`. `NotPossible` where
@@ -62,10 +63,10 @@ pub trait Provider: Send + Sync {
     /// Invites people. All addresses are checked first, so `Invalid` means that nobody was invited, and its message names
     /// the bad one. Success means that the invitations were handed over, not that anyone joined. Whoever is in or invited
     /// already is passed over, so asking again after a failure is safe. `NotPossible` unless `Conversation::invites` is
-    /// `Addresses`.
+    /// `Addresses` or `Either`.
     fn invite(&self, account: &str, conversation: &str, addresses: &[String]) -> Result<()>;
     /// Makes an invitation that whoever has it can use, a new one with every call. A secret, like those `open_chat` takes.
-    /// `NotPossible` unless `Conversation::invites` is `Link`.
+    /// `NotPossible` unless `Conversation::invites` is `Link` or `Either`.
     fn invite_link(&self, account: &str, conversation: &str) -> Result<InviteLink>;
     /// Also how a `Joinable` conversation is joined.
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()>;
@@ -130,10 +131,23 @@ pub enum Invites {
     Addresses,
     /// With `invite_link`.
     Link,
+    /// With both.
+    Either,
+}
+
+impl Invites {
+    pub fn by_address(self) -> bool {
+        matches!(self, Invites::Addresses | Invites::Either)
+    }
+
+    pub fn by_link(self) -> bool {
+        matches!(self, Invites::Link | Invites::Either)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InviteLink {
+    /// What `open_chat` takes. Where that is no URL, the UI makes one of it that opens this app.
     pub link: String,
     /// What giving it away means, in the protocol's own words: "It lets one person in."
     pub note: String,
