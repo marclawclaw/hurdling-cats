@@ -22,7 +22,7 @@ pub fn to_send(path: &Path, most: u64) -> Result<NewFile> {
     if !about.is_file() {
         return Err(Error::new(Code::Invalid, "not a file"));
     }
-    let too_large = |bytes| Error::new(Code::Invalid, format!("files can have {} here, and this one has {}", size(most), size(bytes)));
+    let too_large = |bytes| Error::new(Code::Invalid, format!("files can be up to {} here, and this one is {}", size(most), size(bytes)));
     if about.len() > most {
         return Err(too_large(about.len()));
     }
@@ -93,7 +93,7 @@ mod tests {
         assert_eq!([saved(), saved()], ["list of cats (1).txt", "list of cats (2).txt"]);
         assert_eq!(std::fs::read(dir.join("list of cats (2).txt")).unwrap(), b"Mia\0\xff");
         let refused = to_send(&path, 4).unwrap_err();
-        assert_eq!((refused.code, refused.message.as_str()), (Code::Invalid, "files can have 4 bytes here, and this one has 5 bytes"));
+        assert_eq!((refused.code, refused.message.as_str()), (Code::Invalid, "files can be up to 4 bytes here, and this one is 5 bytes"));
         std::fs::write(&path, "").unwrap();
         assert_eq!(to_send(&path, 4).unwrap_err().code, Code::Invalid);
         assert_eq!(to_send(&dir, 4).unwrap_err().code, Code::Invalid);

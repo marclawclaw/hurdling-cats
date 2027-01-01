@@ -10,6 +10,7 @@ use hurdling_cats_interface::hub::{Playing, Recording, Sound};
 use pulseaudio::protocol::stream::{BufferAttr, StreamFlags};
 use pulseaudio::protocol::{self, ChannelMap, PlaybackStreamParams, RecordStreamParams, SampleFormat, SampleSpec};
 use pulseaudio::{AsPlaybackSource, Client, ClientError};
+use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -19,6 +20,9 @@ use std::time::{Duration, Instant};
 const ALONE: Duration = Duration::from_secs(4);
 /// How much sound is passed at a time. Short, for the level to move and for "stop" to be at once.
 const STEP: Duration = Duration::from_millis(100);
+
+/// In bytes, for all servers.
+const COOKIE: usize = 256;
 
 const SPEC: SampleSpec = SampleSpec { format: SampleFormat::S16Le, channels: 1, sample_rate: RATE as u32 };
 
@@ -44,7 +48,12 @@ fn failed(e: ClientError) -> Error {
 }
 
 fn connect() -> Result<Client> {
-    Client::from_env(c"Hurdling Cats").map_err(failed)
+    let at = pulseaudio::socket_path_from_env().ok_or_else(|| failed(ClientError::ServerUnavailable))?;
+    let socket = UnixStream::connect(at).map_err(|e| failed(e.into()))?;
+    // Programs of the same person get in without the cookie, which is only there if libpulse was used once. PipeWire still
+    // wants something of its size.
+    let cookie = pulseaudio::cookie_path_from_env().and_then(|p| std::fs::read(p).ok()).filter(|c| c.len() == COOKIE);
+    Client::new_unix(c"Hurdling Cats", socket, Some(cookie.unwrap_or_else(|| vec![0; COOKIE]))).map_err(failed)
 }
 
 /// What the thread that records has heard so far.
