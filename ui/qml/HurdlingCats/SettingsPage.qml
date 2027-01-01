@@ -265,11 +265,21 @@ ColumnLayout {
                         objectName: "previewsRow"
                         Layout.fillWidth: true
                         title: "Show message previews in the list"
-                        showSeparator: false
                         accessory: LogosSwitch {
                             checked: root.store.ui.previews
                             onToggled: root.store.setUi({ previews: checked })
                         }
+                    }
+                    LogosListRow {
+                        objectName: "keptRow"
+                        Layout.fillWidth: true
+                        title: "Drafts and unsent messages"
+                        subtitle: root.store.keptIn === "opening" ? "Not kept yet: the system keyring hasn't answered"
+                                : root.store.keptWhy !== "" ? "Lost when you quit: " + root.store.keptWhy
+                                : root.store.keptIn === "keyring" ? "Kept on this computer when you quit, encrypted"
+                                : "Kept on this computer when you quit, without real encryption: there is no system keyring for the key"
+                        subtitleWraps: true
+                        showSeparator: false
                     }
                 }
             }

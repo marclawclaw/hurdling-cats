@@ -125,6 +125,48 @@ TestCase {
         compare(field().text, "for y")
     }
 
+    // As after a restart, while the keyring keeps the hub waiting.
+    function keptLater(text) {
+        const k = JSON.stringify(["one", "a", "x"])
+        bridge.kept = JSON.stringify({ drafts: { [k]: { text: text, replyTo: null, chat: k } }, outbox: [] })
+        bridge.failures = { kept: "unavailable" }
+        app = createTemporaryObject(apps, test, { bridge: bridge, width: test.width, height: test.height })
+        app.store.retryDelay = 20
+        waitForRendering(app)
+        open(0)
+    }
+
+    function test_a_kept_draft_is_in_the_field() {
+        keptLater("from before")
+        compare(one("messageField").text, "")
+        bridge.failures = {}
+        tryCompare(one("messageField"), "text", "from before", 4000)
+    }
+
+    function test_a_kept_draft_does_not_replace_what_is_being_typed() {
+        keptLater("from before")
+        one("messageField").text = "typed since"
+        bridge.failures = {}
+        tryCompare(app.store, "keptIn", "keyring", 4000)
+        compare(one("messageField").text, "typed since")
+    }
+
+    function test_settings_say_how_drafts_are_kept_data() {
+        return [{ tag: "keyring", keyIn: "keyring", failures: {}, says: /^Kept .* encrypted$/ },
+                { tag: "file", keyIn: "file", failures: {}, says: /^Kept .* without real encryption/ },
+                { tag: "opening", failures: { kept: "unavailable" }, says: /^Not kept yet/ },
+                { tag: "locked", failures: { kept: "failed" }, says: /^Lost when you quit: no$/ }]
+    }
+
+    function test_settings_say_how_drafts_are_kept(data) {
+        bridge.keyIn = data.keyIn || ""
+        bridge.failures = data.failures
+        app = createTemporaryObject(apps, test, { bridge: bridge, width: test.width, height: test.height })
+        app.openSettings(1)
+        tryVerify(() => one("keptRow").visible)
+        verify(data.says.test(one("keptRow").subtitle), one("keptRow").subtitle)
+    }
+
     function test_a_stopped_adapter_leaves_the_open_chat_named() {
         open(0)
         const security = one("security").text

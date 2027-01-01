@@ -4,12 +4,16 @@
 //! never waits for an adapter. Messages and members are asked for when the UI wants them. No lock is
 //! held while an adapter is asked.
 
+mod kept;
 mod link;
 mod store;
+
+pub use kept::{Key, Keyring, SystemKeyring};
 
 use hurdling_cats_interface::contract::*;
 use hurdling_cats_interface::hub::*;
 use hurdling_cats_interface::{Message, Older, Sender, Window, check};
+use kept::Keeper;
 use link::{Link, View};
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -75,6 +79,7 @@ struct Shared {
     emit: Box<dyn Fn(Event) + Send + Sync>,
     pace: Pace,
     store: Store,
+    kept: Keeper,
     state: Mutex<State>,
 }
 
@@ -112,8 +117,15 @@ impl Shared {
 
 impl Hub {
     /// Asks nothing of the adapters itself, so it may run where calls to them can't.
-    pub fn start(dir: &Path, connector: Box<dyn Connector>, pace: Pace, emit: Box<dyn Fn(Event) + Send + Sync>) -> Self {
+    pub fn start(
+        dir: &Path,
+        connector: Box<dyn Connector>,
+        keyring: Box<dyn Keyring>,
+        pace: Pace,
+        emit: Box<dyn Fn(Event) + Send + Sync>,
+    ) -> Self {
         let store = Store::new(dir);
+        let kept = Keeper::open(dir, keyring);
         let saved = store.load();
         let links: BTreeMap<_, _> = saved
             .adapters
@@ -123,7 +135,7 @@ impl Hub {
                 (module.clone(), Link::new(module, connector.provider(module), view))
             })
             .collect();
-        let hub = Hub(Arc::new(Shared { connector, emit, pace, store, state: Mutex::new(State { saved, links }) }));
+        let hub = Hub(Arc::new(Shared { connector, emit, pace, store, kept, state: Mutex::new(State { saved, links }) }));
         hub.links().into_iter().for_each(|link| hub.spawn(link));
         hub
     }
@@ -400,6 +412,16 @@ impl Hub {
             return Err(Error::new(Code::Invalid, "too much to keep"));
         }
         lock(&self.0.state).save(&self.0.store, |s| s.ui_state = state)
+    }
+
+    /// `Unavailable` until the keyring has answered.
+    pub fn kept(&self) -> Result<Kept> {
+        self.0.kept.kept()
+    }
+
+    /// One call at a time: of two at once, either may be the last.
+    pub fn set_kept(&self, text: String) -> Result<()> {
+        self.0.kept.set(text)
     }
 
     fn save(&self, change: impl FnOnce(&mut Saved)) -> Result<()> {

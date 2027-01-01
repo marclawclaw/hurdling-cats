@@ -43,6 +43,53 @@ function cut(text) {
     return s.length > MAX_SHOWN ? s.slice(0, MAX_SHOWN) + "\n[cut: the message is longer than can be shown]" : s
 }
 
+// --- what survives quitting ---
+
+// The hub keeps 1 MiB, and a character takes up to 3 bytes.
+var KEEP = Math.floor((1 << 20) / 3)
+
+// Drafts and messages that aren't sent, as the text that the hub keeps, or "" for none. Messages go first, and what no
+// longer fits is left out: then `all` is false.
+function toKeep(drafts, outbox) {
+    var left = KEEP - 100, all = true
+    var fits = function (what) {
+        var size = JSON.stringify(what).length + 1
+        if (size > left)
+            return all = false
+        left -= size
+        return true
+    }
+    var messages = []
+    Object.keys(outbox).forEach(function (k) {
+        outbox[k].forEach(function (e) {
+            if (e.state === "sent")
+                return
+            // No note: nobody knows yet whether it went out.
+            var kept = { request: e.request, place: e.place, text: e.text, replyTo: e.replyTo, chat: e.chat, parent: e.parent,
+                         note: e.state === "failed" ? e.note : "" }
+            if (fits(kept))
+                messages.push(kept)
+        })
+    })
+    var written = {}
+    Object.keys(drafts).forEach(function (k) {
+        if (fits([k, drafts[k]]))
+            written[k] = drafts[k]
+    })
+    var none = !messages.length && !Object.keys(written).length
+    return { text: none ? "" : JSON.stringify({ drafts: written, outbox: messages }), all: all }
+}
+
+function fromKept(text) {
+    var kept = null
+    try {
+        kept = JSON.parse(text)
+    } catch (e) {
+        // Nothing kept yet.
+    }
+    return { drafts: kept && kept.drafts || {}, outbox: kept && kept.outbox || [] }
+}
+
 // A bridge payload as the hub's reply: {ok} or {error: {code, message}}.
 function reply(payload) {
     var value = null

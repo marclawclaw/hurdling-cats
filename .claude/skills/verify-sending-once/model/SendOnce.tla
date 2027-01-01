@@ -1,6 +1,7 @@
 ------------------------------ MODULE SendOnce ------------------------------
 (* One message on its way from the chat UI through the hub to a protocol's     *)
-(* adapter, while the adapter may stop and start again at any moment.          *)
+(* adapter, while the adapter may stop and start again at any moment, and the  *)
+(* person may quit Basecamp and open it again.                                 *)
 (*                                                                             *)
 (* Store = ui/qml/HurdlingCats/Store.qml      Link = hub/rust-lib/core/src/link.rs *)
 (* Ipc   = hub/rust-lib/src/ipc.rs            Send = `Action::Send` in the adapters *)
@@ -9,6 +10,7 @@ EXTENDS Naturals, Sequences
 CONSTANTS
   MaxRuns,      \* how often the adapter runs, at most
   MaxPresses,   \* how often the person presses "Send again", at most
+  MaxQuits,     \* how often the person quits Basecamp, and with it the UI, the hub and the adapter, at most
   CalmRestart,  \* TRUE: it starts again only when the UI has seen it stopped and no send is on its way
   Fault         \* "none", or a deliberate mistake that the check must catch
 
@@ -26,20 +28,25 @@ VARIABLES
   \* The message in the UI's outbox.
   state, entryEpoch, attempts,
   call, stage,  \* the attempt under way, by number, and how far it is
-  presses, warned
+  presses, warned,
+  pressEpoch,   \* `epoch` when "Send again" was last pressed
+  kept,         \* the message is in the file of what isn't sent, as the hub's kept.rs last wrote it
+  \* Basecamp: how often the adapter had run before it was opened last.
+  before, quits
 
+app     == <<pressEpoch, kept, before, quits>>
 adapter == <<up, run, remembers, copies, inbox, replying>>
 hub     == <<signals, news, hubUp, reading, stumbled, view>>
 list    == <<dirty, listCall, listed, epoch>>
-entry   == <<state, entryEpoch, attempts, call, stage, presses, warned>>
+entry   == <<state, entryEpoch, attempts, call, stage, presses, warned, app>>
 vars    == <<adapter, hub, list, entry>>
 
 Init ==
   /\ up = TRUE /\ run = 1 /\ remembers = FALSE /\ copies = 0 /\ inbox = {} /\ replying = {}
   /\ signals = <<>> /\ news = "none" /\ hubUp = TRUE /\ reading = "no" /\ stumbled = FALSE /\ view = "running"
   /\ dirty = FALSE /\ listCall = "none" /\ listed = "running" /\ epoch = 0
-  /\ state = "sending" /\ entryEpoch = 0 /\ attempts = 1 /\ call = 1 /\ stage = "asked"
-  /\ presses = 0 /\ warned = FALSE
+  /\ state = "sending" /\ entryEpoch = 0 /\ attempts = 1 /\ call = 1 /\ stage = "keeping"
+  /\ presses = 0 /\ warned = FALSE /\ pressEpoch = 0 /\ kept = FALSE /\ before = 0 /\ quits = 0
 
 InFlight == stage \in {"asked", "checked", "called"}
 
@@ -54,7 +61,7 @@ AdapterStops ==
 
 AdapterStarts ==
   /\ ~up /\ run < MaxRuns
-  /\ CalmRestart => epoch = run /\ ~InFlight
+  /\ CalmRestart => epoch = run - before /\ ~InFlight
   /\ up' = TRUE /\ run' = run + 1 /\ signals' = Append(signals, "up")
   /\ UNCHANGED <<remembers, copies, inbox, replying, news, hubUp, reading, stumbled, view, list, entry>>
 
@@ -71,7 +78,7 @@ AdapterAnswers == \E c \in replying:
   /\ up
   /\ replying' = replying \ {c}
   /\ stage' = IF c = call /\ stage = "called" THEN "ok" ELSE stage
-  /\ UNCHANGED <<up, run, remembers, copies, inbox, hub, list, state, entryEpoch, attempts, call, presses, warned>>
+  /\ UNCHANGED <<up, run, remembers, copies, inbox, hub, list, state, entryEpoch, attempts, call, presses, warned, app>>
 
 (* --- the hub --- *)
 
@@ -107,21 +114,37 @@ HubPublishes ==
 HubChecksSend ==
   /\ stage = "asked"
   /\ stage' = IF view = "running" THEN "checked" ELSE "unavailable"
-  /\ UNCHANGED <<adapter, hub, list, state, entryEpoch, attempts, call, presses, warned>>
+  /\ UNCHANGED <<adapter, hub, list, state, entryEpoch, attempts, call, presses, warned, app>>
 
 HubPassesSendOn ==
   /\ stage = "checked"
   /\ stage' = "called"
   /\ inbox' = IF up THEN inbox \cup {call} ELSE inbox
-  /\ UNCHANGED <<up, run, remembers, copies, replying, hub, list, state, entryEpoch, attempts, call, presses, warned>>
+  /\ UNCHANGED <<up, run, remembers, copies, replying, hub, list, state, entryEpoch, attempts, call, presses, warned, app>>
 
 \* Ipc::ask: after 5 seconds, or when the adapter can't be reached. The attempt may still be carried out.
 HubGivesUp ==
   /\ stage = "called"
   /\ stage' = "unavailable"
-  /\ UNCHANGED <<adapter, hub, list, state, entryEpoch, attempts, call, presses, warned>>
+  /\ UNCHANGED <<adapter, hub, list, state, entryEpoch, attempts, call, presses, warned, app>>
 
 (* --- the UI --- *)
+
+\* Store.keep, before the first attempt and after "Send again": the message is written down, or that fails. Then it
+\* is tried, unless it was sent before and the UI has counted a restart since the button was pressed.
+UiKeeps ==
+  /\ stage = "keeping"
+  /\ kept' \in {kept, TRUE}
+  /\ IF presses > 0 /\ epoch # pressEpoch /\ Fault # "restart while writing"
+     THEN state' = "failed" /\ stage' = "none"
+     ELSE stage' = "asked" /\ UNCHANGED state
+  /\ UNCHANGED <<adapter, hub, list, entryEpoch, attempts, call, presses, warned, pressEpoch, before, quits>>
+
+\* Store.keep, once it is sent.
+UiKeepsSent ==
+  /\ state = "sent" /\ kept
+  /\ kept' = FALSE
+  /\ UNCHANGED <<adapter, hub, list, state, entryEpoch, attempts, call, stage, presses, warned, pressEpoch, before, quits>>
 
 \* Store.refreshAdapters through `coalesce`: one read at a time, and one more if asked meanwhile.
 UiAsksForList ==
@@ -149,7 +172,7 @@ UiHears ==
   /\ state' = IF stage = "ok" THEN "sent"
               ELSE IF ~MayDuplicate /\ listed = "running" /\ attempts < 3 THEN "waiting" ELSE "failed"
   /\ stage' = "none"
-  /\ UNCHANGED <<adapter, hub, list, entryEpoch, attempts, call, presses, warned>>
+  /\ UNCHANGED <<adapter, hub, list, entryEpoch, attempts, call, presses, warned, app>>
 
 \* The timer for what waits, near the end of Store.
 UiTriesAgain ==
@@ -157,23 +180,41 @@ UiTriesAgain ==
   /\ IF MayDuplicate /\ Fault # "retry ignores restarts"
      THEN state' = "failed" /\ UNCHANGED <<attempts, call, stage>>
      ELSE state' = "sending" /\ attempts' = attempts + 1 /\ call' = call + 1 /\ stage' = "asked"
-  /\ UNCHANGED <<adapter, hub, list, entryEpoch, presses, warned>>
+  /\ UNCHANGED <<adapter, hub, list, entryEpoch, presses, warned, app>>
 
 \* Store.sendAgain. MessageList.qml warns next to the button if Store.mayDuplicate says so.
 PersonSendsAgain ==
   /\ state = "failed" /\ presses < MaxPresses
   /\ presses' = presses + 1
   /\ warned' = (warned \/ (MayDuplicate /\ Fault # "no warning"))
-  /\ entryEpoch' = epoch
-  /\ state' = "sending" /\ attempts' = 1 /\ call' = call + 1 /\ stage' = "asked"
-  /\ UNCHANGED <<adapter, hub, list>>
+  /\ entryEpoch' = IF listed = "running" THEN epoch ELSE entryEpoch
+  /\ pressEpoch' = epoch
+  /\ state' = "sending" /\ attempts' = 1 /\ call' = call + 1 /\ stage' = "keeping"
+  /\ UNCHANGED <<adapter, hub, list, kept, before, quits>>
+
+(* --- the person quits Basecamp, and opens it again --- *)
+
+Never == 99   \* The -1 of Store._loadKept, which no count of restarts equals.
+
+\* All three end. What the file has comes back as failed, even if it was sent and that wasn't written down yet. What it
+\* doesn't have is gone. The adapter starts again as after any stop.
+PersonReopens ==
+  /\ quits < MaxQuits
+  /\ quits' = quits + 1 /\ before' = run
+  /\ up' = FALSE /\ remembers' = FALSE /\ inbox' = {} /\ replying' = {}
+  /\ signals' = <<>> /\ news' = "none" /\ hubUp' = FALSE /\ reading' = "no" /\ stumbled' = FALSE /\ view' = "not_running"
+  /\ dirty' = FALSE /\ listCall' = "none" /\ listed' = "not_running" /\ epoch' = 0
+  /\ state' = IF kept THEN "failed" ELSE "gone"
+  /\ entryEpoch' = IF Fault = "forgets that it quit" THEN 0 ELSE Never
+  /\ stage' = "none"
+  /\ UNCHANGED <<run, copies, attempts, call, presses, warned, pressEpoch, kept>>
 
 Next ==
   \/ AdapterStops \/ AdapterStarts \/ AdapterTakes \/ AdapterAnswers
   \/ HubIsTold \/ HubLooks \/ HubReads \/ HubPublishes
   \/ HubChecksSend \/ HubPassesSendOn \/ HubGivesUp
   \/ UiAsksForList \/ HubAnswersList \/ UiTakesList
-  \/ UiHears \/ UiTriesAgain \/ PersonSendsAgain
+  \/ UiKeeps \/ UiKeepsSent \/ UiHears \/ UiTriesAgain \/ PersonSendsAgain \/ PersonReopens
 
 Spec == Init /\ [][Next]_vars
 
@@ -182,11 +223,12 @@ NoUnwarnedCopy == copies > 1 => warned
 
 (* What the warning rests on: once all news has arrived, the UI has counted every time the adapter stopped. *)
 AllHeard == signals = <<>> /\ news = "none" /\ reading = "no" /\ ~dirty /\ listCall = "none"
-RestartsAreCounted == AllHeard => epoch = (IF up THEN run - 1 ELSE run)
+RestartsAreCounted == AllHeard => epoch = run - before - (IF up THEN 1 ELSE 0)
 
 (* The other way around, so that a model in which nothing happens doesn't pass for a proof: each of these *)
 (* must be found reachable. *)
 NeverSent == state # "sent"
 NeverSentAfterRestart == ~(state = "sent" /\ run > 1 /\ copies = 1)
 NeverWarnedCopy == ~(copies > 1 /\ warned)
+NeverSentAfterQuitting == ~(state = "sent" /\ quits > 0 /\ copies = 1)
 =============================================================================

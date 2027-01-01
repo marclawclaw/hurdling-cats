@@ -50,6 +50,7 @@ Leave out how it is built. Never weaken a journey to make it pass: a journey tha
 - [Unread chats](./unread.md): when the mark comes and goes, being away, marking by hand, what the other side is told.
 - [Spaces and threads](./spaces-and-threads.md): the Spaces tab, a channel, a thread and an answer in it.
 - [After a restart](./restart.md): chats, history and sending after quitting, and bringing back an account that isn't running.
+- [Drafts and unsent messages](./kept.md): after quitting while a message couldn't be sent, one was on its way, and another was half written.
 - [Logos Chat](./logos-chat.md): starting an account, writing first, being written to, going on in the same chat after a restart.
 - [Freenet](./freenet.md): adding the account, another node, making a River room, inviting with a link, talking, taking an invitation, after a restart.
 - [Ratspeak](./ratspeak.md): making an address, a server, writing first, a reaction, somebody who is away, unread, after a restart.
@@ -59,4 +60,4 @@ Leave out how it is built. Never weaken a journey to make it pass: a journey tha
 - [Your code and verified contacts](./verified-contacts.md): your address as a QR code, comparing an address, who has the mark and who doesn't, taking it back.
 - [Logos Chat groups](./logos-groups.md): making a group with somebody, seeing them join, talking.
 
-Not mapped yet: search, message menus (edit, delete, react), details and naming people, settings, leaving a chat, disconnecting an account.
+Not mapped yet: search, message menus (edit, delete, react), details and naming people, most settings, leaving a chat, disconnecting an account.
