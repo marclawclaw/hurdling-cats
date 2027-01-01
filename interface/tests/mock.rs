@@ -198,7 +198,8 @@ fn a_group_that_is_left_or_closed_to_us_can_be_read_and_not_written_in() {
     }
     assert_eq!(last(&mock, "street"), Body::Notice("Bob removed you".into()));
     for id in ["group", &thread, "street"] {
-        let action = Action::Send { text: "hi".into(), reply_to: None, request: id.into() };
+        let run = mock.accounts().unwrap()[0].run.clone();
+        let action = Action::Send { text: "hi".into(), reply_to: None, request: id.into(), run, image: None };
         assert_eq!(mock.act(ACCOUNT, id, action).unwrap_err().code, Code::NotPossible, "{id}");
         assert_eq!(mock.receive(ACCOUNT, id, "@bob:mock", "hi").unwrap_err().code, Code::NotPossible, "{id}");
     }

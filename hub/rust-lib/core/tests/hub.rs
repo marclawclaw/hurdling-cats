@@ -367,7 +367,7 @@ fn a_group_is_run_and_left_to_be_read() {
     s.hub().leave(&group).unwrap();
     eventually("ended", || listed().is_some_and(|c| matches!(c.state, ConversationState::Ended(_))));
     assert!(!s.hub().window(&group, None, 5).unwrap().messages.is_empty());
-    assert_eq!(s.hub().act(&group, send("still there?")).unwrap_err().code, Code::NotPossible);
+    assert_eq!(s.hub().act(&group, send(&s, A, "still there?")).unwrap_err().code, Code::NotPossible);
     s.hub().leave(&group).unwrap();
     eventually("deleted", || listed().is_none());
 }

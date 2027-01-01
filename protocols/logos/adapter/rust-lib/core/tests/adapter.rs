@@ -1636,7 +1636,7 @@ fn a_picture_arrives_in_any_order() {
     assert_eq!((name.as_str(), caption.as_deref(), size.width, size.height), ("cat.jpg", Some("look"), 4, 3));
     let Action::Send { image: Some(was), .. } = picture(&a, 40 << 10, "", "") else { unreachable!() };
     assert_eq!(a.image(ME, DIRECT, &whole.key).unwrap(), was.data);
-    assert!(heard.0.lock().unwrap().contains(&format!("changed {DIRECT}")));
+    until("told", || heard.0.lock().unwrap().contains(&format!("changed {DIRECT}")));
     assert_eq!((find(&a, DIRECT).unread, find(&a, DIRECT).preview.as_deref()), (1, Some("look")));
     a.act(ME, DIRECT, Action::MarkRead { key: whole.key }).unwrap();
     assert_eq!(find(&a, DIRECT).unread, 0);

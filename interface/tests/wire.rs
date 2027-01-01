@@ -30,7 +30,7 @@ fn shapes() {
 }
 
 #[test]
-fn an_adapter_from_before_groups_could_be_run_is_still_understood() {
+fn what_an_adapter_has_nothing_to_say_about_can_be_left_out() {
     let members = read::<Vec<Member>>(r#"{"ok":[{"address":"@a","name":"Ann","me":false}]}"#).unwrap();
     assert_eq!(members, [Sender { address: "@a".into(), name: Some("Ann".into()), me: false }.into()]);
     let c: Conversation = read(
@@ -38,9 +38,7 @@ fn an_adapter_from_before_groups_could_be_run_is_still_understood() {
             "unread_threads":0,"marked_unread":false,"activity_ms":1,"preview":null,"invites":"none"}}"#,
     )
     .unwrap();
-    assert_eq!((c.can, c.inviters, c.leaving, c.changing), (vec![], None, Leaving::Gone, vec![]));
-    let old = r#"{"ok":[{"id":"@me","address":"@me","name":null,"state":{"type":"online"},"new_groups":"none"}]}"#;
-    assert!(!read::<Vec<Account>>(old).unwrap()[0].temporary);
+    assert_eq!((c.can, c.inviters, c.leaving, c.changing, c.text_only), (vec![], None, Leaving::Gone, vec![], false));
 }
 
 #[test]
@@ -65,7 +63,7 @@ fn replies_survive_the_wire() {
 #[test]
 fn versions() {
     assert!(compatible("0.7.9"));
-    for v in ["0.3.0", "0.5.0", "1.6.0", "1", ""] {
+    for v in ["0.3.0", "0.6.0", "1.7.0", "1", ""] {
         assert!(!compatible(v), "{v}");
     }
 }

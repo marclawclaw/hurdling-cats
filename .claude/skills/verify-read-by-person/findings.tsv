@@ -7,6 +7,6 @@ matrix	3	^matrix: (.*\|)?you read the chat on another device$
 signal	3	^signal: (.*\|)?you read the chat on your phone$
 ui	4	^ui(, with reading left to the button)?: you press "Mark as read", and a message arrives before the hub answers$
 ui	5	^ui(, with reading left to the button)?, unread mark: you press "Mark as unread"\|you open the chat$
-logos	6	^logos: (.*\|)?(a message arrives in the same millisecond as the last one|a message arrives after the computer's clock was set back)(\|you read up to the first new message only)?$
+logos	6	^logos: (.*\|)?Logos Chat restarts\|(.*\|)?(a message arrives in the same millisecond as the last one|a message arrives after the computer's clock was set back)(\|you read up to the first new message only)?$
 logos	7	^logos: a message arrives while yours is on its way, just before the adapter hears that you read what was shown$
 signal	7	^signal: (.*\|)?a late one, sent before the last, arrives just before the adapter hears that you read what was shown$
