@@ -1,5 +1,6 @@
 //! What the adapter asks of chat_module, as the .lidl of our fork, phi_chat_module, declares it.
 
+use crate::community::Invitation;
 use hurdling_cats_interface::contract::{Change, Inviters};
 use hurdling_cats_interface::Disappears;
 
@@ -25,6 +26,16 @@ pub struct Status {
     /// What the network node does with what we send: "off", "preferred", "required", or "unknown". Only "required" means that
     /// nothing goes out but through the mix network.
     pub anonymity: String,
+    /// The id of the private network it runs on, empty on one of Logos'.
+    pub private_network: String,
+}
+
+/// Where chats take place. Each has identities and chats of its own.
+#[derive(Clone)]
+pub enum Network {
+    /// One of Logos' own, by its name.
+    Logos(String),
+    Private(Invitation),
 }
 
 /// One of the identities here.
@@ -138,7 +149,7 @@ pub struct Member {
 /// Every call blocks until chat_module answers or a time limit passes.
 pub trait Chat: Send + Sync + 'static {
     /// `hide` sends through the mix network or not at all. The network node keeps what it was made with.
-    fn init(&self, preset: &str, hide: bool) -> Result<()>;
+    fn init(&self, network: &Network, hide: bool) -> Result<()>;
     fn status(&self) -> Result<Status>;
     /// The primary one first. Empty before `init`.
     fn accounts(&self) -> Result<Vec<Account>>;

@@ -33,6 +33,7 @@ struct Held {
     taken: Vec<(String, Option<Change>)>,
     /// What the network node was made with.
     anonymity: String,
+    private_network: String,
     why: String,
     resent: Vec<String>,
     reacted: u32,
@@ -216,10 +217,15 @@ impl Fake {
 }
 
 impl Chat for Fake {
-    fn init(&self, preset: &str, hide: bool) -> chat::Result<()> {
+    fn init(&self, network: &chat::Network, hide: bool) -> chat::Result<()> {
         self.hear()?;
         let mut held = self.held.lock().unwrap();
-        held.inits.push(preset.into());
+        let (name, id) = match network {
+            chat::Network::Logos(preset) => (preset.clone(), String::new()),
+            chat::Network::Private(n) => (n.entry_nodes[0].clone(), n.id.clone()),
+        };
+        held.inits.push(name);
+        held.private_network = id;
         held.running = true;
         if held.anonymity.is_empty() {
             held.anonymity = if hide { "required" } else { "preferred" }.into();
@@ -236,7 +242,12 @@ impl Chat for Fake {
             true if self.offline.load(Ordering::Relaxed) => "offline",
             true => "online",
         };
-        Ok(chat::Status { delivery_state: state.into(), detail: held.why.clone(), anonymity: held.anonymity.clone() })
+        Ok(chat::Status {
+            delivery_state: state.into(),
+            detail: held.why.clone(),
+            anonymity: held.anonymity.clone(),
+            private_network: held.private_network.clone(),
+        })
     }
     fn accounts(&self) -> chat::Result<Vec<Ours>> {
         let mut all = vec![Ours { address: ME.into(), primary: true, ..Default::default() }];
@@ -1688,6 +1699,68 @@ fn hiding_sends_nothing_until_the_network_node_does_it() {
     a.changed(None);
     until("said simply", || matches!(a.settings().hiding, Hiding::Failed(why) if why.contains("another app started the network first")));
     assert_eq!(fake.texts("direct"), ["hidden"]);
+}
+
+fn invitation(id: &str, host: &str) -> String {
+    let node = format!("/dns4/{host}/tcp/60000/p2p/16Uiu2");
+    serde_json::json!({"phi_chat_network": 1, "id": id, "name": format!("The {id}s"), "cluster_id": 31234, "shards": 8,
+                       "entry_nodes": [node], "store_node": node, "directory": format!("http://{host}:8080/secret")})
+    .to_string()
+}
+
+#[test]
+fn a_private_network_is_joined_before_the_account_starts() {
+    let (fake, dir) = (Arc::new(Fake::default()), dir("private-first"));
+    let a = Adapter::open(&dir, fake.clone(), Arc::new(Heard::default()), SHORT);
+    assert!(a.join("hello").is_err());
+    let preview = a.read_invitation(&invitation("cat", "cats.example.org")).unwrap();
+    assert_eq!((preview.name.as_str(), preview.hosts, preview.known), ("The cats", vec!["cats.example.org".to_string()], false));
+    assert!(a.settings().networks.private.is_none() && fake.held.lock().unwrap().inits.is_empty(), "only looked at");
+
+    a.join(&preview.text).unwrap();
+    until("started", || a.settings().running && !a.settings().busy);
+    let networks = a.settings().networks;
+    assert_eq!((networks.private.unwrap().name.as_str(), networks.after_restart), ("The cats", false));
+    assert_eq!(fake.held.lock().unwrap().inits, ["/dns4/cats.example.org/tcp/60000/p2p/16Uiu2"]);
+    assert_eq!(a.invitation().unwrap(), preview.text);
+    assert!(a.hide(true).unwrap_err().message.contains("can't hide"));
+}
+
+#[test]
+fn another_network_waits_for_a_restart() {
+    let (fake, dir) = (Arc::new(Fake::default()), dir("private-later"));
+    let a = Adapter::open(&dir, fake.clone(), Arc::new(Heard::default()), SHORT);
+    a.start("logos.dev").unwrap();
+    until("started", || a.settings().running && !a.settings().busy);
+    assert!(a.invitation().is_err());
+    a.hide(true).unwrap();
+    assert!(a.join(&invitation("cat", "cats.example.org")).unwrap_err().message.contains("Switch that off first"));
+    a.hide(false).unwrap();
+
+    a.join(&invitation("cat", "cats.example.org")).unwrap();
+    assert!(a.settings().networks.after_restart);
+    assert!(a.start("logos.dev").is_err());
+    a.use_network("").unwrap();
+    assert!(!a.settings().networks.after_restart, "changed their mind");
+    assert!(a.use_network("dog").is_err());
+    a.use_network("cat").unwrap();
+    drop(a);
+
+    fake.held.lock().unwrap().running = false;
+    let a = Adapter::open(&dir, fake.clone(), Arc::new(Heard::default()), SHORT);
+    until("started", || a.settings().running);
+    assert!(!a.settings().networks.after_restart);
+    a.join(&invitation("cat", "moved.example.org")).unwrap();
+    assert!(a.settings().networks.after_restart, "the new address is for the next start");
+    assert_eq!(a.settings().networks.joined.len(), 1);
+    a.use_network("").unwrap();
+    drop(a);
+
+    fake.held.lock().unwrap().running = false;
+    let a = Adapter::open(&dir, fake.clone(), Arc::new(Heard::default()), SHORT);
+    until("back", || a.settings().running);
+    assert_eq!(fake.held.lock().unwrap().inits, ["logos.dev", "/dns4/cats.example.org/tcp/60000/p2p/16Uiu2", "logos.dev"]);
+    assert!(a.settings().networks.private.is_none());
 }
 
 /// A file of this many bytes, which is sent as it is.

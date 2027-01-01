@@ -8,6 +8,8 @@
                                 the public one can't be reached: a node that the peer's and the app's meet at, and
                                 that keeps messages for who is away. MIX=1 adds five nodes that are a mix network
                                 The peer runs Logos' released chat module, or ours with PEER=phi before it
+                                With COMMUNITY=1 PEER=phi before it, there is also a private network of a family, which
+                                the peer is on. Its invitation is {invitation}, and invitation.json for `app pick`
                                 WITH=<run> before it puts this run on that one's network, for two people who both
                                 use the app. This one has no peer then
                                 "freenet" adds Freenet, on a network of two nodes that nobody else is in: the
@@ -47,7 +49,7 @@
   app photo <name> <width> <height>   a picture of a cat at dusk, in Pictures at home. As name.jpg it is as a phone
                                 writes one: turned on its side, with a note of that, of the phone and of the place
                                 With 0 0 it is a file that is no picture
-  app pick <name>               choose that picture in the dialog for files that is open, by typing its path
+  app pick <name>               choose that file in the dialog for files that is open, by typing its path
   app picture <user> <name> [text] [group]   with Matrix or Signal: they send that picture, with a text or without
                                 With Logos Chat and PEER=phi, <user> is peer
   app pictured <user> [text]    until they got one picture from alice, with this text. Puts it with the evidence, and
@@ -377,6 +379,7 @@ def build(what=""):
     refs |= {name: f"git+file://{REPO}?dir={d}#{out}" for name, (d, out) in (PACKAGES | MORE[what]).items()}
     if what == "logos":
         refs |= LOGOS_PEER
+        refs["community-server"] = f"git+file://{REPO}?dir=protocols/logos/adapter#community-server"
         refs["logosctl"] = "github:logos-co/logos-logoscore-cli/fab1aa761b2f3ac728d487a7c9c35a28fb8ab3b9#ctl"  # 0.4.0
     if what == "signal":
         TOOLS.update({"nodejs": "nodejs", "zbar": "zbar^out"})
@@ -463,8 +466,10 @@ def start(what=""):
             node_start(run, node_port)
         if what == "logos" and os.environ.get("WITH"):
             network_share(run, os.environ["WITH"])
-        elif what == "logos" and os.environ.get("LOCAL"):
+        elif what == "logos" and (os.environ.get("LOCAL") or os.environ.get("COMMUNITY")):
             network_start(run, node_port)
+        if what == "logos" and os.environ.get("COMMUNITY"):
+            community_start(run)
         if what == "signal":
             phone_start(run)
         if what == "ratspeak":
@@ -811,7 +816,7 @@ def pictures(run):
 
 def pick(run, name):
     """The dialog is Qt's own, in a window that the inspector doesn't see."""
-    shown = lambda: "Choose a picture" in sh(str(BUILDS / "sway/bin/swaymsg"), "-t", "get_tree", env=environment(run))
+    shown = lambda: "Choose a" in sh(str(BUILDS / "sway/bin/swaymsg"), "-t", "get_tree", env=environment(run))
     until("no dialog for files is open", shown, 10)
     time.sleep(0.5)
     key(run, "ctrl+l")
@@ -1097,6 +1102,18 @@ def network_start(run, port):
     network_config(run, "peer")
 
 
+def community_start(run):
+    """A family's own network, run as the family would. The peer is on it, and the invitation is among the files that the app can pick."""
+    folder = Path(run["root"], "community")
+    spawn(run, "community", [str(BUILDS / "community-server/bin/phi-community-server"), "--data", str(folder), "--name", "Royer family",
+                             "--address", "127.0.0.1", "--node-port", str(free_port()), "--directory-port", str(free_port())], HC_VERIFY_PEER="1")
+    until("the family's network doesn't start; see community.log", (folder / "invitation.json").exists, 60)
+    run["invitation"] = json.dumps(json.loads((folder / "invitation.json").read_text()))
+    save(run)
+    pictures(run).mkdir(exist_ok=True)
+    (pictures(run) / "invitation.json").write_text(run["invitation"])
+
+
 NETWORK_OF_OURS = {"logLevel": "ERROR", "clusterId": 198, "numShardsInCluster": 8, "discv5Discovery": False, "mixAllowAllAddresses": True}
 
 
@@ -1187,8 +1204,9 @@ def ask_peer(run, method, *args):
 
 def peer_load(run):
     daemon_start(run, "peer", run["peer_module"])
-    ask_peer(run, "init", "json:" + json.dumps({"delivery_preset": NETWORK}))
-    until(f"the peer is not on {NETWORK}", lambda: ask_peer(run, "status")["delivery_state"] == "online", 90)
+    ask_peer(run, "init", "json:" + json.dumps(
+        {"private_network": {k: v for k, v in json.loads(run["invitation"]).items() if k != "phi_chat_network"}} if "invitation" in run else {"delivery_preset": NETWORK}))
+    until("the peer is not on its network", lambda: ask_peer(run, "status")["delivery_state"] == "online", 90)
 
 
 def peer_start(run):
@@ -1196,7 +1214,7 @@ def peer_start(run):
     peer_load(run)
     run["peer"] = ask_peer(run, "get_address")
     save(run)
-    print("The peer is on", "a network of this run's own" if "network" in run else NETWORK, "as", run["peer"])
+    print("The peer is on", "a family's network" if "invitation" in run else "a network of this run's own" if "network" in run else NETWORK, "as", run["peer"])
 
 
 # --- Freenet: a node of the run's own, and another person on it with River's riverctl ------------------

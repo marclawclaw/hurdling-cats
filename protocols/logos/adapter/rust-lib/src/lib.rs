@@ -137,6 +137,26 @@ impl HurdlingCatsLogosModule for Logos {
         self.answer(SETTINGS, |a| a.start(&preset))
     }
 
+    fn read_invitation(&self, text: String) -> String {
+        self.answer(SETTINGS, |a| a.read_invitation(&text))
+    }
+
+    fn open_invitation(&self, path: String) -> String {
+        self.answer(SETTINGS, |a| a.open_invitation(&path))
+    }
+
+    fn join(&self, text: String) -> String {
+        self.answer(SETTINGS, |a| a.join(&text))
+    }
+
+    fn use_network(&self, id: String) -> String {
+        self.answer(SETTINGS, |a| a.use_network(&id))
+    }
+
+    fn invitation(&self) -> String {
+        self.answer(SETTINGS, |a| a.invitation())
+    }
+
     fn set_name(&self, account: String, name: String) -> String {
         self.answer(SETTINGS, |a| a.set_name(&account, &name))
     }

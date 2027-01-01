@@ -1,5 +1,6 @@
 use crate::changes::{self, Pending, What};
 use crate::chat::{self, Chat, Fail, Progress};
+use crate::community::{self, Preview};
 use crate::joining::{self, Invitation};
 use crate::pieces::{self, About, Cut, Kind as Sort, Picture, Piece, Pieces};
 use crate::saved::{now_ms, File, Saved};
@@ -35,6 +36,10 @@ const SECURITY: &str = "End-to-end encrypted";
 const RESTARTED: &str = "Only the history of this chat is left. What they write can't reach you until you send a message.";
 const CUT_OFF: &str = "Older messages from here are no longer available.";
 const STOPPED: &str = "Logos Chat is stopped. Start it again in Logos Chat Settings.";
+const RESTART_FIRST: &str = "Basecamp has to restart to go to the network that you chose";
+const NO_MIX: &str = "a private network can't hide where you write from. Switch that off first, and then join";
+const NO_MIX_HERE: &str = "a private network can't hide where you write from, as that takes computers of others";
+const NOT_SAVED: &str = "that can't be saved on this computer";
 const HIDE_LATER: &str =
     "Hiding where you write from starts when you restart Basecamp. Until then, what you write in Logos Chat isn't sent.";
 /// After why a message couldn't be sent again.
@@ -106,6 +111,7 @@ pub struct Settings {
     pub ended: u32,
     pub preset: Option<String>,
     pub presets: Vec<String>,
+    pub networks: Networks,
     /// Whether chat_module has been started, by us or by another app.
     pub running: bool,
     pub connection: AccountState,
@@ -636,8 +642,28 @@ struct Told {
     timestamp_ms: u64,
 }
 
+/// What the settings app shows of the network.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Networks {
+    /// The private network that was chosen, or None for Logos' own.
+    pub private: Option<Joined>,
+    /// All that were joined here.
+    pub joined: Vec<Joined>,
+    /// Another one still runs, until Basecamp restarts.
+    pub after_restart: bool,
+}
+
+/// A private network that was joined here.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Joined {
+    pub id: String,
+    pub name: String,
+}
+
 struct State {
     saved: Saved,
+    /// The private network that runs got new addresses, which it takes when Basecamp starts next.
+    readdressed: bool,
     /// For as long as the outbox is remembered.
     run: String,
     /// Our identities, the primary one first.
@@ -691,7 +717,7 @@ enum Job {
     Resend(At, String, Vec<String>),
     React(u64),
     Revise(u64),
-    Start(String),
+    Start,
     SetName(String, String),
     NewIdentity(String, bool),
     RemoveIdentity(String),
@@ -854,6 +880,32 @@ impl State {
             _ if self.hide_problem().is_some() => Err(not_possible(self.hide_problem().unwrap_or_default())),
             "error" => Err(not_possible("Logos Chat could not connect to the network. Start it again in Logos Chat Settings.")),
             _ => Ok(()),
+        }
+    }
+
+    fn joined(&self, id: &str) -> Option<&community::Invitation> {
+        self.saved.joined.iter().find(|n| n.id == id)
+    }
+
+    /// The one to start with, once the person has chosen.
+    fn network(&self) -> Option<chat::Network> {
+        match &self.saved.private {
+            Some(id) => self.joined(id).cloned().map(chat::Network::Private),
+            None => self.saved.preset.clone().map(chat::Network::Logos),
+        }
+    }
+
+    /// Whether chat_module runs on another network than the one chosen. It can't change before Basecamp restarts.
+    fn elsewhere(&self) -> bool {
+        self.running() && self.delivery.private_network != self.saved.private.as_deref().unwrap_or_default()
+    }
+
+    fn networks(&self) -> Networks {
+        let joined = |n: &community::Invitation| Joined { id: n.id.clone(), name: n.name.clone() };
+        Networks {
+            private: self.saved.private.as_ref().and_then(|id| self.joined(id)).map(joined),
+            joined: self.saved.joined.iter().map(joined).collect(),
+            after_restart: self.elsewhere() || self.readdressed,
         }
     }
 
@@ -1544,6 +1596,7 @@ impl State {
             ended: self.talks().iter().filter(|t| t.ended()).count() as u32,
             preset: self.saved.preset.clone(),
             presets: PRESETS.map(String::from).to_vec(),
+            networks: self.networks(),
             running: self.running(),
             connection: self.connection(),
             hide: self.saved.hide,
@@ -1898,9 +1951,13 @@ impl Inner {
         }
     }
 
-    fn start(&self, preset: &str) -> std::result::Result<(), String> {
-        let hide = self.lock().saved.hide;
-        self.chat.init(preset, hide).map_err(why)
+    fn start(&self) -> std::result::Result<(), String> {
+        let (network, hide) = {
+            let s = self.lock();
+            (s.network(), s.saved.hide)
+        };
+        let network = network.ok_or("no network was chosen")?;
+        self.chat.init(&network, hide).map_err(why)
     }
 
     /// Deletes a chat with all its sessions. Those that are gone stay gone if one fails.
@@ -2228,7 +2285,7 @@ impl Inner {
             Job::Resend(at, session, ids) => self.resend(&at, session, ids),
             Job::React(n) => self.react(n),
             Job::Revise(n) => self.revise(n),
-            Job::Start(preset) => self.asked(|| self.start(&preset)),
+            Job::Start => self.asked(|| self.start()),
             Job::SetName(account, name) => self.asked(|| {
                 self.chat.set_display_name(&account, &name).map_err(why)?;
                 self.update(&[], |s| {
@@ -2329,7 +2386,8 @@ impl Adapter {
     /// `dir` is where the adapter's own state goes. Returns at once; chat_module is read behind.
     pub fn open(dir: &Path, chat: Arc<dyn Chat>, events: Arc<dyn Events>, waits: Waits) -> Adapter {
         let (file, saved) = File::open(dir);
-        let (preset, invitations) = (saved.preset.clone(), saved.invitations.clone());
+        let started = saved.preset.is_some() || saved.private.is_some();
+        let invitations = saved.invitations.clone();
         let (jobs, todo) = channel();
         let inner = Arc::new(Inner {
             chat,
@@ -2338,6 +2396,7 @@ impl Adapter {
             waits,
             state: Mutex::new(State {
                 saved,
+                readdressed: false,
                 run: new_run(),
                 accounts: Vec::new(),
                 read: HashMap::new(),
@@ -2370,7 +2429,7 @@ impl Adapter {
         let weak: Weak<Inner> = Arc::downgrade(&inner);
         std::thread::spawn(move || {
             // Start again what was started here before, unless someone else already has.
-            let mut start = preset;
+            let mut start = started;
             let mut tried: Option<Instant> = None;
             let mut tick = Instant::now();
             let mut ticks = 0u32;
@@ -2390,13 +2449,13 @@ impl Adapter {
                     inner.sync(None, ticks.is_multiple_of(FULL));
                     let reachable = inner.lock().reachable;
                     wait = if reachable { TICK } else { AGAIN };
-                    if reachable && start.is_some() && tried.is_none_or(|t| t.elapsed() >= RESTART_AFTER) {
+                    if reachable && start && tried.is_none_or(|t| t.elapsed() >= RESTART_AFTER) {
                         tried = Some(Instant::now());
                         if inner.lock().running() {
-                            start = None;
-                        } else if let Some(preset) = start.clone() {
-                            match inner.start(&preset) {
-                                Ok(()) => start = None,
+                            start = false;
+                        } else {
+                            match inner.start() {
+                                Ok(()) => start = false,
                                 Err(why) => inner.update(&[], |s| s.error = Some(why)),
                             }
                             inner.sync(None, false);
@@ -2476,16 +2535,90 @@ impl Adapter {
         self.job(job);
     }
 
+    /// `preset` names one of Logos' networks. It doesn't matter while a private one is chosen.
     pub fn start(&self, preset: &str) -> Result<()> {
-        if !PRESETS.contains(&preset) {
-            return Err(Error::new(Code::Invalid, "no such network"));
-        }
         self.inner.update(&[], |s| {
-            s.saved.preset = Some(preset.into());
-            self.inner.file.write(&s.saved);
-        });
-        self.ask(Job::Start(preset.into()));
+            if s.elsewhere() || s.readdressed {
+                return Err(not_possible(RESTART_FIRST));
+            }
+            if s.saved.private.is_none() {
+                if !PRESETS.contains(&preset) {
+                    return Err(Error::new(Code::Invalid, "no such network"));
+                }
+                s.saved.preset = Some(preset.into());
+                self.inner.file.write(&s.saved);
+            }
+            Ok(())
+        })?;
+        self.ask(Job::Start);
         Ok(())
+    }
+
+    /// What an invitation to a private network says, before anything is done with it.
+    pub fn read_invitation(&self, text: &str) -> Result<Preview> {
+        self.preview(community::Invitation::read(text)?)
+    }
+
+    pub fn open_invitation(&self, path: &str) -> Result<Preview> {
+        self.preview(community::Invitation::open(Path::new(path))?)
+    }
+
+    fn preview(&self, invitation: community::Invitation) -> Result<Preview> {
+        let known = self.inner.lock().joined(&invitation.id).is_some();
+        Ok(invitation.preview(known))
+    }
+
+    /// Goes to the private network that the invitation is for. Of one that was joined before, it takes the new addresses.
+    pub fn join(&self, text: &str) -> Result<()> {
+        let invitation = community::Invitation::read(text)?;
+        let id = invitation.id.clone();
+        self.go(Some(id), |saved| {
+            match saved.joined.iter_mut().find(|n| n.id == invitation.id) {
+                Some(known) => *known = invitation,
+                None => saved.joined.push(invitation),
+            };
+        })
+    }
+
+    /// Goes to a private network that was joined before, or to Logos' own if `id` is empty.
+    pub fn use_network(&self, id: &str) -> Result<()> {
+        if !id.is_empty() && self.inner.lock().joined(id).is_none() {
+            return Err(not_found("network"));
+        }
+        self.go(Some(id.to_string()).filter(|id| !id.is_empty()), |_| {})
+    }
+
+    /// At once if chat_module doesn't run yet, or else with the next start of Basecamp: it has one network at a time, and keeps its
+    /// network node for as long as it runs.
+    fn go(&self, private: Option<String>, change: impl FnOnce(&mut Saved)) -> Result<()> {
+        let start = self.inner.update(&[], |s| {
+            if private.is_some() && s.saved.hide {
+                return Err(not_possible(NO_MIX));
+            }
+            let mut saved = s.saved.clone();
+            change(&mut saved);
+            saved.private = private;
+            let running = s.running().then_some(&s.delivery.private_network);
+            let of = |saved: &Saved| saved.joined.iter().find(|n| Some(&n.id) == running).cloned();
+            let readdressed = s.readdressed || of(&saved) != of(&s.saved);
+            if !self.inner.file.write(&saved) {
+                return Err(Error::new(Code::Failed, NOT_SAVED));
+            }
+            (s.saved, s.readdressed) = (saved, readdressed);
+            s.error = None;
+            Ok(!s.running() && s.network().is_some())
+        })?;
+        if start {
+            self.ask(Job::Start);
+        }
+        Ok(())
+    }
+
+    /// The invitation to the private network that was chosen, to pass on.
+    pub fn invitation(&self) -> Result<String> {
+        let s = self.inner.lock();
+        let chosen = s.saved.private.as_ref().and_then(|id| s.joined(id));
+        chosen.map(community::Invitation::text).ok_or_else(|| not_possible("this is Logos' own network, which needs no invitation"))
     }
 
     pub fn set_name(&self, account: &str, name: &str) -> Result<()> {
@@ -2526,13 +2659,16 @@ impl Adapter {
     /// Whether to send through the mix network or not at all. The network node takes it when it is made.
     pub fn hide(&self, on: bool) -> Result<()> {
         self.inner.update(&[], |s| {
+            if on && s.saved.private.is_some() {
+                return Err(not_possible(NO_MIX_HERE));
+            }
             let was = std::mem::replace(&mut s.saved.hide, on);
             if self.inner.file.write(&s.saved) {
                 return Ok(());
             }
             // It would be off again after a restart, and nobody would know.
             s.saved.hide = was;
-            Err(Error::new(Code::Failed, "that can't be saved on this computer"))
+            Err(Error::new(Code::Failed, NOT_SAVED))
         })
     }
 
