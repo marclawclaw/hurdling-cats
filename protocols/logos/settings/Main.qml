@@ -467,8 +467,8 @@ Rectangle {
                         on: "On: your messages only go out through other computers.",
                         starting: "It starts together with the network.",
                         after_restart: "Not yet: it starts when you restart Basecamp. Until then, what you write in Logos Chat isn't sent.",
-                        failed: "Not working, so nothing is sent: " + root.clean(root.settings ? root.settings.hiding.value : "")
-                                + " Restart Basecamp to try again.",
+                        failed: "Not working, so nothing is sent: " + root.clean(root.settings ? root.settings.hiding.value : "").replace(/\.$/, "")
+                                + ". Restart Basecamp to try again.",
                         still_on: "Still on: it stops when you restart Basecamp."
                     })[state] || ""
                 }
@@ -478,7 +478,7 @@ Rectangle {
                     visible: root.settings !== null
                     text: "Your messages take a route through other computers, so that it is hard to see which IP address they come from. "
                           + "They arrive more slowly, and if no route is free they aren't sent.\n\n"
-                          + "While it is on, you can't invite people who use other chat apps. Looking people up still shows your IP "
+                          + "While it is on, you can't start a chat with people who use other chat apps, or invite them. Looking people up still shows your IP "
                           + "address to Logos' directory."
                 }
 

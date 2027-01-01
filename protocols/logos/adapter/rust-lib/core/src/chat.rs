@@ -56,6 +56,8 @@ pub struct Conversation {
     pub peer: Option<String>,
     pub name: Option<String>,
     pub history_only: bool,
+    /// The other side's app may show anything but plain text as garbled characters.
+    pub text_only: bool,
     /// Whether we are one of the group's admins.
     pub admin: bool,
     /// Who may invite people to the group.

@@ -1332,6 +1332,22 @@ fn a_group_that_we_left_or_were_put_out_of_stays_to_be_read() {
 }
 
 #[test]
+fn nothing_but_text_goes_to_an_app_that_reads_only_that() {
+    let fake = fake();
+    fake.add("direct", Convo { peer: Some(BOB.into()), text_only: true, ..Default::default() });
+    let (a, _) = open(&fake, &dir("text-only"));
+    fake.receive("direct", "hello", fake.now());
+    a.changed(None);
+    until("heard", || shown(&a, DIRECT) == ["hello"]);
+    let heard = a.window(ME, DIRECT, None, 10).unwrap().messages.remove(0);
+    assert!(heard.can.is_empty());
+    let answer = Action::Send { text: "hi".into(), reply_to: Some(heard.key.clone()), request: "r".into() };
+    assert_eq!(a.act(ME, DIRECT, answer).unwrap_err().code, Code::NotPossible);
+    let react = Action::React { key: heard.key, emoji: "x".into(), on: true };
+    assert_eq!(a.act(ME, DIRECT, react).unwrap_err().code, Code::NotPossible);
+}
+
+#[test]
 fn only_admins_are_offered_to_run_a_group() {
     let fake = fake();
     let all = [ME, BOB].map(|m| chat::Member { address: m.into(), admin: m == BOB, ..Default::default() });
@@ -1468,5 +1484,8 @@ fn hiding_sends_nothing_until_the_network_node_does_it() {
         || matches!(a.accounts().unwrap().first().map(|a| &a.state), Some(AccountState::Attention(why)) if why.contains("another node is there")),
     );
     assert!(a.act(ME, DIRECT, say("open", "r")).unwrap_err().message.contains("sends nothing"));
+    fake.held.lock().unwrap().anonymity = "off".into();
+    a.changed(None);
+    until("said simply", || matches!(a.settings().hiding, Hiding::Failed(why) if why.contains("another app started the network first")));
     assert_eq!(fake.texts("direct"), ["hidden"]);
 }

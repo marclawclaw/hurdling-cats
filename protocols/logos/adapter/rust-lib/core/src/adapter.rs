@@ -32,6 +32,8 @@ const HIDE_LATER: &str =
     "Hiding where you write from starts when you restart Basecamp. Until then, what you write in Logos Chat isn't sent.";
 /// After why a message couldn't be sent again.
 const INSTEAD: &str = " If trying once more doesn't help, copy it into a new message. Anyone who did get this one then sees both.";
+/// All apps share one network node, which keeps what it was made with.
+const OPEN_NODE: &str = "another app started the network first, without it";
 const LEAVING: &str = "You're leaving this group. That can take a few minutes.";
 
 /// How long to wait. Shorter in tests.
@@ -467,6 +469,7 @@ impl State {
             (false, false) => Hiding::Off,
             (true, false) => match self.delivery.delivery_state.as_str() {
                 "" | "stopped" | "initialising" => Hiding::Starting,
+                "error" if matches!(self.delivery.anonymity.as_str(), "off" | "preferred") => Hiding::Failed(OPEN_NODE.into()),
                 "error" => Hiding::Failed(self.delivery.detail.clone()),
                 _ => Hiding::AfterRestart,
             },
@@ -586,6 +589,7 @@ impl State {
         let live = t.live().map(|c| &c.info.id);
         match session {
             _ if self.state_of(t) != ConversationState::Joined => vec![],
+            _ if t.live().is_some_and(|c| c.info.text_only) => vec![],
             // One that is still on its way goes where the next one goes.
             None => vec![Can::Reply, Can::React],
             Some(c) if live == Some(&c.info.id) => vec![Can::Reply, Can::React],
