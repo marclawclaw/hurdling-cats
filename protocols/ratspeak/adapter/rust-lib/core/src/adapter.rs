@@ -619,6 +619,8 @@ impl Provider for Adapter {
             protocol: "Ratspeak".into(),
             settings_app: SETTINGS_APP.into(),
             address_hint: "a Ratspeak or LXMF address, 32 characters".into(),
+            // A hash of the public key.
+            address_is_key: true,
         })
     }
 

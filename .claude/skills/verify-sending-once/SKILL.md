@@ -16,9 +16,10 @@ It does if it changes one of these. The names in the right column are steps in t
 
 | Code | What it does | Step |
 |---|---|---|
-| `Store.qml`: `send`, `_attempt` | One attempt at a time; up to 3 while nothing answers | `Init`, `UiHears` |
+| `Store.qml`: `send`, `keep`, `_attempt` | Writes the message down, then one attempt at a time; up to 3 while nothing answers | `Init`, `UiKeeps`, `UiHears`, `UiKeepsSent` |
 | `Store.qml`: the timer for entries in state `waiting` | Tries again, unless it knows of a restart | `UiTriesAgain` |
-| `Store.qml`: `mayDuplicate`, `sendAgain`; `MessageList.qml`: `pendingState` | The warning, and "Send again" | `MayDuplicate`, `PersonSendsAgain` |
+| `Store.qml`: `mayDuplicate`, `sendAgain`; `MessageList.qml`: `pendingState` | The warning, and "Send again" | `MayDuplicate`, `PersonSendsAgain`, `UiKeeps` |
+| `Store.qml`: `_loadKept`; `logic.js`: `toKeep`, `fromKept` | Brings back what wasn't sent when the person quit, always as failed and with the warning | `PersonReopens` |
 | `Store.qml`: `coalesce`, `refreshAdapters`, `_setAdapters` | Reads the adapters, and counts the restarts it sees | `UiAsksForList`, `HubAnswersList`, `UiTakesList` |
 | `link.rs`: `tell`, `next`, `work`, `read_all`, `failed`, `publish` | How the hub notices a stop and says so | `HubIsTold`, `HubLooks`, `HubReads`, `HubPublishes` |
 | `link.rs`: `call`; `ipc.rs`: `ask`, `act`, `subscribe` | Passes a send on, and gives up after 5 seconds | `HubChecksSend`, `HubPassesSendOn`, `HubGivesUp` |
@@ -28,6 +29,8 @@ Sync commit: `c4f41cc0db8902f3c34cb46d75477199209f9093`
 
 Covered file: `ui/qml/HurdlingCats/Store.qml`
 Covered file: `ui/qml/HurdlingCats/MessageList.qml`
+Covered file: `ui/qml/HurdlingCats/logic.js`
+Covered file: `hub/rust-lib/core/src/kept.rs`
 Covered file: `hub/rust-lib/core/src/link.rs`
 Covered file: `hub/rust-lib/src/ipc.rs`
 Covered file: `protocols/freenet/adapter/rust-lib/core/src/adapter.rs`
@@ -43,7 +46,7 @@ A new adapter belongs in this list.
 ## Run it
 
 ```sh
-.claude/skills/verify-sending-once/check.sh             # about 20 seconds
+.claude/skills/verify-sending-once/check.sh             # about a minute
 .claude/skills/verify-sending-once/check.sh self-test   # after changing the model or the script
 ```
 
@@ -91,18 +94,20 @@ Change the model to what the code now does. In `check.sh`, turn its `known` line
 
 ## What it covers
 
-- One message, up to 3 runs of its adapter, and one press of "Send again", in every order: 1,550,336 states.
+- One message, up to 3 runs of its adapter, one press of "Send again", and quitting Basecamp and opening it once, in every order: 4,539,501 states.
+- What was kept when the person quit, even if it was sent and that wasn't written down in time: it is never sent by itself, and "Send again" has the warning beside it. That the file holds what the hub was last told is in `hub/rust-lib/core/tests/kept.rs`, and the rest in the section "what survives quitting" of `ui/tests/tst_store.qml`.
 - There, restarts are calm: the adapter starts only after the UI has seen it stopped, and no attempt is under way. The two findings are what happens without that, with 2 runs.
-- `check.sh self-test` breaks the model in three ways (the adapter forgets requests, the retry ignores restarts, the warning is missing) and expects the rule to fail each time.
+- `check.sh self-test` breaks the model in five ways (the adapter forgets requests, the retry ignores restarts, the warning is missing, a restart while the message is written down goes unnoticed, a message from before quitting has no warning) and expects the rule to fail each time.
 
 It takes for granted:
 
 - The SDK reports every stop and start, in order.
 - The UI waits longer for the hub (15 s) than the hub for the adapter (5 s), so an entry has one attempt under way.
+- Quitting Basecamp ends the adapter too.
 
 It leaves out:
 
-- The hub or the UI stopping, and disconnecting an adapter and connecting it again.
+- The hub or the UI stopping without the others, and disconnecting an adapter and connecting it again.
 - Signing out and in again while the adapter runs. The Matrix and Signal adapters keep `requests` by sign-in, so they forget them then too.
 - Whether a message arrives at all, and what an adapter does with it afterwards: its own retries towards the network, and `Action::Retry`.
 - Refusals. The UI may say "Not sent" of a message whose first attempt did go out.

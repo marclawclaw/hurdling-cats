@@ -17,7 +17,7 @@ Rectangle {
     readonly property bool narrow: !shell.twoPane
     property bool showSettings: false
     readonly property bool dialogOpen: newChatDialog.opened || groupDialog.opened || inviteLinkDialog.opened || confirmDialog.opened || renameDialog.opened || askDialog.opened
-                                       || infoDialog.opened
+                                       || infoDialog.opened || myCodeDialog.opened || verifyDialog.opened
     readonly property bool ready: store.loaded && store.adaptersLoaded
     readonly property bool usable: ready && store.adapters.length > 0
     // The hub has had long enough to answer.
@@ -197,6 +197,7 @@ Rectangle {
             onNewChat: function (address) { newChatDialog.begin(address) }
             onSettingsRequested: function (section) { root.openSettings(section) }
             onMenuRequested: function (listed, item, at) { chatMenu.show(listed, item, at) }
+            onCodeRequested: function (place) { myCodeDialog.show(place) }
         }
 
         detail: LogosSidePanel {
@@ -240,6 +241,7 @@ Rectangle {
                             else
                                 groupDialog.begin(listed.place, "")
                         }
+                        onVerifyRequested: function (person) { verifyDialog.ask(root.store.titled.place, person) }
                         onMemberMenuRequested: function (member, item, at) { memberMenu.show(member, item, at) }
                     }
                 }
@@ -266,6 +268,7 @@ Rectangle {
         visible: root.showSettings && root.ready
         store: store
         onBack: root.closeSettings()
+        onCodeRequested: function (place) { myCodeDialog.show(place) }
         Keys.onEscapePressed: root.closeSettings()
         onDisconnectRequested: function (adapter) {
             askDialog.ask("Disconnect " + Logic.clean(adapter.info.protocol) + "?",
@@ -326,6 +329,18 @@ Rectangle {
                 renameDialog.askPerson(store, module, m, store.names[Logic.nameKey(module, m.address)])
             }
         }
+        MenuEntry {
+            objectName: "verifyMember"
+            readonly property bool verified: !!memberMenu.member && store.isVerified(memberMenu.place.module, memberMenu.member.address)
+            offered: !!memberMenu.member && (verified || store.canVerify(memberMenu.place.module))
+            text: verified ? "Remove the Verified mark" : "Verify this person…"
+            onTriggered: {
+                if (verified)
+                    store.verifyPerson(memberMenu.place.module, memberMenu.member.address, false)
+                else
+                    verifyDialog.ask(memberMenu.place, memberMenu.member)
+            }
+        }
         LogosMenuItem {
             text: "Copy address"
             onTriggered: clipboard.copyText(memberMenu.member.address)
@@ -349,6 +364,7 @@ Rectangle {
         parent: root
         store: store
         onGroupRequested: function (from) { groupDialog.begin(null, from) }
+        onCodeRequested: function (place) { myCodeDialog.show(place) }
     }
 
     GroupDialog {
@@ -376,4 +392,18 @@ Rectangle {
     RenameDialog { id: renameDialog; parent: root }
     AskDialog { id: askDialog; parent: root }
     InfoDialog { id: infoDialog; parent: root }
+
+    VerifyDialog {
+        id: verifyDialog
+        parent: root
+        store: store
+        onCodeRequested: function (place) { myCodeDialog.show(place) }
+    }
+
+    // After the dialogs that open it, to be above them.
+    MyCodeDialog {
+        id: myCodeDialog
+        parent: root
+        store: store
+    }
 }
