@@ -77,16 +77,30 @@ fn out(c: &crate::phi_chat_module::Conversation) -> Option<Out> {
 pub struct Module;
 
 impl Chat for Module {
-    fn init(&self, preset: &str, hide: bool) -> Result<()> {
+    fn init(&self, network: &chat::Network, hide: bool) -> Result<()> {
         // Without a wish it is the network's own default, which tries the mix network first where there is one.
         let anonymity = hide.then(|| "required".into());
-        let config = crate::phi_chat_module::ChatConfig { delivery_preset: Some(preset.into()), log_level: None, anonymity };
+        let (delivery_preset, private_network) = match network {
+            chat::Network::Logos(preset) => (Some(preset.clone()), None),
+            chat::Network::Private(n) => {
+                let network = crate::phi_chat_module::PrivateNetwork {
+                    id: n.id.clone(),
+                    cluster_id: n.cluster_id.into(),
+                    shards: n.shards.into(),
+                    entry_nodes: n.entry_nodes.clone(),
+                    store_node: n.store_node.clone(),
+                    directory: n.directory.clone(),
+                };
+                (None, Some(network))
+            }
+        };
+        let config = crate::phi_chat_module::ChatConfig { delivery_preset, private_network, log_level: None, anonymity };
         verdict(ask(NETWORK, |c, f| c.init_async_with_timeout(&config, NETWORK, f))?).map(drop)
     }
 
     fn status(&self) -> Result<chat::Status> {
         let s = ask(QUICK, |c, f| c.status_async_with_timeout(QUICK, f))?;
-        Ok(chat::Status { delivery_state: s.delivery_state, detail: plain(&s.detail), anonymity: s.anonymity })
+        Ok(chat::Status { delivery_state: s.delivery_state, detail: plain(&s.detail), anonymity: s.anonymity, private_network: s.private_network })
     }
 
     fn accounts(&self) -> Result<Vec<chat::Account>> {
