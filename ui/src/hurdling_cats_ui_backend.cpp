@@ -17,6 +17,12 @@ void HurdlingCatsUiBackend::onContextReady()
     hub.onNotification_clicked([this](const QString& place) { emit happened(QStringLiteral("notification_clicked"), place); });
 }
 
+LogosShutdown HurdlingCatsUiBackend::aboutToUnload()
+{
+    modules().hurdling_cats_module.clear_notificationsAsync([this](QString) { unloadFinished(); }, Timeout(2000));
+    return LogosShutdown::Asynchronous;
+}
+
 void HurdlingCatsUiBackend::ask(int id, QString method, QString argsJson, int timeoutMs)
 {
     const QString hub = QStringLiteral("hurdling_cats_module");

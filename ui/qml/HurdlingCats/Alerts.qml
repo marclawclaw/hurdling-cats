@@ -30,16 +30,10 @@ Item {
     onCountChanged: _ask("count", "set_count", [count])
     // What is there may show more than was chosen now.
     onLevelChanged: forget("")
-    // The hub goes on when Basecamp closes this app, and the desktop keeps them when Basecamp quits.
-    Component.onDestruction: _clear()
+    // The desktop keeps them when Basecamp quits. When it closes only this app, the backend takes them away.
     Connections {
         target: Qt.application
-        function onAboutToQuit() { alerts._clear() }
-    }
-
-    function _clear() {
-        if (store.bridge)
-            store.call("clear_notifications", [], function () {})
+        function onAboutToQuit() { store.call("clear_notifications", [], function () {}) }
     }
 
     // What an earlier start of this app left.

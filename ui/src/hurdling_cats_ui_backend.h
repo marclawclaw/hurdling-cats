@@ -22,4 +22,6 @@ public:
 
 protected:
     void onContextReady() override;
+    // The notifications go with the app. Its QML can't ask for that any more: its connection is closed by now.
+    LogosShutdown aboutToUnload() override;
 };
