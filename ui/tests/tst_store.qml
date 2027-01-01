@@ -10,7 +10,7 @@ TestCase {
     property var store
 
     Component { id: bridges; FakeBridge {} }
-    Component { id: stores; Store { retryDelay: 20; launchWait: 100; showWait: 100; listPause: 0 } }
+    Component { id: stores; Store { retryDelay: 20; launchWait: 100; showWait: 100; listPause: 0; forgetAfter: 50 } }
 
     function init() {
         bridge = createTemporaryObject(bridges, this)
@@ -316,6 +316,218 @@ TestCase {
         compare(store.main.farNew, 0)
     }
 
+    // --- searching messages ---
+
+    function search(text) {
+        store.search.delay = 0
+        store.search.retryDelay = 1
+        store.query = text
+        tryCompare(store.search, "phase", "done")
+        return store.search.found.map(f => JSON.parse(f.chat)[2] + ": " + f.messages.map(m => m.key).join(" "))
+    }
+
+    function asked() { return bridge.called("window").map(c => [JSON.parse(c.args[0]).conversation, c.args[1], c.args[2]]) }
+
+    function test_messages_are_found_by_all_words_in_any_order() {
+        const say = (key, body) => Object.assign(bridge.message(key, "", false), { body: body })
+        const text = s => ({ type: "text", value: { plain: s, html: null } })
+        bridge.history = { x: [say("a", text("The café is open")), say("b", text("OPEN the door\nat the Cafe")), say("c", text("open")),
+                               say("d", { type: "media", value: { kind: "image/png", name: "cafe-open.png", media: "m" } }),
+                               say("e", { type: "deleted" }), say("f", { type: "locked" }), say("g", { type: "unsupported", value: "open cafe" }),
+                               say("h", { type: "notice", value: "open cafe" })] }
+        compare(search("open CAFÉ"), ["x: d b a"])
+        compare(search("nothing"), [])
+    }
+
+    function test_the_latest_chats_are_searched_one_call_at_a_time() {
+        const list = []
+        for (let i = 0; i < 55; ++i)
+            list.push(Object.assign(bridge.chat("one", "c" + i)))
+        list.forEach((c, i) => c.conversation.activity_ms = i)
+        list[54].conversation.state = { type: "invited" }
+        list[53].conversation.state = { type: "joinable" }
+        bridge.chatList = list
+        bridge.event("conversations_changed")
+        bridge.hold = true
+        store.search.delay = 0
+        store.query = "text"
+        for (let i = 0; i < 50; ++i) {
+            tryVerify(() => bridge.held.length > 0)
+            wait(0)
+            compare(bridge.held.length, 1)
+            compare(store.search.searched, i)
+            bridge.release()
+        }
+        tryCompare(store.search, "phase", "done")
+        const chats = asked().map(a => a[0])
+        compare([chats.length, chats[0], chats[49]], [50, "c52", "c3"])
+    }
+
+    function test_the_newest_500_are_read_once_for_all_letters() {
+        bridge.fill("x", 700)
+        compare(search("text 20"), ["x: x620 x520 x420 x320 x220 x209 x208 x207 x206 x205 x204 x203 x202 x201 x200"])
+        compare(asked(), [["x", "", 200], ["x", "x500", 200], ["x", "x300", 100], ["y", "", 200]])
+        compare(search("text 207"), ["x: x207"])
+        compare(search("text 199"), [])
+        compare(asked().length, 4)
+        // What arrives meanwhile is found too.
+        bridge.history.x.push(bridge.message("new", "text 207", false))
+        bridge.chatList[0].conversation.activity_ms = 2
+        bridge.event("conversations_changed")
+        compare(search("207"), ["x: new x207"])
+        const before = asked().length
+        store.query = ""
+        compare([store.search.phase, store.search.found.length], ["idle", 0])
+        search("207")
+        compare(asked().length, before + 4, "nothing was kept")
+    }
+
+    function test_a_dropped_search_says_nothing() {
+        bridge.fill("x", 3)
+        bridge.hold = true
+        store.search.delay = 0
+        store.query = "text"
+        tryVerify(() => bridge.held.length === 1)
+        store.query = "tex"
+        wait(20)
+        compare(bridge.held.length, 1, "the next waits for the call under way")
+        store.query = ""
+        bridge.release()
+        wait(20)
+        compare([store.search.phase, store.search.found.length, bridge.held.length], ["idle", 0, 0])
+        // One letter is no search.
+        store.query = "t"
+        wait(20)
+        compare([store.search.phase, bridge.held.length], ["idle", 0])
+    }
+
+    function test_chats_that_cannot_be_searched_are_counted() {
+        bridge.fill("x", 300)
+        bridge.fill("y", 3)
+        // The older ones of x never come.
+        bridge.failing = (method, args) => method === "window" && args[1] !== "" ? "unavailable" : ""
+        compare(search("text 2").length, 2)
+        compare([store.search.of, store.search.failed, store.search.partly], [2, 0, 1])
+        const note = () => JSON.parse(store.rows.get(store.rows.count - 1).json).title
+        compare(note(), "Searched the newest 500 messages of 2 chats, 1 of them only in part")
+        store.query = ""
+        bridge.failing = (method, args) => method === "window" && JSON.parse(args[0]).conversation === "x" ? "failed" : ""
+        compare(search("text 2"), ["y: y2"])
+        compare(note(), "Searched the newest 500 messages of 1 chat. 1 chat couldn't be searched")
+    }
+
+    function test_a_search_waits_for_messages_that_are_still_loading() {
+        bridge.fill("x", 300)
+        let n = 0
+        bridge.failing = (method, args) => method === "window" && ++n % 3 ? "unavailable" : ""
+        compare(search("text 30"), ["x: x230 x130 x30"])
+        compare(store.search.partly, 0)
+    }
+
+    function test_searching_marks_nothing_as_read() {
+        bridge.fill("x", 300)
+        unread(3)
+        search("text")
+        look("", 1000, 5000)
+        compare(bridge.called("act").length, 0)
+    }
+
+    function test_going_to_a_message_reads_only_what_was_shown() {
+        bridge.fill("x", 450)
+        bridge.readTo = { x: "x439" }
+        unread(10)
+        let reached = ""
+        store.main.reached.connect(key => reached = key)
+        bridge.hold = true
+        store.goTo(place(0), "x30")
+        for (let i = 0; i < 3; ++i) {
+            tryVerify(() => bridge.held.length > 0)
+            compare(reached, "")
+            // The newest messages are on screen on the way there.
+            look(i ? "x449" : "", 1000 + 3000 * i, 3000 + 3000 * i)
+            bridge.release()
+        }
+        tryVerify(() => reached === "x30")
+        bridge.hold = false
+        look("x34", 20000, 24000)
+        compare(marks(), [], "these were read before")
+        // In among the new ones, those before them were not shown.
+        store.goTo(place(0), "x445")
+        compare(reached, "x445")
+        look("x446", 30000, 34000)
+        compare(marks(), [])
+        look("x449", 35000, 38000)
+        compare(marks(), [{ type: "mark_read", key: "x449" }])
+    }
+
+    function test_an_answer_to_a_found_message_leaves_what_was_passed_over_unread() {
+        bridge.fill("x", 40)
+        bridge.readTo = { x: "x19" }
+        unread(20)
+        store.goTo(place(0), "x5")
+        tryCompare(store.main, "marked", "x5")
+        look("x9", 1000, 3000)
+        store.send(store.main, "late answer", "x5")
+        // The app went down to the newest, not the person.
+        look("x39", 4000, 8000)
+        compare(marks(), [])
+        // Some of them on screen don't tell that the first ones were.
+        store.main.oldestShown = "x25"
+        look("x39", 8500, 8800)
+        compare(marks(), [])
+        // Back where the new ones start, and down through them.
+        look("x19", 9000, 12000)
+        look("x30", 13000, 16000)
+        compare(marks(), [{ type: "mark_read", key: "x30" }])
+    }
+
+    function test_an_answer_to_a_found_message_reads_the_new_ones_that_are_on_screen_with_it() {
+        bridge.fill("x", 40)
+        bridge.readTo = { x: "x35" }
+        unread(4)
+        store.goTo(place(0), "x5")
+        tryCompare(store.main, "marked", "x5")
+        store.send(store.main, "late answer", "x5")
+        compare(marks(), [])
+        store.main.oldestShown = "x30"
+        look("x39", 4000, 8000)
+        compare(marks(), [{ type: "mark_read", key: "x39" }])
+    }
+
+    function test_going_to_a_message_leaves_the_mark_of_unread() {
+        bridge.fill("x", 3)
+        bridge.chatList[0].conversation.marked_unread = true
+        bridge.event("conversations_changed")
+        store.goTo(place(0), "x1")
+        compare(bridge.called("act").length, 0)
+        store.markUnread(bridge.chatList[0])
+        store.goTo(place(0), "x0")
+        look("x2", 1000, 5000)
+        compare(marks(), [])
+        compare(marks("mark_unread"), [{ type: "mark_unread", on: true }])
+    }
+
+    function test_a_message_that_is_gone_is_said_so() {
+        bridge.fill("x", 300)
+        const said = []
+        store.noticed.connect(text => said.push(text))
+        store.goTo(place(0), "other")
+        tryVerify(() => said.length)
+        compare(said, ["That message is no longer there."])
+        compare([store.main.target, store.main.messages.length], ["", 300])
+    }
+
+    function test_going_to_a_message_waits_for_those_still_loading() {
+        bridge.fill("x", 300)
+        let n = 0
+        bridge.failing = (method, args) => method === "window" && args[1] !== "" && ++n % 3 ? "unavailable" : ""
+        let reached = ""
+        store.main.reached.connect(key => reached = key)
+        store.goTo(place(0), "x10")
+        tryVerify(() => reached === "x10")
+        compare(store.main.error, "")
+    }
+
     function test_new_ones_below_are_counted() {
         bridge.fill("x", 10)
         store.open(place(0))
@@ -390,6 +602,261 @@ TestCase {
         store.setUi({ tab: "spaces" })
         wait(700)
         compare(bridge.called("set_ui_state").length, 0)
+    }
+
+    // --- what survives quitting ---
+
+    // The app and its adapters end, without a last word, and start again.
+    function restart() {
+        store.bridge = null
+        store.destroy()
+        bridge.hold = false
+        bridge.held = []
+        bridge.sentRequests = {}
+        bridge.calls = []
+        store = createTemporaryObject(stores, this, { bridge: bridge })
+    }
+
+    function kept() { return JSON.parse(bridge.kept || '{"drafts":{},"outbox":[]}') }
+    function unsent(i) { return store.outbox[JSON.stringify(Object.values(place(i)))] || [] }
+    function draft(i, text) { store.setDraft(JSON.stringify(Object.values(place(i))), { text: text, replyTo: null }) }
+
+    function test_a_draft_survives_quitting() {
+        store.open(place(0))
+        for (const text of ["l", "la", "lat", "late", "later"])
+            draft(0, text)
+        tryVerify(() => bridge.kept.indexOf("later") > 0, 1000)
+        compare(bridge.called("set_kept").length, 1, "not for every key")
+        restart()
+        compare(rows().find(r => r.title === "Chat x").line, "Draft: later")
+        compare(rows().find(r => r.title === "Chat y").mark, "")
+    }
+
+    function test_a_draft_is_written_at_once_when_the_app_is_hidden() {
+        draft(0, "later")
+        verify(bridge.kept.indexOf("later") < 0)
+        store.unseen()
+        verify(bridge.kept.indexOf("later") > 0)
+    }
+
+    function test_the_last_words_before_quitting_are_written_down() {
+        draft(0, "later")
+        Qt.application.aboutToQuit()
+        verify(bridge.kept.indexOf("later") > 0)
+    }
+
+    function test_a_message_that_failed_comes_back_and_waits_for_the_person() {
+        store.open(place(0))
+        bridge.failures = { act: "not_possible" }
+        store.send(store.main, "keep me", "m1")
+        const request = sends()[0].request
+        bridge.failures = {}
+        restart()
+        compare(rows().find(r => r.title === "Chat x").line, "Not sent")
+        store.open(place(0))
+        wait(100)
+        compare(sends().length, 0, "not by itself")
+        const back = store.main.pending[0]
+        compare([back.text, back.note, back.state], ["keep me", "Not sent: no", "failed"])
+        verify(store.mayDuplicate(back))
+        store.sendAgain(back)
+        compare(sends(), [{ type: "send", text: "keep me", reply_to: "m1", request: request }])
+        restart()
+        compare(unsent(0), [])
+    }
+
+    function test_an_answer_to_a_message_that_is_gone_can_still_be_sent() {
+        store.open(place(0))
+        bridge.failures = { act: "not_found" }
+        store.send(store.main, "yes!", "m1")
+        verify(/can't be found.*without the quote/.test(unsent(0)[0].note), unsent(0)[0].note)
+        bridge.failures = {}
+        store.sendAgain(unsent(0)[0])
+        compare(sends()[1].reply_to, null)
+        compare(unsent(0).filter(e => e.state === "failed"), [])
+    }
+
+    function test_messages_come_back_in_the_order_they_were_written() {
+        store.open(place(0))
+        bridge.hold = true
+        for (const text of ["one", "two", "three"])
+            store.send(store.main, text, null)
+        restart()
+        compare(unsent(0).map(e => e.text), ["one", "two", "three"])
+    }
+
+    function test_a_message_under_way_when_the_app_closed_says_so() {
+        store.open(place(0))
+        bridge.hold = true
+        store.send(store.main, "on its way", null)
+        const request = sends()[0].request
+        restart()
+        const back = unsent(0)[0]
+        compare([back.state, back.note, back.request],
+                ["failed", "Closed while sending. It may or may not have been sent.", request])
+        verify(store.mayDuplicate(back))
+        // As long as nobody decides, it stays as it is.
+        restart()
+        compare(unsent(0)[0].note, back.note)
+        store.discard(unsent(0)[0])
+        restart()
+        compare(unsent(0), [])
+    }
+
+    function test_trying_a_refused_message_again_may_have_sent_it() {
+        store.open(place(0))
+        bridge.failures = { act: "not_possible" }
+        store.send(store.main, "hi", null)
+        bridge.failures = {}
+        bridge.hold = true
+        store.sendAgain(store.main.pending[0])
+        restart()
+        compare(unsent(0)[0].note, "Closed while sending. It may or may not have been sent.")
+    }
+
+    function test_a_message_that_was_sent_is_not_offered_again() {
+        store.open(place(0))
+        store.send(store.main, "one", null)
+        // Answered, and the chat doesn't show it yet.
+        bridge.failures = { window: "unavailable" }
+        store.send(store.main, "two", null)
+        compare(store.main.pending[0].state, "sent")
+        bridge.failures = {}
+        compare(kept().outbox, [])
+        restart()
+        compare(unsent(0), [])
+        compare(sends().length, 0)
+    }
+
+    function test_a_message_is_written_down_before_it_is_sent() {
+        store.open(place(0))
+        bridge.holdKept = true
+        store.send(store.main, "hi", null)
+        compare(sends().length, 0)
+        bridge.holdKept = false
+        bridge.release()
+        compare(sends().length, 1)
+        compare(JSON.parse(bridge.called("set_kept")[0].args[0]).outbox[0].text, "hi")
+    }
+
+    function test_a_message_is_sent_even_if_nothing_can_be_kept_data() {
+        return [{ tag: "failed", method: "kept", code: "failed" }, { tag: "opening", method: "kept", code: "unavailable" },
+                { tag: "full", method: "set_kept", code: "failed" }]
+    }
+
+    function test_a_message_is_sent_even_if_nothing_can_be_kept(data) {
+        bridge.failures = { [data.method]: data.code }
+        store = createTemporaryObject(stores, this, { bridge: bridge })
+        store.open(place(0))
+        store.send(store.main, "hi", null)
+        compare(sends().length, 1)
+        compare(store.keptIn === "opening" || store.keptWhy !== "", true)
+        // Once it can be, what there is then is written.
+        bridge.failures = {}
+        draft(1, "later")
+        if (data.code === "unavailable" || data.method === "set_kept")
+            tryVerify(() => bridge.kept.indexOf("later") > 0)
+    }
+
+    function test_nothing_is_written_over_what_was_not_read() {
+        bridge.kept = JSON.stringify({ outbox: [], drafts: {
+            '["one","a","x"]': { text: "old x", replyTo: null, chat: '["one","a","x"]' },
+            '["two","a","y"]': { text: "old y", replyTo: null, chat: '["two","a","y"]' } } })
+        bridge.failures = { kept: "unavailable" }
+        store = createTemporaryObject(stores, this, { bridge: bridge })
+        store.open(place(0))
+        draft(0, "new x")
+        wait(600)
+        compare(bridge.called("set_kept").length, 0)
+        bridge.failures = {}
+        tryVerify(() => bridge.called("set_kept").length === 1)
+        compare(Object.values(kept().drafts).map(d => d.text).sort(), ["new x", "old y"])
+    }
+
+    function test_what_was_written_goes_with_the_account() {
+        draft(0, "for x")
+        draft(1, "for y")
+        bridge.failures = { act: "not_possible" }
+        store.open(place(0))
+        store.send(store.main, "to x", null)
+        adapterSays("not_running", 0)
+        adapterSays("running", 0)
+        adapterSays("running", 1)
+        compare(kept().outbox.length, 1, "only not running")
+        // An adapter that restarted unnoticed has no accounts for a moment.
+        adapterSays("running", 0)
+        adapterSays("running", 1)
+        wait(80)
+        compare(kept().outbox.length, 1, "it came back")
+        adapterSays("running", 0)
+        tryVerify(() => unsent(0).length === 0)
+        compare(Object.values(kept().drafts).map(d => d.text), ["for y"])
+        compare(kept().outbox, [])
+    }
+
+    function test_what_was_written_goes_with_the_chat() {
+        store.open(place(1))
+        draft(1, "for y")
+        store.open(place(0))
+        store.openThread(bridge.message("m1", "ship it?", false))
+        bridge.failures = { act: "not_possible" }
+        store.send(store.thread, "in the thread", null)
+        store.setDraft(store.thread.key, { text: "more", replyTo: null })
+        draft(0, "for x")
+        bridge.failures = { leave: "failed" }
+        store.leave(place(0))
+        store.unseen()
+        compare(Object.keys(kept().drafts).length, 3, "still in it")
+        bridge.failures = {}
+        store.leave(place(0))
+        compare(Object.values(kept().drafts).map(d => d.text), ["for y"])
+        compare(kept().outbox, [])
+    }
+
+    function test_a_reply_lost_in_a_thread_is_found_again() {
+        store.open(place(0))
+        store.openThread(bridge.message("m1", "ship it?", false))
+        bridge.failures = { act: "not_possible" }
+        store.send(store.thread, "yes", null)
+        bridge.failures = {}
+        restart()
+        store.open(place(0))
+        compare(store.lostReplies.length, 1)
+        store.openLost(store.lostReplies[0])
+        compare(store.threadParent.key, "m1")
+        compare(store.thread.pending[0].text, "yes")
+    }
+
+    function test_the_warning_stays_until_the_adapter_runs() {
+        store.open(place(0))
+        bridge.hold = true
+        store.send(store.main, "hi", null)
+        restart()
+        adapterSays("not_running", 0)
+        bridge.failures = { act: "unavailable" }
+        store.sendAgain(unsent(0)[0])
+        compare(unsent(0)[0].state, "failed")
+        adapterSays("running", 1)
+        verify(store.mayDuplicate(unsent(0)[0]))
+    }
+
+    function test_a_restart_while_it_is_written_down_is_warned_of_first() {
+        store.open(place(0))
+        bridge.failures = { act: "unavailable" }
+        store.send(store.main, "hi", null)
+        tryCompare(unsent(0)[0], "state", "failed", 2000)
+        bridge.failures = {}
+        const before = sends().length
+        verify(!store.mayDuplicate(unsent(0)[0]))
+        bridge.holdKept = true
+        store.sendAgain(unsent(0)[0])
+        adapterSays("not_running", 0)
+        adapterSays("running", 1)
+        bridge.holdKept = false
+        bridge.release()
+        compare(sends().length, before)
+        compare(unsent(0)[0].state, "failed")
+        verify(store.mayDuplicate(unsent(0)[0]))
     }
 
     // --- people and ended chats ---
@@ -544,7 +1011,7 @@ TestCase {
         store.drafts[from] = { text: "old", replyTo: { key: "x1", sender: "Bob", preview: "" } }
         store.open(place(0))
         store.continueChat(store.current)
-        compare(store.drafts[to], { text: "old", replyTo: null })
+        compare([store.drafts[to].text, store.drafts[to].replyTo], ["old", null])
     }
 
     function test_a_send_that_ends_elsewhere_reads_nothing() {

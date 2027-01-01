@@ -5,6 +5,7 @@ Glyph 1.0 Glyph.qml
 Avatar 1.0 Avatar.qml
 Store 1.0 Store.qml
 Timeline 1.0 Timeline.qml
+MessageSearch 1.0 MessageSearch.qml
 Sidebar 1.0 Sidebar.qml
 ChatRow 1.0 ChatRow.qml
 TreeRow 1.0 TreeRow.qml
@@ -27,5 +28,9 @@ ConfirmAdapterDialog 1.0 ConfirmAdapterDialog.qml
 RenameDialog 1.0 RenameDialog.qml
 AskDialog 1.0 AskDialog.qml
 InfoDialog 1.0 InfoDialog.qml
+MyCodeDialog 1.0 MyCodeDialog.qml
+VerifyDialog 1.0 VerifyDialog.qml
+VerifiedMark 1.0 VerifiedMark.qml
+AddressBlocks 1.0 AddressBlocks.qml
 ChatMenu 1.0 ChatMenu.qml
 MenuEntry 1.0 MenuEntry.qml

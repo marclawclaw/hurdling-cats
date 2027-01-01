@@ -24,6 +24,7 @@ pub struct Config {
     pub marks_unread: bool,
     /// How people are invited to its groups, `street` excepted.
     pub invites: Invites,
+    pub address_is_key: bool,
 }
 
 impl Default for Config {
@@ -34,6 +35,7 @@ impl Default for Config {
             settings_app: "hurdling_cats_mock_ui".into(),
             marks_unread: true,
             invites: Invites::Addresses,
+            address_is_key: true,
         }
     }
 }
@@ -446,6 +448,8 @@ impl Provider for Mock {
             protocol: s.config.protocol.clone(),
             settings_app: s.config.settings_app.clone(),
             address_hint: "@name or #room".into(),
+            // They are made up, like its chats. It plays a protocol where they are keys, so that verifying can be tried.
+            address_is_key: s.config.address_is_key,
         })
     }
 

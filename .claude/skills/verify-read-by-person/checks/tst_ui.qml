@@ -29,7 +29,8 @@ TestCase {
         "you send a message, and another arrives before the hub answers",
         "you press \"Mark as read\"",
         "you press \"Mark as read\", and a message arrives before the hub answers",
-        "you press \"Mark as unread\""
+        "you press \"Mark as unread\"",
+        "you go to the last message but one, which a search found"
     ]
 
     property var bridge
@@ -92,8 +93,11 @@ TestCase {
 
     // What MessageList tells the timeline: the newest message on screen.
     property bool up: false
+    // The first message on screen, where a search went past those before it. Else all before count as seen.
+    property int from: 0
     function show(first) {
         up = first
+        from = 0
         const all = store.main.messages
         store.main.newestShown = !open() || !all.length ? "" : all[first ? 0 : all.length - 1].key
     }
@@ -103,7 +107,7 @@ TestCase {
             if (open()) {
                 const to = store.main.indexOf(store.main.newestShown)
                 store.main.messages.forEach((m, i) => {
-                    if (i <= to || watched[m.key] !== undefined)
+                    if (i <= to && i >= from || watched[m.key] !== undefined)
                         watched[m.key] = watched[m.key] === undefined ? 0 : watched[m.key] + (past ? 250 : 0)
                 })
             }
@@ -180,6 +184,18 @@ TestCase {
             bridge.event("changed", bridge.chatList[0].place)
             break
         case 12: store.markUnread(bridge.chatList[0]); break
+        case 13: {
+            const at = bridge.history.x.length - 2
+            if (at < 0)
+                return false
+            watched = {}
+            store.goTo(bridge.chatList[0].place, bridge.history.x[at].key)
+            wait(0)
+            show(true)
+            store.main.newestShown = bridge.history.x[at].key
+            from = at
+            break
+        }
         }
         return true
     }

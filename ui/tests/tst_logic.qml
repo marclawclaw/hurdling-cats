@@ -114,6 +114,17 @@ TestCase {
             compare(Logic.person({ address: "@eve", name: name, me: false }, "m", {}).name, "@eve")
     }
 
+    function test_nobody_gives_themselves_the_mark() {
+        for (const name of ["Eve ✓", "✅ Eve", "Eve ✔️", "☑Eve", "Eve 🗸"]) {
+            compare(Logic.person({ address: "@eve", name: name, me: false }, "m", {}).name, "Eve")
+            compare(Logic.title(chat("x", { name: name, peer: "@eve" })), "Eve")
+        }
+        compare(Logic.person({ address: "@eve", name: "✅", me: false }, "m", {}).name, "@eve")
+        // It means nothing beside a group, and a name that you gave is yours.
+        compare(Logic.title(chat("x", { name: "Done ✓", kind: "group" })), "Done ✓")
+        compare(Logic.title(chat("x", { peer: "@eve" }, { name: "Mum ✓" })), "Mum ✓")
+    }
+
     function test_a_chat_named_like_a_property_is_listed() {
         for (const name of ["constructor", "__proto__", "toString"]) {
             const rows = Logic.chatRows(made([chat("x", { name: name }), chat("y", { name: name })]), options())
@@ -349,6 +360,28 @@ TestCase {
         compare(Logic.searchRows(x, options(), "zoe").length, 0)
     }
 
+    function shown(text, query) {
+        return Logic.marked(Logic.piece(text, Logic.words(query)))
+    }
+
+    function test_found_words_are_bold_data() {
+        const long = "one two three four five six seven eight nine ten eleven twelve"
+        return [
+            { tag: "case and accents", text: "Le Café est fermé", query: "CAFE ferme", html: "Le <b>Café</b> est <b>fermé</b>" },
+            { tag: "accents of their own", text: "Cafe\u0301 noir", query: "café", html: "<b>Cafe\u0301</b> noir" },
+            { tag: "a letter that becomes two", text: "İstanbul'da", query: "istanbul", html: "<b>İstanbul</b>'da" },
+            { tag: "in the middle", text: long, query: "ten", html: "…eight nine <b>ten</b> eleven twelve" },
+            { tag: "over each other", text: "concatenate", query: "cat ten caten", html: "con<b>caten</b>ate" },
+            { tag: "lines", text: "a\n\n  b\tc", query: "b", html: "a <b>b</b> c" },
+            { tag: "markup", text: "<img src='x'> & <b>cat</b> &lt;", query: "cat",
+              html: "…src='x'&gt; &amp; &lt;b&gt;<b>cat</b>&lt;/b&gt; &amp;lt;" },
+            { tag: "markup that is found", text: "a <b>", query: "<b>", html: "a <b>&lt;b&gt;</b>" }]
+    }
+
+    function test_found_words_are_bold(d) {
+        compare(shown(d.text, d.query), d.html)
+    }
+
     // --- messages ---
 
     readonly property double noon: new Date(2026, 11, 21, 12, 0).getTime()
@@ -417,5 +450,25 @@ TestCase {
         compare(texts([a("not_running", []), a("incompatible", [])]), ["Matrix isn't running", "Matrix needs an update"])
         compare(texts([a("running", ["online"]), a("running", ["offline"])]), ["Matrix: offline"])
         compare(texts([a("running", ["connecting", "attention"])]), ["Matrix (@0): connecting…", "Matrix (@1) needs attention"])
+    }
+
+    // --- what survives quitting ---
+
+    function test_only_what_fits_is_kept_and_messages_go_first() {
+        const message = { request: "r", state: "failed", note: "no", place: { module: "m", account: "a", conversation: "c" },
+                          text: "small", replyTo: null, chat: "c", parent: null, epoch: 3 }
+        const long = "é".repeat(300000)
+        const made = Logic.toKeep({ a: { text: long }, b: { text: long }, c: { text: "short" } }, { k: [message] })
+        compare(made.all, false)
+        const back = Logic.fromKept(made.text)
+        compare(Object.keys(back.drafts), ["a", "c"])
+        compare([back.outbox.length, back.outbox[0].text, back.outbox[0].note], [1, "small", "no"])
+        verify(made.text.length * 3 <= 1 << 20)
+        compare(Logic.toKeep({ a: { text: long } }, {}).all, true)
+    }
+
+    function test_nothing_kept_is_nothing() {
+        compare(Logic.fromKept(""), { drafts: {}, outbox: [] })
+        compare(Logic.fromKept("null"), { drafts: {}, outbox: [] })
     }
 }

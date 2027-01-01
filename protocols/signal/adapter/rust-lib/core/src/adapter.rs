@@ -311,6 +311,8 @@ impl Provider for Adapter {
             protocol: "Signal".into(),
             settings_app: SETTINGS_APP.into(),
             address_hint: "+41791234567 or name.01".into(),
+            // Signal's server says whose key a number has.
+            address_is_key: false,
         })
     }
 

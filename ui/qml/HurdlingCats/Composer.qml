@@ -109,10 +109,7 @@ ColumnLayout {
             store.edits[_editKey(editing)] = field.text
             return
         }
-        if (field.text === "" && !replyTo)
-            delete store.drafts[shownKey]
-        else
-            store.drafts[shownKey] = { text: field.text, replyTo: replyTo }
+        store.setDraft(shownKey, field.text === "" && !replyTo ? null : { text: field.text, replyTo: replyTo })
     }
 
     function _load() {
@@ -138,6 +135,15 @@ ColumnLayout {
     Connections {
         target: root.timeline
         function onKeyChanged() { root._switch() }
+    }
+
+    Connections {
+        target: root.store
+        // What is being typed stays.
+        function onDraftsLoaded() {
+            if (root.editing === "" && field.text === "" && !root.replyTo)
+                root._load()
+        }
     }
 
     RowLayout {

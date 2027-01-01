@@ -87,7 +87,7 @@ Item {
                     id: titleButton
                     objectName: "titleButton"
                     x: second.x
-                    width: Math.min(titleText.implicitWidth, second.width)
+                    width: Math.min(titleText.implicitWidth, second.width - (verified.visible ? verified.width + 6 : 0))
                     height: 22
                     Accessible.name: root.name + ", details"
                     onClicked: root.store.showPanel("details")
@@ -105,6 +105,16 @@ Item {
                         font.pixelSize: 16
                         font.weight: Theme.typography.weightBold
                     }
+                }
+
+                VerifiedMark {
+                    id: verified
+                    objectName: "headerVerified"
+                    anchors.left: titleButton.right
+                    anchors.leftMargin: 6
+                    anchors.verticalCenter: titleButton.verticalCenter
+                    visible: root.peer !== "" && root.store.isVerified(root.titled.place.module, root.peer)
+                    said: second.width >= 240
                 }
 
                 // Who can read this chat comes first, so that it stays in sight. The rest shows while it fits.

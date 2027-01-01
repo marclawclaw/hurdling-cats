@@ -15,6 +15,7 @@ ColumnLayout {
 
     signal back()
     signal disconnectRequested(var adapter)
+    signal codeRequested(var place)
 
     function show(section) {
         sections.currentIndex = section
@@ -186,6 +187,14 @@ ColumnLayout {
                                                 textColor: Theme.palette.textSecondary
                                                 textItem.wrapMode: TextEdit.WrapAnywhere
                                             }
+                                            LogosLink {
+                                                objectName: "accountCode"
+                                                visible: !!account.modelData.address
+                                                Layout.bottomMargin: Theme.spacing.tiny
+                                                text: "Show as QR code"
+                                                labelItem.font.pixelSize: Theme.typography.secondaryText
+                                                onActivated: root.codeRequested({ module: card.modelData.module, account: account.modelData.id })
+                                            }
                                             RowLayout {
                                                 readonly property bool online: account.modelData.state.type === "online"
                                                 spacing: 6
@@ -256,11 +265,21 @@ ColumnLayout {
                         objectName: "previewsRow"
                         Layout.fillWidth: true
                         title: "Show message previews in the list"
-                        showSeparator: false
                         accessory: LogosSwitch {
                             checked: root.store.ui.previews
                             onToggled: root.store.setUi({ previews: checked })
                         }
+                    }
+                    LogosListRow {
+                        objectName: "keptRow"
+                        Layout.fillWidth: true
+                        title: "Drafts and unsent messages"
+                        subtitle: root.store.keptIn === "opening" ? "Not kept yet: the system keyring hasn't answered"
+                                : root.store.keptWhy !== "" ? "Lost when you quit: " + root.store.keptWhy
+                                : root.store.keptIn === "keyring" ? "Kept on this computer when you quit, encrypted"
+                                : "Kept on this computer when you quit, without real encryption: there is no system keyring for the key"
+                        subtitleWraps: true
+                        showSeparator: false
                     }
                 }
             }

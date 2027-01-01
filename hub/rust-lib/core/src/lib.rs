@@ -4,15 +4,19 @@
 //! never waits for an adapter. Messages and members are asked for when the UI wants them. No lock is
 //! held while an adapter is asked.
 
+mod kept;
 mod link;
 mod store;
+
+pub use kept::{Key, Keyring, SystemKeyring};
 
 use hurdling_cats_interface::contract::*;
 use hurdling_cats_interface::hub::*;
 use hurdling_cats_interface::{Message, Older, Sender, Window, check};
+use kept::Keeper;
 use link::{Link, View};
 use std::any::Any;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -75,6 +79,7 @@ struct Shared {
     emit: Box<dyn Fn(Event) + Send + Sync>,
     pace: Pace,
     store: Store,
+    kept: Keeper,
     state: Mutex<State>,
 }
 
@@ -112,8 +117,15 @@ impl Shared {
 
 impl Hub {
     /// Asks nothing of the adapters itself, so it may run where calls to them can't.
-    pub fn start(dir: &Path, connector: Box<dyn Connector>, pace: Pace, emit: Box<dyn Fn(Event) + Send + Sync>) -> Self {
+    pub fn start(
+        dir: &Path,
+        connector: Box<dyn Connector>,
+        keyring: Box<dyn Keyring>,
+        pace: Pace,
+        emit: Box<dyn Fn(Event) + Send + Sync>,
+    ) -> Self {
         let store = Store::new(dir);
+        let kept = Keeper::open(dir, keyring);
         let saved = store.load();
         let links: BTreeMap<_, _> = saved
             .adapters
@@ -123,7 +135,7 @@ impl Hub {
                 (module.clone(), Link::new(module, connector.provider(module), view))
             })
             .collect();
-        let hub = Hub(Arc::new(Shared { connector, emit, pace, store, state: Mutex::new(State { saved, links }) }));
+        let hub = Hub(Arc::new(Shared { connector, emit, pace, store, kept, state: Mutex::new(State { saved, links }) }));
         hub.links().into_iter().for_each(|link| hub.spawn(link));
         hub
     }
@@ -361,20 +373,34 @@ impl Hub {
     }
 
     pub fn people(&self) -> Vec<Person> {
-        let people = lock(&self.0.state).saved.people.clone();
-        let of = |(module, names): (String, BTreeMap<String, String>)| {
-            names.into_iter().map(move |(address, name)| Person { module: module.clone(), address, name })
+        let state = lock(&self.0.state);
+        let Saved { people, verified, .. } = &state.saved;
+        let named = people.iter().flat_map(|(module, names)| names.keys().map(move |address| (module, address)));
+        let compared = verified.iter().flat_map(|(module, addresses)| addresses.iter().map(move |address| (module, address)));
+        let all: BTreeSet<_> = named.chain(compared).collect();
+        let person = |(module, address): (&String, &String)| Person {
+            module: module.clone(),
+            address: address.clone(),
+            name: people.get(module).and_then(|p| p.get(address)).cloned().unwrap_or_default(),
+            verified: verified.get(module).is_some_and(|v| v.contains(address)),
         };
-        people.into_iter().flat_map(of).collect()
+        all.into_iter().map(person).collect()
     }
 
     pub fn name_person(&self, module: &str, address: &str, name: &str) -> Result<()> {
         self.link(module)?;
-        if address.is_empty() || address.len() > MAX_ADDRESS {
-            return Err(Error::new(Code::Invalid, "not an address"));
-        }
+        plausible(address)?;
         let name = checked(Mark { name: Some(name.into()), ..Mark::default() })?.name;
         self.save(|s| s.name(module, address, name))
+    }
+
+    pub fn verify_person(&self, module: &str, address: &str, on: bool) -> Result<()> {
+        let link = self.link(module)?;
+        plausible(address)?;
+        if on && !link.view().info.address_is_key {
+            return Err(Error::new(Code::NotPossible, "an address doesn't prove who it is here"));
+        }
+        self.save(|s| s.verify(module, address, on))
     }
 
     pub fn ui_state(&self) -> String {
@@ -388,6 +414,16 @@ impl Hub {
         lock(&self.0.state).save(&self.0.store, |s| s.ui_state = state)
     }
 
+    /// `Unavailable` until the keyring has answered.
+    pub fn kept(&self) -> Result<Kept> {
+        self.0.kept.kept()
+    }
+
+    /// One call at a time: of two at once, either may be the last.
+    pub fn set_kept(&self, text: String) -> Result<()> {
+        self.0.kept.set(text)
+    }
+
     fn save(&self, change: impl FnOnce(&mut Saved)) -> Result<()> {
         lock(&self.0.state).save(&self.0.store, change)?;
         (self.0.emit)(Event::ConversationsChanged);
@@ -397,6 +433,13 @@ impl Hub {
 
 fn place(module: &str, account: &str, conversation: &str) -> Place {
     Place { module: module.into(), account: account.into(), conversation: conversation.into() }
+}
+
+fn plausible(address: &str) -> Result<()> {
+    if address.is_empty() || address.len() > MAX_ADDRESS {
+        return Err(Error::new(Code::Invalid, "not an address"));
+    }
+    Ok(())
 }
 
 fn put(marks: &mut BTreeMap<Place, Mark>, at: Place, mark: Mark) {
@@ -433,6 +476,16 @@ impl Saved {
             None => drop(people.remove(address)),
         }
         self.people.retain(|_, people| !people.is_empty());
+    }
+
+    fn verify(&mut self, module: &str, address: &str, on: bool) {
+        let verified = self.verified.entry(module.into()).or_default();
+        if on {
+            verified.insert(address.into())
+        } else {
+            verified.remove(address)
+        };
+        self.verified.retain(|_, verified| !verified.is_empty());
     }
 }
 
