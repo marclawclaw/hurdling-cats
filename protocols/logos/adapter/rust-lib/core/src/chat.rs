@@ -47,8 +47,18 @@ pub struct Account {
     pub primary: bool,
     /// Ends with chat_module, for good.
     pub temporary: bool,
+    /// Another computer took this one off the identity: what is here can be read, and nothing sent.
+    pub removed: bool,
     /// Why it isn't running.
     pub error: Option<String>,
+}
+
+/// A computer that runs one of the identities here.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Device {
+    pub id: String,
+    /// This computer.
+    pub own: bool,
 }
 
 /// How we got out of a group.
@@ -155,6 +165,15 @@ pub trait Chat: Send + Sync + 'static {
     fn accounts(&self) -> Result<Vec<Account>>;
     fn create_account(&self, name: &str, temporary: bool) -> Result<()>;
     fn remove_account(&self, address: &str) -> Result<()>;
+    /// The computers that run this account, this one too. Answered from memory.
+    fn devices(&self, account: &str) -> Result<Vec<Device>>;
+    fn remove_device(&self, account: &str, device: &str) -> Result<()>;
+    /// Undoes what `Account::removed` says.
+    fn rejoin(&self, account: &str) -> Result<()>;
+    /// Writes the account and its chats to a new file, encrypted under the passphrase.
+    fn save_backup(&self, account: &str, path: &str, passphrase: &str) -> Result<()>;
+    /// Runs the account in a backup here too: in place of the primary one if that was never used.
+    fn restore_backup(&self, path: &str, passphrase: &str) -> Result<()>;
     /// Empty when the account has set none, or it isn't known yet.
     fn display_name(&self, address: &str) -> Result<String>;
     /// Public, and can be replaced but not removed.

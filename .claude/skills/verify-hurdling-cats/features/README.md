@@ -63,6 +63,7 @@ Leave out how it is built. Never weaken a journey to make it pass: a journey tha
 - [Logos Chat: edit and delete](./logos-edit-delete.md): correcting and deleting for everyone, a picture, what the other person changes, after a restart.
 - [Logos Chat: disappearing messages](./logos-disappearing.md): choosing how long, ours and theirs going, unread ones waiting, the other person changing it.
 - [Logos Chat identities](./logos-identities.md): a second one, a throwaway and what is left of it, whose chat it is, removing one.
+- [One Logos Chat identity on several computers](./logos-computers.md): a backup, using it on another computer, talking on both, taking one off and bringing it back.
 - [Logos Chat: hide where you write from](./logos-mix.md): when it takes effect, writing, no route, sending again.
 - [Logos Chat on a private network](./logos-private-network.md): joining a family's network with its invitation, chatting there, after a restart, passing the invitation on, going back to Logos' network and returning.
 - [Freenet](./freenet.md): adding the account, another node, making a River room, inviting with a link, talking, taking an invitation, after a restart.

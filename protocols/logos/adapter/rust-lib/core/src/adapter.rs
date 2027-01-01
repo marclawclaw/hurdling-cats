@@ -34,6 +34,10 @@ const DELIVERY: Duration = Duration::from_secs(600);
 const CHOICE: &str = "text/x-disappearing";
 const SECURITY: &str = "End-to-end encrypted";
 const RESTARTED: &str = "Only the history of this chat is left. What they write can't reach you until you send a message.";
+/// Goes on from "You can only read this chat: ".
+const HISTORY_OF_GROUP: &str =
+    "only its history is here. If you started to use this identity on this computer lately, the others let it in \
+     by themselves, usually within a quarter of an hour. Otherwise, ask a member to invite you again.";
 const CUT_OFF: &str = "Older messages from here are no longer available.";
 const STOPPED: &str = "Logos Chat is stopped. Start it again in Logos Chat Settings.";
 const RESTART_FIRST: &str = "Basecamp has to restart to go to the network that you chose";
@@ -49,6 +53,8 @@ const INSTEAD_PICTURE: &str = " If trying once more doesn't help, attach it to a
 const TEXT_ONLY: &str = "their chat app can't show anything but text";
 /// All apps share one network node, which keeps what it was made with.
 const OPEN_NODE: &str = "another app started the network first, without it";
+const REMOVED_HERE: &str =
+    "This computer was removed from this identity on another one. Its chats can be read here. To write again, go to Logos Chat Settings.";
 const LEAVING: &str = "You're leaving this group. That can take a few minutes.";
 
 /// How long to wait. Shorter in tests.
@@ -121,6 +127,8 @@ pub struct Settings {
     pub busy: bool,
     /// Why the last thing asked for did not work.
     pub error: Option<String>,
+    /// The file of the backup that was saved last, until something else is asked for.
+    pub backed_up: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -131,8 +139,19 @@ pub struct Identity {
     /// The first one, which can't be removed.
     pub primary: bool,
     pub temporary: bool,
+    /// Another computer took this one off it.
+    pub removed: bool,
+    /// The computers it runs on, this one too. Empty while that isn't known.
+    pub computers: Vec<Computer>,
     /// Why it isn't running.
     pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Computer {
+    pub id: String,
+    /// The one we are on.
+    pub here: bool,
 }
 
 /// A conversation of chat_module. A chat with somebody can be a series of these: one begins when the other side lost theirs in a
@@ -508,6 +527,11 @@ impl<'a> Talk<'a> {
     fn ended(&self) -> bool {
         self.peer().is_none() && self.live().is_none()
     }
+
+    /// It has ended for good. A group that we have only the history of goes on once the others let this computer in.
+    fn over(&self) -> bool {
+        self.ended() && !(self.group() && self.info().history_only && self.info().out.is_none())
+    }
 }
 
 struct Row {
@@ -668,6 +692,8 @@ struct State {
     run: String,
     /// Our identities, the primary one first.
     accounts: Vec<chat::Account>,
+    /// The computers that run each of them.
+    devices: HashMap<String, Vec<chat::Device>>,
     /// As `Saved::read`, for temporary identities.
     read: HashMap<String, u64>,
     delivery: chat::Status,
@@ -703,6 +729,7 @@ struct State {
     names: HashMap<String, String>,
     busy: u32,
     error: Option<String>,
+    backed_up: Option<String>,
     /// When the hub last read the chats.
     hub_read: Option<Instant>,
 }
@@ -721,6 +748,10 @@ enum Job {
     SetName(String, String),
     NewIdentity(String, bool),
     RemoveIdentity(String),
+    RemoveDevice(String, String),
+    Rejoin(String),
+    SaveBackup(String, String, String),
+    RestoreBackup(String, String),
     DeleteEnded,
     Named(String, String),
 }
@@ -874,6 +905,9 @@ impl State {
         if let Some(why) = self.identity(account).and_then(|a| a.error.as_ref()) {
             return Err(not_possible(not_started(why)));
         }
+        if self.identity(account).is_some_and(|a| a.removed) {
+            return Err(not_possible(REMOVED_HERE));
+        }
         match self.delivery.delivery_state.as_str() {
             "" | "stopped" => Err(not_possible(STOPPED)),
             "initialising" => Err(not_possible("Logos Chat is still connecting to the network. Try again in a moment.")),
@@ -1003,7 +1037,7 @@ impl State {
         match t.info().out {
             Some(chat::Out::Left) => ended("You left this group."),
             Some(chat::Out::Removed) => ended("You were removed from this group."),
-            _ if t.ended() && t.group() => ended("Only the history of this group is left. Ask a member to invite you again."),
+            _ if t.ended() && t.group() => ConversationState::ReadOnly(HISTORY_OF_GROUP.into()),
             _ if t.ended() => ended("Only the history of this chat is left. Whoever started it has to start another."),
             _ if self.pending(t).any(|w| *w == What::Leave) => ConversationState::ReadOnly(LEAVING.into()),
             _ => ConversationState::Joined,
@@ -1125,6 +1159,9 @@ impl State {
         let ours = self.invitations.get(&a.code).filter(|i| i.account == t.at.account);
         let group = ours.and_then(|i| self.sessions.get(&i.group)).and_then(|c| c.info.name.as_deref()).unwrap_or_default();
         let who = a.sender.as_ref().or(t.peer()).map_or("", String::as_str);
+        if ours.is_none() && self.devices.get(&t.at.account).is_some_and(|all| all.len() > 1) {
+            return joining::UNKNOWN_HERE.into();
+        }
         joining::said(who, ours, group, ours.is_some_and(|i| self.lets_in(&i.group)))
     }
 
@@ -1572,7 +1609,11 @@ impl State {
                 id: a.address.clone(),
                 address: a.address.clone(),
                 name: self.name(&a.address),
-                state: a.error.as_ref().map_or_else(|| state.clone(), |why| AccountState::Attention(not_started(why))),
+                state: match &a.error {
+                    Some(why) => AccountState::Attention(not_started(why)),
+                    None if a.removed => AccountState::Attention(REMOVED_HERE.into()),
+                    None => state.clone(),
+                },
                 new_groups: if a.error.is_none() { Invites::Either } else { Invites::None },
                 temporary: a.temporary,
                 sends_images: true,
@@ -1588,12 +1629,17 @@ impl State {
             name: self.name(&a.address),
             primary: a.primary,
             temporary: a.temporary,
+            removed: a.removed,
+            computers: {
+                let all = self.devices.get(&a.address).into_iter().flatten();
+                all.map(|d| Computer { id: d.id.clone(), here: d.own }).collect()
+            },
             error: a.error.clone(),
         };
         Settings {
             identities: self.accounts.iter().map(identity).collect(),
             in_hub: self.hub_read.is_some_and(|at| at.elapsed() < HUB_READS),
-            ended: self.talks().iter().filter(|t| t.ended()).count() as u32,
+            ended: self.talks().iter().filter(|t| t.over()).count() as u32,
             preset: self.saved.preset.clone(),
             presets: PRESETS.map(String::from).to_vec(),
             networks: self.networks(),
@@ -1603,6 +1649,7 @@ impl State {
             hiding: self.hiding(),
             busy: self.busy > 0,
             error: self.error.clone(),
+            backed_up: self.backed_up.clone(),
         }
     }
 
@@ -1793,6 +1840,12 @@ impl Inner {
                 rosters.insert(c.id.clone(), members);
             }
         }
+        let mut devices = HashMap::new();
+        for a in accounts.iter().filter(|a| a.error.is_none() && !a.temporary) {
+            // What was known stays when it can't be read.
+            let known = || self.lock().devices.get(&a.address).cloned().unwrap_or_default();
+            devices.insert(a.address.clone(), self.chat.devices(&a.address).unwrap_or_else(|_| known()));
+        }
         let mut addresses: HashSet<String> = list.iter().filter_map(|c| c.peer.clone()).collect();
         addresses.extend(rosters.values().flatten().map(|m| m.address.clone()));
         addresses.extend(read.values().flatten().filter_map(|m| m.sender.clone()));
@@ -1810,6 +1863,7 @@ impl Inner {
             s.names.extend(names);
             s.names.extend(accounts.iter().filter_map(|a| Some((a.address.clone(), a.name.clone()?))));
             s.accounts = accounts;
+            s.devices = devices;
             list.retain(|c| !s.left.contains(&c.id) && s.accounts.iter().any(|a| a.address == c.account));
             let listed: HashSet<&str> = list.iter().map(|c| c.id.as_str()).collect();
             let ours: HashSet<&str> = s.accounts.iter().map(|a| a.address.as_str()).collect();
@@ -2296,10 +2350,18 @@ impl Inner {
             }),
             Job::NewIdentity(name, temporary) => self.asked(|| self.chat.create_account(&name, temporary).map_err(why)),
             Job::RemoveIdentity(address) => self.asked(|| self.remove_identity(&address)),
+            Job::RemoveDevice(account, device) => self.asked(|| self.chat.remove_device(&account, &device).map_err(why)),
+            Job::Rejoin(account) => self.asked(|| self.chat.rejoin(&account).map_err(why)),
+            Job::SaveBackup(account, path, passphrase) => self.asked(|| {
+                self.chat.save_backup(&account, &path, &passphrase).map_err(why)?;
+                self.lock().backed_up = Some(path);
+                Ok(())
+            }),
+            Job::RestoreBackup(path, passphrase) => self.asked(|| self.chat.restore_backup(&path, &passphrase).map_err(why)),
             Job::DeleteEnded => self.asked(|| {
                 let ended: Vec<At> = {
                     let s = self.lock();
-                    s.talks().into_iter().filter(Talk::ended).map(|t| t.at).collect()
+                    s.talks().into_iter().filter(Talk::over).map(|t| t.at).collect()
                 };
                 ended.iter().try_for_each(|at| self.delete(at)).map_err(why)
             }),
@@ -2399,6 +2461,7 @@ impl Adapter {
                 readdressed: false,
                 run: new_run(),
                 accounts: Vec::new(),
+                devices: HashMap::new(),
                 read: HashMap::new(),
                 delivery: chat::Status::default(),
                 offline_since: None,
@@ -2422,6 +2485,7 @@ impl Adapter {
                 former: HashSet::new(),
                 busy: 0,
                 error: None,
+                backed_up: None,
                 hub_read: None,
             }),
             jobs,
@@ -2531,6 +2595,7 @@ impl Adapter {
         self.inner.update(&[], |s| {
             s.busy += 1;
             s.error = None;
+            s.backed_up = None;
         });
         self.job(job);
     }
@@ -2653,6 +2718,46 @@ impl Adapter {
             }
         }
         self.ask(Job::RemoveIdentity(address.into()));
+        Ok(())
+    }
+
+    /// Takes another computer off an identity.
+    pub fn remove_device(&self, account: &str, device: &str) -> Result<()> {
+        {
+            let s = self.inner.lock();
+            s.account(account)?;
+            match s.devices.get(account).into_iter().flatten().find(|d| d.id == device) {
+                None => return Err(not_found("computer")),
+                Some(d) if d.own => return Err(not_possible("this is the computer you are on")),
+                Some(_) => {}
+            }
+        }
+        self.ask(Job::RemoveDevice(account.into(), device.into()));
+        Ok(())
+    }
+
+    /// Has an identity that another computer took this one off run here again.
+    pub fn rejoin(&self, account: &str) -> Result<()> {
+        if !self.inner.lock().identity(account).ok_or_else(|| not_found("account"))?.removed {
+            return Err(not_possible("this computer isn't removed from this identity"));
+        }
+        self.ask(Job::Rejoin(account.into()));
+        Ok(())
+    }
+
+    /// Writes an identity and its chats to a new file, encrypted under the passphrase.
+    pub fn save_backup(&self, account: &str, path: &str, passphrase: &str) -> Result<()> {
+        if self.inner.lock().identity(account).ok_or_else(|| not_found("account"))?.temporary {
+            return Err(not_possible("a throwaway identity can't be backed up"));
+        }
+        self.ask(Job::SaveBackup(account.into(), path.into(), passphrase.into()));
+        Ok(())
+    }
+
+    /// Runs the identity in a backup on this computer too.
+    pub fn restore_backup(&self, path: &str, passphrase: &str) -> Result<()> {
+        self.runs()?;
+        self.ask(Job::RestoreBackup(path.into(), passphrase.into()));
         Ok(())
     }
 

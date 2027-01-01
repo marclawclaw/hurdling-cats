@@ -16,6 +16,14 @@
   method new_identity(name: tstr, throwaway: bool) -> tstr
   ; Erases an identity and its chats from this computer.
   method remove_identity(address: tstr) -> tstr
+  ; Takes another computer off an identity.
+  method remove_device(account: tstr, device: tstr) -> tstr
+  ; Has an identity that another computer took this one off run here again.
+  method rejoin(account: tstr) -> tstr
+  ; Writes an identity and its chats to a new file, encrypted under the passphrase.
+  method save_backup(account: tstr, path: tstr, passphrase: tstr) -> tstr
+  ; Runs the identity in a backup on this computer too.
+  method restore_backup(path: tstr, passphrase: tstr) -> tstr
   ; Whether to send only through the mix network. Takes effect when the network node starts next, with Basecamp.
   method hide(on: bool) -> tstr
   ; Deletes every chat that is only there to be read, from chat_module too.

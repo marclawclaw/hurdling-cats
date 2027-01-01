@@ -1,3 +1,4 @@
+import QtCore
 import QtQuick
 import QtQuick.Dialogs
 import QtQuick.Layouts
@@ -38,6 +39,21 @@ Rectangle {
     // Text from the network: shown plain, on one line, and unable to reorder what is around it.
     function clean(text) {
         return String(text || "").replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, " ")
+    }
+
+    // Of a file that was picked, as the adapter opens it.
+    function path(url) {
+        const path = decodeURIComponent(String(url).replace(/^file:\/\//, ""))
+        // On Windows a drive comes first.
+        return path.replace(/^\/([A-Za-z]:)/, "$1")
+    }
+
+    // The shortest that Logos Chat takes, since whoever has the file can try as many as they like.
+    readonly property int shortestPassphrase: 12
+
+    // What the computers of an identity are told apart by.
+    function code(id) {
+        return clean(id).slice(0, 8).toUpperCase().replace(/^(.{4})/, "$1 ")
     }
 
     function ask(method, args, done) {
@@ -155,7 +171,67 @@ Rectangle {
         color: Theme.palette.textSecondary
     }
 
-    // One of our identities: its name and address, and how to be rid of it.
+    component Passphrase: LogosTextField {
+        echoMode: TextInput.Password
+    }
+
+    // A computer that runs an identity, and how to take it off.
+    component Computer: ColumnLayout {
+        id: computer
+        required property var modelData
+        required property string address
+        objectName: "computer"
+        Layout.fillWidth: true
+        spacing: Theme.spacing.small
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spacing.medium
+            LogosText {
+                objectName: "computerName"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: root.code(computer.modelData.id) + (computer.modelData.here ? "  This computer" : "")
+            }
+            LogosButton {
+                objectName: "removeComputer"
+                visible: !computer.modelData.here && !sure.visible
+                text: "Remove…"
+                enabled: !root.busy
+                onClicked: sure.visible = true
+            }
+        }
+        ColumnLayout {
+            id: sure
+            visible: false
+            Layout.fillWidth: true
+            spacing: Theme.spacing.small
+            Note {
+                text: "The people you write with stop hearing from it within about ten minutes, and it gets no new messages after that. "
+                      + "Until then, what you write may fail, and you can send it again. "
+                      + "It keeps what it has, this identity's key too. So if somebody took it who can open your files, "
+                      + "make a new identity and tell people about it."
+            }
+            RowLayout {
+                spacing: Theme.spacing.small
+                LogosButton {
+                    objectName: "removeComputerForGood"
+                    text: "Remove this computer"
+                    enabled: !root.busy
+                    onClicked: {
+                        sure.visible = false
+                        root.act("remove_device", [computer.address, computer.modelData.id])
+                    }
+                }
+                LogosButton {
+                    objectName: "keepComputer"
+                    text: "Keep it"
+                    onClicked: sure.visible = false
+                }
+            }
+        }
+    }
+
+    // One of our identities: its name and address, the computers it is on, and how to be rid of it.
     component Identity: LogosFormLayout {
         id: identity
         required property var who
@@ -168,6 +244,13 @@ Rectangle {
                 text: "Remove…"
                 enabled: !root.busy
                 onClicked: removing.visible = true
+            },
+            LogosButton {
+                objectName: "backUp"
+                visible: !!identity.who && !identity.who.error && !identity.who.temporary && !backup.visible
+                text: "Save a backup…"
+                enabled: !root.busy
+                onClicked: backup.open()
             },
             LogosButton {
                 objectName: "setName"
@@ -212,14 +295,133 @@ Rectangle {
                 textItem.wrapMode: TextEdit.WrapAnywhere
             }
         }
+        LogosNotice {
+            objectName: "removedHere"
+            Layout.fillWidth: true
+            shown: !!identity.who && !!identity.who.removed
+            title: "This computer was removed from this identity"
+            message: "You did that on another computer. The chats can still be read here, but you can't write in them."
+            actions: [
+                LogosButton {
+                    objectName: "rejoin"
+                    text: "Use it here again"
+                    enabled: !root.busy
+                    onClicked: root.act("rejoin", [identity.who.address])
+                }
+            ]
+        }
+        LogosFormField {
+            objectName: "computers"
+            visible: !!identity.who && identity.who.computers.length > 1
+            label: "Computers"
+            help: "All that use this identity. To tell them apart, look here on each of them: it says which code is its own."
+            ColumnLayout {
+                spacing: Theme.spacing.small
+                Repeater {
+                    model: identity.who ? identity.who.computers : []
+                    Computer { address: identity.who ? identity.who.address : "" }
+                }
+            }
+        }
+        ColumnLayout {
+            id: backup
+            objectName: "backup"
+            // What the adapter was last asked to save, and where.
+            property string asked: ""
+            readonly property bool done: asked !== "" && !!root.settings && root.settings.backed_up === asked
+            // It stays so when something else is asked for.
+            property bool saved: false
+
+            function open() {
+                passphrase.text = ""
+                again.text = ""
+                asked = ""
+                saved = false
+                visible = true
+            }
+
+            onDoneChanged: if (done) { saved = true; passphrase.text = ""; again.text = "" }
+            visible: false
+            spacing: Theme.spacing.small
+            Note {
+                objectName: "backupSaved"
+                visible: backup.saved
+                text: "Saved as " + root.clean(backup.asked) + ".\n\nTo use this identity on another computer, or after you lost this one, copy "
+                      + "the file there and choose “Use a backup…” in these settings. Keep the passphrase somewhere else than the file."
+            }
+            Note {
+                visible: !backup.saved
+                text: "A backup is one file with this identity and the messages of its chats. With it you can use the identity on another "
+                      + "computer too, or get it back after losing this one. Whoever has the file and its passphrase can read it all and "
+                      + "write as you. Nobody can help you if you forget the passphrase."
+            }
+            LogosFormField {
+                visible: !backup.saved
+                label: "Passphrase"
+                help: "At least " + root.shortestPassphrase + " characters. Several words in a row are good."
+                Passphrase {
+                    id: passphrase
+                    objectName: "passphrase"
+                }
+            }
+            LogosFormField {
+                visible: !backup.saved
+                label: "Passphrase again"
+                error: again.text !== "" && !passphrase.text.startsWith(again.text) ? "This isn't the same" : ""
+                Passphrase {
+                    id: again
+                    objectName: "passphraseAgain"
+                }
+            }
+            RowLayout {
+                spacing: Theme.spacing.small
+                LogosButton {
+                    objectName: "saveBackup"
+                    visible: !backup.saved
+                    text: "Choose where to save it…"
+                    variant: LogosButton.Variant.Primary
+                    enabled: !root.busy && passphrase.text.trim().length >= root.shortestPassphrase && passphrase.text === again.text
+                    onClicked: {
+                        const name = (identity.who.name || "Logos Chat").replace(/[^\p{L}\p{N} _-]/gu, "").trim() || "Logos Chat"
+                        place.selectedFile = place.currentFolder + "/" + encodeURIComponent(name + " " + Qt.formatDate(new Date(), "yyyy-MM-dd") + ".hcbackup")
+                        place.open()
+                    }
+                }
+                LogosButton {
+                    objectName: "closeBackup"
+                    text: backup.saved ? "Done" : "Cancel"
+                    onClicked: {
+                        backup.open()
+                        backup.visible = false
+                    }
+                }
+            }
+            FileDialog {
+                id: place
+                objectName: "place"
+                title: "Save the backup"
+                fileMode: FileDialog.SaveFile
+                currentFolder: StandardPaths.writableLocation(StandardPaths.DocumentsLocation)
+                nameFilters: ["Backups (*.hcbackup)"]
+                defaultSuffix: "hcbackup"
+                onAccepted: backup.save(selectedFile)
+            }
+
+            function save(file) {
+                asked = root.path(file)
+                root.act("save_backup", [identity.who.address, asked, passphrase.text])
+            }
+        }
         ColumnLayout {
             id: removing
             objectName: "removing"
             visible: false
             spacing: Theme.spacing.small
             Note {
-                text: "Its key and its chats are erased from this computer, for good. Nobody is told, and it stays a member of its groups "
-                      + "unless you leave them first. Its address and name stay in Logos' directory."
+                text: identity.who && identity.who.computers.length > 1
+                    ? "Its key and its chats are erased from this computer. It goes on working on your other computers."
+                    : "Its key and its chats are erased from this computer, for good unless you have a backup. Nobody is told, and it stays a "
+                      + "member of its groups unless you leave them first. Its address and name stay in Logos' directory."
             }
             RowLayout {
                 spacing: Theme.spacing.small
@@ -309,12 +511,115 @@ Rectangle {
                     }
                 }
 
-                LogosButton {
-                    objectName: "newIdentity"
-                    visible: root.ready && !making.visible
-                    text: "New identity…"
-                    enabled: !root.busy
-                    onClicked: making.open()
+                RowLayout {
+                    visible: root.ready && !making.visible && !restoring.visible
+                    spacing: Theme.spacing.small
+                    LogosButton {
+                        objectName: "newIdentity"
+                        text: "New identity…"
+                        enabled: !root.busy
+                        onClicked: making.open()
+                    }
+                    LogosButton {
+                        objectName: "useBackup"
+                        text: "Use a backup…"
+                        enabled: !root.busy
+                        onClicked: restoring.open()
+                    }
+                }
+                LogosFormLayout {
+                    id: restoring
+                    objectName: "restoring"
+                    property string file: ""
+                    // Asked for, and no answer yet.
+                    property bool waiting: false
+
+                    function open() {
+                        key.text = ""
+                        file = ""
+                        waiting = false
+                        visible = true
+                    }
+
+                    visible: false
+                    Layout.fillWidth: true
+                    rightActions: [
+                        LogosButton {
+                            objectName: "cancelRestore"
+                            text: "Cancel"
+                            enabled: !root.busy
+                            onClicked: {
+                                restoring.open()
+                                restoring.visible = false
+                            }
+                        },
+                        LogosButton {
+                            objectName: "restore"
+                            text: "Use this backup"
+                            variant: LogosButton.Variant.Primary
+                            enabled: !root.busy && restoring.file !== "" && key.text !== ""
+                            onClicked: {
+                                restoring.waiting = true
+                                root.act("restore_backup", [restoring.file, key.text])
+                            }
+                        }
+                    ]
+
+                    Connections {
+                        target: root
+                        function onSettingsChanged() {
+                            if (!restoring.waiting || root.busy)
+                                return
+                            restoring.waiting = false
+                            // It stays open if it fails, with what was typed.
+                            if (!root.settings.error && !root.refused) {
+                                restoring.open()
+                                restoring.visible = false
+                            }
+                        }
+                    }
+
+                    Heading { text: "Use a backup" }
+                    LogosFormField {
+                        label: "File"
+                        RowLayout {
+                            spacing: Theme.spacing.small
+                            LogosButton {
+                                objectName: "chooseBackup"
+                                text: "Choose…"
+                                onClicked: source.open()
+                            }
+                            LogosText {
+                                objectName: "backupFile"
+                                Layout.fillWidth: true
+                                elide: Text.ElideMiddle
+                                text: root.clean(restoring.file.split("/").pop()) || "None yet"
+                            }
+                        }
+                    }
+                    LogosFormField {
+                        label: "Passphrase"
+                        help: "The one that was chosen when the backup was saved."
+                        Passphrase {
+                            id: key
+                            objectName: "backupPassphrase"
+                        }
+                    }
+                    Note {
+                        text: "The identity in it is then on this computer too, and goes on working where it already is. If the one you have "
+                              + "here never had a chat, it takes its place.\n\n"
+                              + "Your chats show what was written until the backup was made, and go on from when this computer is let in. "
+                              + "That happens by itself: in a few minutes if another computer of yours is running, or else within a quarter of an hour, "
+                              + "when other members are online. What is written in between doesn't show here."
+                    }
+                    FileDialog {
+                        id: source
+                        objectName: "source"
+                        title: "Choose the backup"
+                        currentFolder: StandardPaths.writableLocation(StandardPaths.DocumentsLocation)
+                        nameFilters: ["Backups (*.hcbackup)", "All files (*)"]
+                        onAccepted: restoring.file = root.path(selectedFile)
+                    }
                 }
                 LogosFormLayout {
                     id: making
@@ -691,6 +996,8 @@ Rectangle {
                           + "If somebody restarts Logos' own Chat app, what you send is lost until they write to you.\n\n"
                           + "Groups only work with people who use Hurdling Cats, not yet with Logos' own Chat app. Changes to a group "
                           + "take about two minutes.\n\n"
+                          + "On several computers, each has its own list of what you read, its own drafts and its own names for people. "
+                          + "“Delivered” only shows on the computer that you wrote on. How many computers you use is public.\n\n"
                           + "Pictures, files and voice messages only work with people who use Hurdling Cats too, in this version or a later one. "
                           + "At most 40 KB fits: a small picture, or 50 seconds of speech.\n\n"
                           + "Nobody is told whether you read their messages. Messages are kept on this computer without "

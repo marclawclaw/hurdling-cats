@@ -23,6 +23,8 @@ type Callback<T> = Box<dyn FnOnce(std::result::Result<T, LogosError>) + Send>;
 const QUICK: Duration = Duration::from_secs(10);
 /// For what waits for its registry or its network. Less than the hub's minute.
 const NETWORK: Duration = Duration::from_secs(50);
+/// For a backup, which takes the longer the more there is in it.
+const BACKUP: Duration = Duration::from_secs(600);
 
 fn ask<T: Send + 'static>(timeout: Duration, call: impl FnOnce(&Client, Callback<T>)) -> Result<T> {
     let (tell, answer) = sync_channel(1);
@@ -118,6 +120,7 @@ impl Chat for Module {
                 name: Some(a.display_name).filter(|n| !n.is_empty()),
                 primary: a.primary,
                 temporary: a.temporary,
+                removed: a.device_removed,
                 error: non_empty(a.error).map(|e| plain(&e)),
             })
             .collect())
@@ -129,6 +132,27 @@ impl Chat for Module {
 
     fn remove_account(&self, address: &str) -> Result<()> {
         verdict(ask(NETWORK, |c, f| c.remove_account_async_with_timeout(address, NETWORK, f))?).map(drop)
+    }
+
+    fn devices(&self, account: &str) -> Result<Vec<chat::Device>> {
+        let all = ask(QUICK, |c, f| c.list_devices_async_with_timeout(account, QUICK, f))?;
+        Ok(all.into_iter().map(|d| chat::Device { id: d.id, own: d.own }).collect())
+    }
+
+    fn remove_device(&self, account: &str, device: &str) -> Result<()> {
+        verdict(ask(NETWORK, |c, f| c.remove_device_async_with_timeout(account, device, NETWORK, f))?).map(drop)
+    }
+
+    fn rejoin(&self, account: &str) -> Result<()> {
+        verdict(ask(BACKUP, |c, f| c.rejoin_account_async_with_timeout(account, BACKUP, f))?).map(drop)
+    }
+
+    fn save_backup(&self, account: &str, path: &str, passphrase: &str) -> Result<()> {
+        verdict(ask(BACKUP, |c, f| c.save_backup_async_with_timeout(account, path, passphrase, BACKUP, f))?).map(drop)
+    }
+
+    fn restore_backup(&self, path: &str, passphrase: &str) -> Result<()> {
+        verdict(ask(BACKUP, |c, f| c.restore_backup_async_with_timeout(path, passphrase, BACKUP, f))?).map(drop)
     }
 
     fn display_name(&self, address: &str) -> Result<String> {
@@ -351,6 +375,7 @@ pub fn follow(adapter: Weak<OnceLock<Adapter>>) {
         (chat.on_conversation_deleted(), all),
         (chat.on_delivery_state_changed(), all),
         (chat.on_accounts_changed(), all),
+        (chat.on_devices_changed(), all),
         (chat.on_display_name_changed(), named),
     ] {
         listen(events, adapter.clone(), tell);

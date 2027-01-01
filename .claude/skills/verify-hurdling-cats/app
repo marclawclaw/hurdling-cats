@@ -50,6 +50,9 @@
                                 writes one: turned on its side, with a note of that, of the phone and of the place
                                 With 0 0 it is a file that is no picture
   app pick <name>               choose that file in the dialog for files that is open, by typing its path
+  app backup save <name>        with Logos Chat: save the backup under this name in Documents, in the dialog that is open
+  app backup choose <name>      choose it there
+  app backup carry <name> <run> copy it from that run's Documents to this one's, as on a USB stick
   app picture <user> <name> [text] [group]   with Matrix or Signal: they send that picture, with a text or without
                                 With Logos Chat and PEER=phi, <user> is peer
   app pictured <user> [text]    until they got one picture from alice, with this text. Puts it with the evidence, and
@@ -440,7 +443,7 @@ def start(what=""):
     root = tempfile.mkdtemp(prefix="hc-verify-", dir="/tmp")  # Short: sockets go in it.
     run = {"id": Path(root).name, "root": root, "port": port, "evidence": str(evidence), "server": f"http://127.0.0.1:{server_port}",
            "pids": {}, "feature": "", "shots": 0, "source": source()}
-    for d in ("home", "tmp", "x", "profile/modules", "profile/plugins"):
+    for d in ("home/Documents", "tmp", "x", "profile/modules", "profile/plugins"):
         Path(root, d).mkdir(parents=True, mode=0o700)
     fonts = Path(root, "home/.local/share/fonts")
     fonts.mkdir(parents=True)
@@ -814,15 +817,28 @@ def pictures(run):
     return Path(run["root"], "home/Pictures")
 
 
-def pick(run, name):
+def name_file(run, title, path):
     """The dialog is Qt's own, in a window that the inspector doesn't see."""
-    shown = lambda: "Choose a" in sh(str(BUILDS / "sway/bin/swaymsg"), "-t", "get_tree", env=environment(run))
+    shown = lambda: title in sh(str(BUILDS / "sway/bin/swaymsg"), "-t", "get_tree", env=environment(run))
     until("no dialog for files is open", shown, 10)
     time.sleep(0.5)
     key(run, "ctrl+l")
-    tool(run, "wtype", "-d", "25", "--", str(pictures(run) / name))
+    tool(run, "wtype", "-d", "25", "--", str(path))
     key(run, "Return")
     until("the dialog stays open", lambda: not shown(), 10)
+
+
+def pick(run, name):
+    name_file(run, "Choose a", pictures(run) / name)
+
+
+def backup(run, what, name, other=None):
+    place = Path(run["root"], "home/Documents", name)
+    if what == "carry":
+        there = json.loads((BASE / "runs" / f"{other}.json").read_text())
+        shutil.copyfile(Path(there["root"], "home/Documents", name), place)
+    else:
+        name_file(run, {"save": "Save the backup", "choose": "Choose the backup"}[what], place)
 
 
 def photo(run, name, width, height):
@@ -1655,6 +1671,7 @@ def main():
                 raise Failed("alice's read receipt is there")
         elif command == "photo": photo(run, *args)
         elif command == "pick": pick(run, *args)
+        elif command == "backup": backup(run, *args)
         elif command == "picture": picture(run, *args)
         elif command in ("speak", "listen", "hears", "paper", "saved"): result = globals()[command](run, *args) or ""
         elif command in ("file", "filed", "voice", "voiced"):

@@ -169,6 +169,22 @@ impl HurdlingCatsLogosModule for Logos {
         self.answer(SETTINGS, |a| a.remove_identity(&address))
     }
 
+    fn remove_device(&self, account: String, device: String) -> String {
+        self.answer(SETTINGS, |a| a.remove_device(&account, &device))
+    }
+
+    fn rejoin(&self, account: String) -> String {
+        self.answer(SETTINGS, |a| a.rejoin(&account))
+    }
+
+    fn save_backup(&self, account: String, path: String, passphrase: String) -> String {
+        self.answer(SETTINGS, |a| a.save_backup(&account, &path, &passphrase))
+    }
+
+    fn restore_backup(&self, path: String, passphrase: String) -> String {
+        self.answer(SETTINGS, |a| a.restore_backup(&path, &passphrase))
+    }
+
     fn hide(&self, on: bool) -> String {
         self.answer(SETTINGS, |a| a.hide(on))
     }
