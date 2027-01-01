@@ -21,6 +21,8 @@ Item {
     property int listPause: 300
     // Whether this app is the one Basecamp shows. The view keeps it current.
     property bool shown: true
+    // Whether the person has it in front of them: it is shown, and has the keyboard.
+    property bool watched: false
     // For "Today" and the times in the list. Moves when the day does.
     property double now: Date.now()
 
@@ -45,7 +47,7 @@ Item {
     property var expanded: ({})
 
     // Kept by the hub.
-    property var ui: ({ open: {}, closed: {}, tab: "chats", from: "", sendWith: "enter", markRead: true, previews: true })
+    property var ui: ({ open: {}, closed: {}, tab: "chats", from: "", sendWith: "enter", markRead: true, previews: true, alerts: "name" })
     property bool _uiLoaded: false
 
     // The open chat, as a place, or null.
@@ -68,6 +70,7 @@ Item {
     property var drafts: ({})
     property var outbox: ({})
     readonly property alias pictures: loadedPictures
+    readonly property alias alerts: desktopAlerts
     // The message whose picture is shown large, as {place, message}, or null.
     property var viewing: null
     // Where the key is that they are encrypted with: "keyring" or "file". "opening" until the hub has read what was
@@ -88,6 +91,8 @@ Item {
     signal noticed(string text)
     // The composer of the open chat should have the keyboard.
     signal writing()
+    // The chats should be in front, not the settings.
+    signal called()
     // The drafts from before quitting are there.
     signal draftsLoaded()
 
@@ -123,6 +128,7 @@ Item {
     }
 
     Pictures { id: loadedPictures; store: store }
+    Alerts { id: desktopAlerts; store: store }
     MessageSearch {
         id: messageSearch
         store: store
@@ -203,6 +209,7 @@ Item {
         gone.forEach(function (start) {
             if (selectedKey.indexOf(start) === 0)
                 open(null)
+            alerts.forget(start)
         })
         if (gone.length) {
             forgetGone.accounts = forgetGone.accounts.concat(gone)
@@ -255,6 +262,8 @@ Item {
                         verified = Logic.verified(got.people)
                     }
                     _reindex()
+                    if (got.conversations)
+                        alerts.look()
                     _nameNew()
                     Object.keys(_changes).forEach(function (k) { _settle(k, ["rename", "set_inviters"]) })
                     done()
@@ -637,6 +646,7 @@ Item {
             unseen()
             refreshAll()
         }
+        watched = true
         _seen = time
         if (!Logic.sameDay(now, time)) {
             now = time
@@ -653,6 +663,7 @@ Item {
 
     // The app is hidden, or another one has the keyboard.
     function unseen() {
+        watched = false
         main.unseen()
         thread.unseen()
         // Basecamp may be about to quit.
@@ -1304,6 +1315,8 @@ Item {
                 var place = null
                 try { place = JSON.parse(data[0]) } catch (e) { return }
                 store.refreshPlace(place)
+            } else if (event === "notification_clicked") {
+                store.alerts.clicked(data[0])
             }
         }
 
@@ -1315,9 +1328,10 @@ Item {
     Component.onCompleted: {
         if (!bridge)
             return
-        ;["adapters_changed", "conversations_changed", "changed"].forEach(function (e) {
+        ;["adapters_changed", "conversations_changed", "changed", "notification_clicked"].forEach(function (e) {
             bridge.onModuleEvent(hubModule, e)
         })
+        alerts.start()
         refreshAll()
         _loadKept()
     }

@@ -51,6 +51,7 @@ Leave out how it is built. Never weaken a journey to make it pass: a journey tha
 - [Pictures in Signal](./signal-pictures.md): receiving and sending, with a friend and in a group.
 - [Pictures in Logos Chat](./logos-pictures.md): sending and receiving, in pieces that fit the mixnet, and after a restart.
 - [Unread chats](./unread.md): when the mark comes and goes, being away, marking by hand, what the other side is told.
+- [Notifications](./notifications.md): while the app is closed into the tray, a click that opens the chat, taken away when read, what they show, the number on the icon.
 - [Search](./search.md): finding a message by its words, old ones and in Matrix, going to it, no match, what a search doesn't mark as read.
 - [Spaces and threads](./spaces-and-threads.md): the Spaces tab, a channel, a thread and an answer in it.
 - [After a restart](./restart.md): chats, history and sending after quitting, and bringing back an account that isn't running.
