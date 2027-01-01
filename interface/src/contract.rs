@@ -36,7 +36,7 @@ pub trait Provider: Send + Sync {
     fn spaces(&self, account: &str) -> Result<Vec<Space>>;
     /// The conversation's messages that have threads, the latest active first, at most `MAX_THREADS`.
     fn threads(&self, account: &str, conversation: &str) -> Result<Vec<Message>>;
-    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>>;
+    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Member>>;
     /// The newest `limit` messages, or the newest that come before the message `before`.
     fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window>;
     /// `Send` answers with the new message's key, which is in the next window, and `Thread` with the
@@ -59,8 +59,17 @@ pub trait Provider: Send + Sync {
     fn invite_link(&self, account: &str, conversation: &str) -> Result<InviteLink>;
     /// Also how a `Joinable` conversation is joined.
     fn accept_invite(&self, account: &str, conversation: &str) -> Result<()>;
-    /// Also how an invite is declined.
+    /// Also how an invite is declined, and how what is kept of an `Ended` conversation is deleted. What it does to any other
+    /// is `Conversation::leaving`.
     fn leave(&self, account: &str, conversation: &str) -> Result<()>;
+    /// Changes how a group is run, which may take a minute too. `NotPossible` unless `Conversation::can` or the member's `can`
+    /// offers it, `NotFound` for somebody who isn't a member, and `Invalid` for a blank name. Success means that the protocol
+    /// took it: `changed` follows once it shows. Asking for what is so already succeeds.
+    fn manage(&self, account: &str, conversation: &str, _change: Change) -> Result<()> {
+        // `NotFound` if there is no such conversation.
+        self.members(account, conversation)?;
+        Err(Error::new(Code::NotPossible, "not possible here"))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +150,85 @@ pub struct Conversation {
     pub preview: Option<String>,
     /// How we may invite people here.
     pub invites: Invites,
+    // The next three came after 0.4.0: an adapter that leaves them out offers nothing new.
+    /// What we may change about this group now. What we may do with each member is in `Member::can`.
+    #[serde(default)]
+    pub can: Vec<GroupCan>,
+    /// Who may invite people. `None` where the protocol has no such rule, or one that is neither of the two.
+    #[serde(default)]
+    pub inviters: Option<Inviters>,
+    #[serde(default)]
+    pub leaving: Leaving,
+}
+
+/// What `leave` does to a conversation that isn't an invitation and hasn't ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Leaving {
+    /// Nothing: it is `NotPossible`.
+    None,
+    /// We are out of it, and it is gone from here.
+    #[default]
+    Gone,
+    /// We are out of it, and it stays as `Ended`, to be read until `leave` is called again.
+    Kept,
+    /// Only what is kept here is deleted. Nobody is told.
+    Forgotten,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupCan {
+    Rename,
+    /// Choose between `Inviters`.
+    SetInviters,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Inviters {
+    Everyone,
+    Admins,
+}
+
+/// Somebody in a conversation. Reads as a `Sender` too, which is what adapters answered at 0.4.0.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    /// As in `Sender`, like the next two.
+    pub address: String,
+    pub name: Option<String>,
+    pub me: bool,
+    #[serde(default)]
+    pub role: Role,
+    /// What we may do with them now. Nothing with ourselves: that is `leave`.
+    #[serde(default)]
+    pub can: Vec<MemberCan>,
+}
+
+/// Where the protocol has no roles, and where its rules fit neither, everybody is a `Member`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    #[default]
+    Member,
+    /// May change who is an admin, and whatever else the protocol lets admins do.
+    Admin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemberCan {
+    /// Be given the role that they don't have.
+    SetRole,
+    /// Be put out of the group.
+    Remove,
+}
+
+impl From<Sender> for Member {
+    /// One without a role, with whom nothing can be done.
+    fn from(s: Sender) -> Self {
+        Member { address: s.address, name: s.name, me: s.me, role: Role::Member, can: Vec::new() }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,6 +314,16 @@ pub enum Action {
     Thread {
         key: String,
     },
+}
+
+/// What `manage` changes, for everybody in the group.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Change {
+    Rename { name: String },
+    SetInviters { who: Inviters },
+    SetRole { address: String, role: Role },
+    Remove { address: String },
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

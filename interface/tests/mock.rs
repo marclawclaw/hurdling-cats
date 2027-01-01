@@ -141,3 +141,61 @@ fn people_can_be_invited_to_a_group_later() {
     let group = mock.conversations(ACCOUNT).unwrap().into_iter().find(|c| c.id == one).unwrap();
     assert_eq!((group.name.as_str(), group.kind), ("Vet visits", Kind::Group));
 }
+
+fn conversation(mock: &Mock, id: &str) -> Conversation {
+    mock.conversations(ACCOUNT).unwrap().into_iter().find(|c| c.id == id).unwrap()
+}
+
+/// Everybody's name, with a star for an admin.
+fn roles(mock: &Mock, id: &str) -> Vec<String> {
+    let star = |m: &Member| if m.role == Role::Admin { "*" } else { "" };
+    mock.members(ACCOUNT, id).unwrap().iter().map(|m| format!("{}{}", m.name.as_deref().unwrap_or(&m.address), star(m))).collect()
+}
+
+fn last(mock: &Mock, id: &str) -> Body {
+    all(mock, id).pop().unwrap().body
+}
+
+#[test]
+fn whoever_runs_a_group_changes_it_and_others_cannot() {
+    let mock = Mock::default();
+    let alice = || "@alice:mock".to_owned();
+    let manage = |id: &str, change| mock.manage(ACCOUNT, id, change);
+    assert_eq!(roles(&mock, "group"), ["Me*", "Alice", "Bob"]);
+    manage("group", Change::SetRole { address: alice(), role: Role::Admin }).unwrap();
+    assert_eq!(roles(&mock, "group"), ["Me*", "Alice*", "Bob"]);
+    assert_eq!(last(&mock, "group"), Body::Notice("You made Alice an admin".into()));
+    manage("group", Change::Remove { address: alice() }).unwrap();
+    assert_eq!(roles(&mock, "group"), ["Me*", "Bob"]);
+    assert_eq!(manage("group", Change::Remove { address: alice() }).unwrap_err().code, Code::NotFound);
+    manage("group", Change::Rename { name: " Cat keepers ".into() }).unwrap();
+    assert_eq!(conversation(&mock, "group").name, "Cat keepers");
+
+    // Bob runs this one.
+    assert_eq!(roles(&mock, "street"), ["Me", "Bob*"]);
+    assert_eq!(manage("street", Change::Rename { name: "x".into() }).unwrap_err().code, Code::NotPossible);
+    assert!(mock.members(ACCOUNT, "street").unwrap().iter().all(|m| m.can.is_empty()));
+}
+
+#[test]
+fn a_group_that_is_left_or_closed_to_us_can_be_read_and_not_written_in() {
+    let mock = Mock::default();
+    let thread = all(&mock, "group").iter().find(|m| m.can.contains(&hurdling_cats_interface::Can::Thread)).unwrap().key.clone();
+    let thread = mock.act(ACCOUNT, "group", Action::Thread { key: thread }).unwrap().unwrap();
+    mock.leave(ACCOUNT, "group").unwrap();
+    mock.expel(ACCOUNT, "street").unwrap();
+    for (id, why) in [("group", "You left this group."), ("street", "You were removed from this group.")] {
+        let c = conversation(&mock, id);
+        assert_eq!((c.state, c.can, c.invites), (ConversationState::Ended(why.into()), vec![], Invites::None));
+        assert!(!all(&mock, id).is_empty());
+        assert!(mock.members(ACCOUNT, id).unwrap().iter().all(|m| !m.me));
+    }
+    assert_eq!(last(&mock, "street"), Body::Notice("Bob removed you".into()));
+    for id in ["group", &thread, "street"] {
+        let action = Action::Send { text: "hi".into(), reply_to: None, request: id.into() };
+        assert_eq!(mock.act(ACCOUNT, id, action).unwrap_err().code, Code::NotPossible, "{id}");
+        assert_eq!(mock.receive(ACCOUNT, id, "@bob:mock", "hi").unwrap_err().code, Code::NotPossible, "{id}");
+    }
+    mock.leave(ACCOUNT, "group").unwrap();
+    assert!(mock.conversations(ACCOUNT).unwrap().iter().all(|c| c.id != "group"));
+}

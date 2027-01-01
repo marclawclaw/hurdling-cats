@@ -15,6 +15,7 @@ module chat_provider {
   method invite_link(account: tstr, conversation: tstr) -> tstr
   method accept_invite(account: tstr, conversation: tstr) -> tstr
   method leave(account: tstr, conversation: tstr) -> tstr
+  method manage(account: tstr, conversation: tstr, change_json: tstr) -> tstr
   event accounts_changed()
   event conversations_changed(account: tstr)
   event changed(account: tstr, conversation: tstr)

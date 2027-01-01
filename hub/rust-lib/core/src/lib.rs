@@ -9,7 +9,7 @@ mod store;
 
 use hurdling_cats_interface::contract::*;
 use hurdling_cats_interface::hub::*;
-use hurdling_cats_interface::{Message, Older, Sender, Window, check};
+use hurdling_cats_interface::{Message, Older, Window, check};
 use link::{Link, View};
 use std::any::Any;
 use std::collections::{BTreeMap, HashSet};
@@ -256,7 +256,7 @@ impl Hub {
         Ok(all.into_iter().filter(|m| m.thread.is_some()).take(MAX_THREADS).collect())
     }
 
-    pub fn members(&self, place: &Place) -> Result<Vec<Sender>> {
+    pub fn members(&self, place: &Place) -> Result<Vec<Member>> {
         self.link(&place.module)?.call(|p| p.members(&place.account, &place.conversation))
     }
 
@@ -337,6 +337,10 @@ impl Hub {
 
     pub fn leave(&self, place: &Place) -> Result<()> {
         self.link(&place.module)?.call(|p| p.leave(&place.account, &place.conversation))
+    }
+
+    pub fn manage(&self, place: &Place, change: Change) -> Result<()> {
+        self.link(&place.module)?.call(|p| p.manage(&place.account, &place.conversation, change))
     }
 
     pub fn set_mark(&self, at: &Place, mark: Mark) -> Result<()> {

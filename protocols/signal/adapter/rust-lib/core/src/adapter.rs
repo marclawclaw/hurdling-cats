@@ -337,7 +337,7 @@ impl Provider for Adapter {
         self.session(account)?.state(conversation).map(|_| vec![])
     }
 
-    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
+    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Member>> {
         self.session(account)?.members(conversation)
     }
 

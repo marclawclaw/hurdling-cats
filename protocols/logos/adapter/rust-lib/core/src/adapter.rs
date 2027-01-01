@@ -520,6 +520,9 @@ impl State {
             activity_ms,
             preview,
             invites: if t.group() && !ended { Invites::Addresses } else { Invites::None },
+            can: vec![],
+            inviters: None,
+            leaving: Leaving::Forgotten,
         }
     }
 
@@ -1070,9 +1073,9 @@ impl Provider for Adapter {
         self.inner.lock().conv(account, conversation).map(|_| vec![])
     }
 
-    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
+    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Member>> {
         let s = self.inner.lock();
-        Ok(members(&s, &s.conv(account, conversation)?))
+        Ok(members(&s, &s.conv(account, conversation)?).into_iter().map(Member::from).collect())
     }
 
     fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window> {

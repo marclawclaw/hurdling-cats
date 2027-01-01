@@ -647,8 +647,8 @@ impl Provider for Adapter {
         self.with_chat(account, conversation, |_, _| vec![])
     }
 
-    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
-        self.with_chat(account, conversation, |chat, me| vec![me.clone(), chat.them(conversation)])
+    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Member>> {
+        self.with_chat(account, conversation, |chat, me| vec![me.clone().into(), chat.them(conversation).into()])
     }
 
     fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window> {
