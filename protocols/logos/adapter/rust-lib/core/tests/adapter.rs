@@ -3,7 +3,7 @@
 use base64::prelude::{Engine, BASE64_STANDARD};
 use hurdling_cats_interface::contract::*;
 use hurdling_cats_interface::{conformance, Body, Can, Older, Sent};
-use hurdling_cats_logos::chat::{self, Account as Ours, Chat, Conversation as Convo, Fail, Message, Out, Progress, Reaction, Typed};
+use hurdling_cats_logos::chat::{self, Account as Ours, Chat, Conversation as Convo, Device, Fail, Message, Out, Progress, Reaction, Typed};
 use hurdling_cats_logos::{Adapter, Events, Hiding, Waits};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -27,6 +27,12 @@ struct Held {
     convs: Vec<(Convo, Vec<Message>)>,
     /// Besides the primary one.
     accounts: Vec<Ours>,
+    /// The computers of the primary one.
+    devices: Vec<Device>,
+    /// Another computer took this one off the primary one.
+    removed: bool,
+    /// The files and passphrases of backups that were saved.
+    backups: Vec<(String, String)>,
     /// By group, and of one that isn't here there are two: ourselves and Eve, who is still joining.
     rosters: HashMap<String, Vec<chat::Member>>,
     /// Changes to groups that were taken and aren't made yet.
@@ -217,8 +223,9 @@ impl Chat for Fake {
         Ok(chat::Status { delivery_state: state.into(), detail: held.why.clone(), anonymity: held.anonymity.clone() })
     }
     fn accounts(&self) -> chat::Result<Vec<Ours>> {
-        let mut all = vec![Ours { address: ME.into(), primary: true, ..Default::default() }];
-        all.extend(self.held.lock().unwrap().accounts.clone());
+        let held = self.held.lock().unwrap();
+        let mut all = vec![Ours { address: ME.into(), primary: true, removed: held.removed, ..Default::default() }];
+        all.extend(held.accounts.clone());
         Ok(all)
     }
     fn create_account(&self, name: &str, temporary: bool) -> chat::Result<()> {
@@ -233,6 +240,33 @@ impl Chat for Fake {
         let mut held = self.held.lock().unwrap();
         held.accounts.retain(|a| a.address != address);
         held.convs.retain(|(c, _)| c.account != address);
+        Ok(())
+    }
+    fn devices(&self, account: &str) -> chat::Result<Vec<Device>> {
+        Ok(if account == ME { self.held.lock().unwrap().devices.clone() } else { Vec::new() })
+    }
+    fn remove_device(&self, _: &str, device: &str) -> chat::Result<()> {
+        self.held.lock().unwrap().devices.retain(|d| d.id != device);
+        Ok(())
+    }
+    fn rejoin(&self, _: &str) -> chat::Result<()> {
+        self.held.lock().unwrap().removed = false;
+        Ok(())
+    }
+    fn save_backup(&self, _: &str, path: &str, passphrase: &str) -> chat::Result<()> {
+        if self.refuse.load(Ordering::Relaxed) {
+            return Err(Fail::Refused("the disk is full".into()));
+        }
+        self.held.lock().unwrap().backups.push((path.into(), passphrase.into()));
+        Ok(())
+    }
+    fn restore_backup(&self, path: &str, passphrase: &str) -> chat::Result<()> {
+        let mut held = self.held.lock().unwrap();
+        if !held.backups.contains(&(path.into(), passphrase.into())) {
+            return Err(Fail::Refused("the passphrase is wrong, or this file is not a backup".into()));
+        }
+        held.accounts.push(Ours { address: ALT.into(), ..Default::default() });
+        held.convs.push((Convo { id: "restored".into(), account: ALT.into(), group: true, history_only: true, ..Default::default() }, vec![]));
         Ok(())
     }
     fn display_name(&self, address: &str) -> chat::Result<String> {
@@ -862,7 +896,7 @@ fn starts_again_soon_when_chat_module_was_not_ready() {
 #[test]
 fn what_the_settings_app_can_do() {
     let fake = fake();
-    fake.add("over", Convo { group: true, history_only: true, ..Default::default() });
+    fake.add("over", Convo { group: true, out: Some(Out::Removed), ..Default::default() });
     let (a, _) = open(&fake, &dir("settings"));
     a.set_name(ME, " Fry ").unwrap();
     until("named", || a.settings().identities[0].name.as_deref() == Some("Fry"));
@@ -880,6 +914,57 @@ fn what_the_settings_app_can_do() {
     a.delete_ended().unwrap();
     until("deleted", || a.settings().ended == 0 && !a.settings().busy);
     assert_eq!(a.conversations(ME).unwrap().len() as u32, live);
+}
+
+#[test]
+fn an_identity_runs_on_several_computers() {
+    let fake = fake();
+    let device = |id: &str, own| Device { id: id.into(), own };
+    fake.held.lock().unwrap().devices = vec![device("desk", true), device("lap", false)];
+    let (a, _) = open(&fake, &dir("computers"));
+    let computers = || a.settings().identities[0].computers.iter().map(|c| (c.id.clone(), c.here)).collect::<Vec<_>>();
+    until("both", || computers() == [("desk".into(), true), ("lap".into(), false)]);
+
+    assert_eq!(a.remove_device(ME, "desk").unwrap_err().code, Code::NotPossible);
+    assert_eq!(a.remove_device(ME, "phone").unwrap_err().code, Code::NotFound);
+    a.remove_device(ME, "lap").unwrap();
+    until("one", || computers() == [("desk".into(), true)]);
+
+    assert_eq!(a.rejoin(ME).unwrap_err().code, Code::NotPossible);
+    fake.held.lock().unwrap().removed = true;
+    a.changed(None);
+    until("removed", || a.settings().identities[0].removed);
+    assert!(matches!(&a.accounts().unwrap()[0].state, AccountState::Attention(why) if why.contains("removed from this identity")));
+    let refused = a.act(ME, DIRECT, say(&a, "hi", "r")).unwrap_err();
+    assert!(refused.message.contains("removed from this identity"), "{refused:?}");
+    a.rejoin(ME).unwrap();
+    until("back", || !a.settings().identities[0].removed);
+}
+
+#[test]
+fn a_backup_says_where_it_is_and_brings_its_groups_back() {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir("backup"));
+    until("listed", || !a.settings().identities.is_empty());
+    let settled = || until("settled", || !a.settings().busy);
+
+    fake.refuse.store(true, Ordering::Relaxed);
+    a.save_backup(ME, "/b", "correct horse").unwrap();
+    until("refused", || a.settings().error.is_some_and(|e| e.contains("full")));
+    assert_eq!(a.settings().backed_up, None);
+    fake.refuse.store(false, Ordering::Relaxed);
+    a.save_backup(ME, "/b", "correct horse").unwrap();
+    until("saved", || a.settings().backed_up.as_deref() == Some("/b"));
+    settled();
+
+    a.restore_backup("/b", "wrong").unwrap();
+    until("refused", || a.settings().error.is_some_and(|e| e.contains("passphrase")));
+    assert_eq!(a.settings().backed_up, None, "something else was asked for");
+    let ended = a.settings().ended;
+    a.restore_backup("/b", "correct horse").unwrap();
+    until("here", || a.settings().identities.len() == 2);
+    settled();
+    assert_eq!(a.settings().ended, ended, "the group goes on, so it isn't offered for deletion");
 }
 
 #[test]

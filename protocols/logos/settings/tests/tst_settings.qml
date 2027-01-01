@@ -49,11 +49,12 @@ TestCase {
     function none(more) {
         return Object.assign({ identities: [], preset: null, presets: ["logos.dev", "logos.test"], running: false,
                                connection: { type: "attention", value: "stopped" }, hide: false, hiding: { type: "off" },
-                               busy: false, error: null, in_hub: false, ended: 0 }, more)
+                               busy: false, error: null, in_hub: false, ended: 0, backed_up: null }, more)
     }
 
     function identity(address, more) {
-        return Object.assign({ address: address, name: null, primary: false, temporary: false, error: null }, more)
+        return Object.assign({ address: address, name: null, primary: false, temporary: false, removed: false, error: null,
+                               computers: [{ id: "3f2a91bc00", here: true }] }, more)
     }
 
     function me(name) { return identity("ab12", { name: name || null, primary: true }) }
@@ -191,6 +192,77 @@ TestCase {
         compare(bridge.calls.length, 0)
         press("removeForGood")
         compare(bridge.calls, [["remove_identity", "ef56"]])
+    }
+
+    function test_a_backup_is_saved_under_a_passphrase_typed_twice() {
+        start(some({ identities: [me("Fry")] }))
+        press("backUp")
+        verify(!shown("saveBackup").enabled)
+        shown("passphrase").text = "too short"
+        shown("passphraseAgain").text = "too short"
+        verify(!shown("saveBackup").enabled)
+        shown("passphrase").text = "correct horse battery"
+        verify(!shown("saveBackup").enabled)
+        shown("passphraseAgain").text = "correct horse battery"
+        verify(shown("saveBackup").enabled)
+        shown("backup").save("file:///home/fry/My%20files/Fry.hcbackup")
+        const file = "/home/fry/My files/Fry.hcbackup"
+        compare(bridge.calls.pop(), ["save_backup", "ab12", file, "correct horse battery"])
+        // It stays open if it fails, with what was typed.
+        bridge.now(some({ identities: [me("Fry")], error: "The file exists already." }))
+        verify(!shown("backupSaved"))
+        compare(shown("passphrase").text, "correct horse battery")
+        bridge.now(some({ identities: [me("Fry")], backed_up: file }))
+        verify(shown("backupSaved").text.startsWith("Saved as " + file))
+        verify(!shown("passphrase"))
+        press("closeBackup")
+        press("backUp")
+        compare(shown("passphrase").text, "")
+        verify(!shown("backupSaved"))
+    }
+
+    function test_a_backup_is_used() {
+        start(some())
+        press("useBackup")
+        verify(!shown("newIdentity"))
+        verify(!shown("restore").enabled)
+        shown("restoring").file = "/home/fry/Fry.hcbackup"
+        compare(shown("backupFile").text, "Fry.hcbackup")
+        shown("backupPassphrase").text = "wrong"
+        // The adapter is at it before it answers.
+        bridge.settings = some({ busy: true })
+        press("restore")
+        compare(bridge.calls.pop(), ["restore_backup", "/home/fry/Fry.hcbackup", "wrong"])
+        bridge.now(some({ error: "The passphrase is wrong." }))
+        compare(shown("backupPassphrase").text, "wrong")
+        shown("backupPassphrase").text = "correct horse battery"
+        bridge.settings = some({ busy: true })
+        press("restore")
+        bridge.now(some({ identities: [identity("cd34", { primary: true })] }))
+        verify(!shown("restoring"))
+        compare(shown("address").text, "cd34")
+    }
+
+    function test_another_computer_is_removed_after_asking_twice() {
+        const two = [{ id: "3f2a91bc00", here: false }, { id: "77aa000100", here: true }]
+        start(some())
+        verify(!shown("computers"), "with one there is nothing to say")
+        bridge.now(some({ identities: [identity("ab12", { primary: true, computers: two })] }))
+        compare(shown("computerName").text, "3F2A 91BC")
+        press("removeComputer")
+        press("keepComputer")
+        press("removeComputer")
+        compare(bridge.calls.length, 0)
+        press("removeComputerForGood")
+        compare(bridge.calls, [["remove_device", "ab12", "3f2a91bc00"]])
+    }
+
+    function test_a_computer_that_was_removed_says_so_and_comes_back() {
+        start(some())
+        verify(!shown("rejoin"))
+        bridge.now(some({ identities: [identity("ab12", { primary: true, removed: true, computers: [{ id: "77aa", here: false }] })] }))
+        press("rejoin")
+        compare(bridge.calls.pop(), ["rejoin", "ab12"])
     }
 
     function test_an_identity_that_did_not_start_can_be_tried_again() {
