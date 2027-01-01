@@ -584,6 +584,7 @@ impl Provider for Adapter {
             new_groups: Invites::Addresses,
             temporary: false,
             sends_images: true,
+            max_file: 0,
             run: String::new(),
         };
         Ok(match &self.inner.state.lock().unwrap().phase {

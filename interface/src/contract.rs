@@ -25,7 +25,7 @@ pub const MAX_WINDOW: u32 = 200;
 
 pub const MAX_THREADS: usize = 50;
 
-/// The largest file, in bytes, that `image` answers and `Send` takes.
+/// The largest file, in bytes, that `image` answers and `Send` and `SendFile` take.
 pub const MAX_IMAGE: usize = 10 << 20;
 
 /// One protocol. Implemented by adapters, by the mock, and by the hub's calls to another module.
@@ -44,8 +44,8 @@ pub trait Provider: Send + Sync {
     fn members(&self, account: &str, conversation: &str) -> Result<Vec<Member>>;
     /// The newest `limit` messages, or the newest that come before the message `before`.
     fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window>;
-    /// The file of a message's picture in base64, in whatever format it was sent. `NotPossible` unless the message is
-    /// `Body::Media` with an `image`, and where the file is larger than `MAX_IMAGE`.
+    /// A message's file in base64, as it was sent. `NotPossible` unless the message is `Body::Media` with an `image` or a
+    /// `file`, and where it is larger than `MAX_IMAGE`.
     fn image(&self, _account: &str, _conversation: &str, _key: &str) -> Result<String> {
         Err(Error::new(Code::NotPossible, "no pictures here"))
     }
@@ -112,6 +112,9 @@ pub struct Account {
     pub temporary: bool,
     /// Whether `Send` takes an image. Where it doesn't, one with an image is `NotPossible`.
     pub sends_images: bool,
+    /// The largest file that `SendFile` takes, in bytes. 0 where it is `NotPossible`.
+    #[serde(default)]
+    pub max_file: u32,
     /// Names the time for which the account remembers `Send` requests, for `Send` to be meant for it: made by `new_run` when
     /// the adapter starts or the account is opened, whenever what it remembers begins anew. Empty while nothing can be sent.
     pub run: String,
@@ -185,7 +188,8 @@ pub struct Conversation {
     /// once it shows. If it never does, it leaves it too, and a notice in the conversation says that it didn't work.
     #[serde(default)]
     pub changing: Vec<Change>,
-    /// The app at the other end shows nothing but text, so `Send` takes no image here, whatever `Account::sends_images` says.
+    /// The app at the other end shows nothing but text, so `Send` takes no image here and `SendFile` is `NotPossible`,
+    /// whatever the account says.
     #[serde(default)]
     pub text_only: bool,
 }
@@ -317,6 +321,15 @@ pub enum Action {
         run: String,
         image: Option<NewImage>,
     },
+    /// Sends a file or a recording, as `Send` does a picture. What they have in common means the same.
+    SendFile {
+        /// Written with it, or empty.
+        text: String,
+        reply_to: Option<String>,
+        request: String,
+        run: String,
+        file: NewFile,
+    },
     /// Sends again a message whose state is `Failed { retry: true }`.
     Retry {
         key: String,
@@ -367,6 +380,17 @@ pub struct NewImage {
     pub mime: String,
     pub width: u32,
     pub height: u32,
+    /// The file, in base64.
+    pub data: String,
+}
+
+/// Any file to send, as it is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewFile {
+    pub name: String,
+    pub mime: String,
+    /// Set for a voice message, which is Opus in Ogg.
+    pub duration_ms: Option<u32>,
     /// The file, in base64.
     pub data: String,
 }
@@ -428,11 +452,13 @@ pub fn new_run() -> String {
 }
 
 impl Action {
-    /// Refuses a `Send` that is meant for another run. To be asked before anything else of the action can fail: only
+    /// Refuses a `Send` or `SendFile` that is meant for another run. To be asked before anything else of the action can fail: only
     /// `Unavailable` leaves open whether that other run has sent it.
     pub fn meant_for(&self, here: &str) -> Result<()> {
         match self {
-            Action::Send { run, .. } if run != here => Err(Error::new(Code::Unavailable, "The protocol has restarted since.")),
+            Action::Send { run, .. } | Action::SendFile { run, .. } if run != here => {
+                Err(Error::new(Code::Unavailable, "The protocol has restarted since."))
+            }
             _ => Ok(()),
         }
     }

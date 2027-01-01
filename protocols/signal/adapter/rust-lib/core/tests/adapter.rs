@@ -1039,7 +1039,7 @@ fn pictures_from_others() {
     w.arrive(BOB, t, DataMessage { attachments: vec![w.server.photo("cat.jpg", b"a cat")], ..text("look") });
     let key = w.newest_photo(&bob);
     let image = Some(Size { width: 4, height: 3 });
-    assert_eq!(w.message(&bob, &key).body, Body::Media { kind: "image".into(), name: "cat.jpg".into(), caption: None, image });
+    assert_eq!(w.message(&bob, &key).body, Body::Media { kind: "image".into(), name: "cat.jpg".into(), caption: None, image, file: None });
     assert_eq!(w.texts(&bob), ["look", "<image cat.jpg>"]);
     assert_eq!(code(&w, &w.window(&bob)[0].key), Code::NotPossible);
     assert_eq!(code(&w, &format!("{bob}.1")), Code::NotFound);
@@ -1298,7 +1298,7 @@ fn what_the_last_version_kept_still_shows() {
     w.start();
     until("open", || w.online());
     let key = w.window(&bob)[0].key.clone();
-    assert_eq!(w.message(&bob, &key).body, Body::Media { kind: "image".into(), name: "cat.png".into(), caption: None, image: None });
+    assert_eq!(w.message(&bob, &key).body, Body::Media { kind: "image".into(), name: "cat.png".into(), caption: None, image: None, file: None });
     assert_eq!(w.image(&bob, &key).unwrap_err().code, Code::NotPossible);
     w.arrive(BOB, t + 1, DataMessage { attachments: vec![w.server.photo("new.jpg", b"a cat")], ..Default::default() });
     assert_eq!(w.image(&bob, &w.newest_photo(&bob)).unwrap(), b"a cat");

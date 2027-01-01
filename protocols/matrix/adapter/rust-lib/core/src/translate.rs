@@ -166,6 +166,7 @@ pub(crate) fn body(content: &TimelineItemContent) -> (Body, bool) {
                     name: name.into(),
                     caption: caption.filter(|c| !c.trim().is_empty()).map(Into::into),
                     image: picture(content).map(|p| p.1),
+                    file: None,
                 };
                 let body = match m.msgtype() {
                     MessageType::Text(t) => Body::Text { plain: t.body.clone(), html: t.formatted.as_ref().map(|f| f.body.clone()) },
@@ -184,7 +185,7 @@ pub(crate) fn body(content: &TimelineItemContent) -> (Body, bool) {
             MsgLikeKind::Redacted => Body::Deleted,
             MsgLikeKind::UnableToDecrypt(_) => Body::Locked,
             MsgLikeKind::Sticker(s) => {
-                Body::Media { kind: "sticker".into(), name: s.content().body.clone(), caption: None, image: picture(content).map(|p| p.1) }
+                Body::Media { kind: "sticker".into(), name: s.content().body.clone(), caption: None, image: picture(content).map(|p| p.1), file: None }
             }
             MsgLikeKind::Poll(_) => unsupported("a poll"),
             MsgLikeKind::LiveLocation(_) => unsupported("a live location"),

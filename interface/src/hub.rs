@@ -15,6 +15,13 @@
 //! - `threads(place)`: as in the contract
 //! - `image(place, key)`: the message's picture as a data URL, in a format and size that Basecamp shows
 //! - `open_image(path)`: `contract::NewImage`, made from a file that the person picked, for the `image` of a `Send`
+//! - `open_file(path, most)`: `contract::NewFile`, for a `SendFile`, if the file has no more than `most` bytes
+//! - `save_file(place, key, path)`: `null`. Writes a message's `file` there, over what is there
+//! - `record(most)`: `null`. Starts to record from the microphone what fits in `most` bytes. Stops by itself when `sound` isn't
+//!   asked for a few seconds. `recorded(most)`: `contract::NewFile`, the end of it. `discard_recording()`: `null`
+//! - `play(place, key)`, `play_file(data)`: `null`. Starts to play a recording, in place of what plays: a message's, or one in
+//!   base64. `stop_playing()`: `null`
+//! - `sound()`: `Sound`, what the microphone and the speakers do now
 //! - `set_mark(place, mark)`: `null`. In a direct chat it marks the person: every chat with them on that
 //!   account has the same mark, and the name is also in `people`
 //! - `set_space_mark(module, account, space, mark)`: `null`
@@ -99,6 +106,29 @@ pub struct Kept {
     /// What was last given to `set_kept`, or empty.
     pub text: String,
     pub key_in: KeyIn,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sound {
+    pub recording: Option<Recording>,
+    pub playing: Option<Playing>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recording {
+    pub ms: u32,
+    /// How long it can get.
+    pub most_ms: u32,
+    /// How loud it is now, from 0 to 100.
+    pub level: u8,
+    /// Nothing more is recorded: it has reached its length.
+    pub full: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Playing {
+    pub ms: u32,
+    pub of_ms: u32,
 }
 
 /// Where the key is that `Kept` is encrypted with.

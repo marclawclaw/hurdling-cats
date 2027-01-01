@@ -6,6 +6,8 @@ Avatar 1.0 Avatar.qml
 Store 1.0 Store.qml
 Pictures 1.0 Pictures.qml
 Picture 1.0 Picture.qml
+FileCard 1.0 FileCard.qml
+Sounds 1.0 Sounds.qml
 PictureView 1.0 PictureView.qml
 Timeline 1.0 Timeline.qml
 MessageSearch 1.0 MessageSearch.qml

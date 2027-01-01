@@ -319,7 +319,7 @@ impl Reading<'_> {
         }
         if let Some(s) = &m.sticker {
             let name = s.emoji.clone().unwrap_or("Sticker".into());
-            return Some((vec![Body::Media { kind: "sticker".into(), name, caption: None, image: None }.into()], true));
+            return Some((vec![Body::Media { kind: "sticker".into(), name, caption: None, image: None, file: None }.into()], true));
         }
         if !m.contact.is_empty() {
             return other("a shared contact");
@@ -410,7 +410,7 @@ fn media(a: &AttachmentPointer, picture: bool) -> Body {
         _ => "File".into(),
     });
     let image = picture.then(|| Size { width: a.width(), height: a.height() });
-    Body::Media { kind: kind.into(), name, caption: None, image }
+    Body::Media { kind: kind.into(), name, caption: None, image, file: None }
 }
 
 fn conversation(c: &ConversationIdentifier) -> Option<String> {

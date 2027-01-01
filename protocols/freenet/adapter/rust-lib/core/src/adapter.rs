@@ -387,6 +387,7 @@ impl<N: Node> Provider for Adapter<N> {
             new_groups: Invites::Link,
             temporary: false,
             sends_images: false,
+            max_file: 0,
             run: self.inner.run.clone(),
         };
         Ok(vec![match &*self.inner.phase.lock().unwrap() {
@@ -524,6 +525,7 @@ impl<N: Node> Provider for Adapter<N> {
         let target = |row: Option<Row>| row.map(|r| r.river).ok_or_else(|| not_found("message"));
         let some_text = |text: &str| if text.trim().is_empty() { Err(invalid("There is nothing to send.")) } else { Ok(()) };
         match action {
+            Action::SendFile { .. } => Err(impossible("River has no files.")),
             Action::Send { image: Some(_), .. } => Err(impossible("River has no pictures.")),
             Action::Send { text, reply_to, request, image: None, .. } => {
                 some_text(&text)?;

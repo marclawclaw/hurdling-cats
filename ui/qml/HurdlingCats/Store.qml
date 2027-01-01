@@ -68,6 +68,9 @@ Item {
     property var drafts: ({})
     property var outbox: ({})
     readonly property alias pictures: loadedPictures
+    readonly property alias sounds: allSounds
+    // The message whose file is being saved, as {place, message}, or null.
+    property var saving: null
     // The message whose picture is shown large, as {place, message}, or null.
     property var viewing: null
     // Where the key is that they are encrypted with: "keyring" or "file". "opening" until the hub has read what was
@@ -123,6 +126,7 @@ Item {
     }
 
     Pictures { id: loadedPictures; store: store }
+    Sounds { id: allSounds; store: store }
     MessageSearch {
         id: messageSearch
         store: store
@@ -443,7 +447,7 @@ Item {
         })
     }
 
-    // Null takes it away. A picture that wasn't kept is there as `lost`, its name.
+    // Null takes it away. A picture or file that wasn't kept is there as `lost`, its name.
     function setDraft(k, draft) {
         if (draft)
             drafts[k] = Object.assign({ chat: selectedKey }, draft)
@@ -744,11 +748,11 @@ Item {
         })
     }
 
-    // `image` is what the hub made of a picked file, or null.
-    function send(timeline, text, replyTo, image) {
+    // `attached` is what the hub made of a picked file or a recording, or null.
+    function send(timeline, text, replyTo, attached) {
         var entry = {
             request: Date.now().toString(36) + "-" + (++_requests) + "-" + Math.random().toString(36).slice(2, 8),
-            place: timeline.place, text: text, replyTo: replyTo || null, image: image || null,
+            place: timeline.place, text: text, replyTo: replyTo || null, attached: attached || null,
             // The chat it belongs to, and the message its thread hangs from.
             chat: selectedKey, parent: timeline === thread ? threadParent : null,
             state: "sending", note: "", attempts: 0, due: 0, key: null,
@@ -797,8 +801,11 @@ Item {
         if (entry.run === "")
             entry.run = runOf(entry.place)
         _outboxTouched()
-        var action = { type: "send", text: entry.text, reply_to: entry.replyTo, request: entry.request, run: entry.run || "",
-                       image: entry.image || null }
+        var action = { type: "send", text: entry.text, reply_to: entry.replyTo, request: entry.request, run: entry.run || "" }
+        if (entry.attached && !Logic.isPicture(entry.attached))
+            Object.assign(action, { type: "send_file", file: entry.attached })
+        else
+            action.image = entry.attached || null
         call("act", [JSON.stringify(entry.place), JSON.stringify(action)], function (r) {
             if (r.ok !== undefined) {
                 entry.state = "sent"
@@ -832,6 +839,15 @@ Item {
             }
             _outboxTouched()
             showRows()
+        })
+    }
+
+    function save(of, path) {
+        callSlow("save_file", [JSON.stringify(of.place), of.message.key, path], function (r) {
+            if (r.ok === undefined)
+                _failed("Couldn't save it", r.error)
+            else
+                noticed("Saved as " + Logic.clean(path.split("/").pop()) + ".")
         })
     }
 

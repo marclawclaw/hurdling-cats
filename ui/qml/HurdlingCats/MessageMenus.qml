@@ -85,6 +85,12 @@ Item {
             onTriggered: root.copy(Logic.said(root.message.body))
         }
         MenuEntry {
+            objectName: "menuSave"
+            offered: !!root.message && (Logic.hasPicture(root.message.body) || Logic.hasFile(root.message.body))
+            text: "Save as…"
+            onTriggered: root.store.saving = { place: root.timeline.place, message: root.message }
+        }
+        MenuEntry {
             objectName: "menuEdit"
             offered: root.may("edit") && root.message.body.type === "text"
             text: "Edit"
