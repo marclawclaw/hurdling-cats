@@ -524,6 +524,20 @@ fn spaces_keep_only_channels_that_are_listed() {
 }
 
 #[test]
+fn a_message_answers_its_picture_as_a_data_url() {
+    let s = Setup::connected();
+    let at = place(A, "group");
+    let image = NewImage { name: "a.txt".into(), mime: "image/png".into(), width: 1, height: 1, data: "bm8=".into() };
+    let sent = s.hub().act(&at, Action::Send { text: "".into(), reply_to: None, request: "broken".into(), image: Some(image) });
+    assert_eq!(s.hub().image(&at, &sent.unwrap().unwrap()).unwrap_err().code, Code::NotPossible);
+    let all = s.hub().window(&at, None, 200).unwrap().messages;
+    let cat = all.iter().find(|m| matches!(&m.body, Body::Media { name, .. } if name == "cat.png")).unwrap();
+    assert!(s.hub().image(&at, &cat.key).unwrap().starts_with("data:image/png;base64,"));
+    let text = all.iter().find(|m| matches!(m.body, Body::Text { .. })).unwrap();
+    assert_eq!(s.hub().image(&at, &text.key).unwrap_err().code, Code::NotPossible);
+}
+
+#[test]
 fn a_direct_chats_mark_belongs_to_the_person() {
     let mut s = Setup::connected();
     let find = |s: &Setup, id: &str| s.hub().conversations().into_iter().find(|l| l.place == place(A, id)).unwrap();

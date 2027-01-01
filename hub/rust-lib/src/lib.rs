@@ -30,6 +30,10 @@ pub trait HurdlingCatsModule: Send + Sync + 'static {
     fn members(&self, place: String) -> String;
     /// An empty `before` asks for the newest messages.
     fn window(&self, place: String, before: String, limit: i64) -> String;
+    /// A message's picture, as a data URL. Waits for the network, for up to a minute.
+    fn image(&self, place: String, key: String) -> String;
+    /// The picture in this file, as `act` sends one.
+    fn open_image(&self, path: String) -> String;
     fn act(&self, place: String, action: String) -> String;
     /// This and the next five wait for the network, for up to a minute.
     fn open_chat(&self, module: String, account: String, address: String) -> String;
@@ -127,6 +131,14 @@ impl HurdlingCatsModule for Module {
     fn window(&self, at: String, before: String, limit: i64) -> String {
         let before = Some(before.as_str()).filter(|b| !b.is_empty());
         self.answer(|h| h.window(&place(&at)?, before, limit))
+    }
+
+    fn image(&self, at: String, key: String) -> String {
+        self.answer(|h| h.image(&place(&at)?, &key))
+    }
+
+    fn open_image(&self, path: String) -> String {
+        self.answer(|h| h.open_image(&path))
     }
 
     fn act(&self, at: String, action: String) -> String {
