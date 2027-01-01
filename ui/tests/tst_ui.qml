@@ -100,12 +100,13 @@ TestCase {
     function test_every_kind_of_body_says_something() {
         const bodies = [{ type: "media", value: { kind: "video", name: "cat.mp4", caption: "jumps", image: null } },
                         { type: "media", value: { kind: "image", name: "3 of 5 parts arrived", caption: null, image: null } },
+                        { type: "media", value: { kind: "file", name: "6 of 8 parts arrived", caption: null, image: null, file: null } },
                         { type: "deleted" }, { type: "locked" }, { type: "unsupported", value: "a poll" }]
         bridge.history = { x: bodies.map((b, i) => Object.assign(bridge.message("m" + i, "", false), { body: b })) }
         open(0)
         const notes = () => all("bodyNote").filter(t => t.visible).map(t => t.text)
-        tryVerify(() => notes().length === 5)
-        for (const word of ["cat.mp4", "Picture not shown: 3 of 5", "deleted", "can't read", "a poll"])
+        tryVerify(() => notes().length === 6)
+        for (const word of ["cat.mp4", "Picture not shown: 3 of 5", "File not shown: 6 of 8", "deleted", "can't read", "a poll"])
             verify(notes().some(n => n.indexOf(word) >= 0), word)
         verify(all("text").some(t => t.visible && t.text === "jumps"))
     }

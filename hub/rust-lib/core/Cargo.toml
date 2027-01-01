@@ -19,6 +19,8 @@ ropus = "0.14"
 secret-service = { version = "6", default-features = false, features = ["rt-default", "crypto-rust"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
 
 # Without it, a minute of speech takes a minute in tests.
 [profile.dev.package.ropus]
@@ -26,3 +28,4 @@ opt-level = 3
 
 [dev-dependencies]
 hurdling-cats-interface = { path = "../interface", features = ["mock"] }
+zbus = { version = "6", default-features = false, features = ["p2p", "service"] }

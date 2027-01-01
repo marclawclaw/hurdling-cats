@@ -4,6 +4,7 @@ singleton Tints 1.0 Tints.qml
 Glyph 1.0 Glyph.qml
 Avatar 1.0 Avatar.qml
 Store 1.0 Store.qml
+Alerts 1.0 Alerts.qml
 Pictures 1.0 Pictures.qml
 Picture 1.0 Picture.qml
 FileCard 1.0 FileCard.qml

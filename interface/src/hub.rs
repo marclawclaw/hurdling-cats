@@ -34,8 +34,14 @@
 //! - `kept()`: `Kept`. `set_kept(text)`: `null`. What the UI keeps of what was written but not sent, at most `MAX_KEPT`
 //!   bytes, encrypted. One `set_kept` at a time. `Unavailable` while the system keyring hasn't answered, and `Failed`,
 //!   with a reason for the person, if nothing can be kept
+//! - `notify(place, title, text)`: `null`. Shows a notification of the desktop for a chat, in place of an earlier one for
+//!   it. What may be in it is the UI's to decide. `NotPossible`, with a reason for the person, if the desktop shows none
+//! - `withdraw(place)`: `null`. Takes the chat's notification away
+//! - `set_count(count)`: `null`. The number on Basecamp's icon, where the desktop shows one; 0 is none
+//! - `clear_notifications()`: `null`. Takes all away, and the number
 //!
-//! Events: `adapters_changed()`, `conversations_changed()` (spaces, marks and people too), `changed(place)`.
+//! Events: `adapters_changed()`, `conversations_changed()` (spaces, marks and people too), `changed(place)`,
+//! `notification_clicked(place)`: Basecamp's window is being brought to the front, and the chat is for the UI to open.
 
 use crate::contract::{Account, Conversation, Info, Space};
 use serde::{Deserialize, Serialize};

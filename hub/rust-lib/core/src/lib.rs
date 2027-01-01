@@ -4,6 +4,7 @@
 //! never waits for an adapter. Messages and members are asked for when the UI wants them. No lock is
 //! held while an adapter is asked.
 
+mod desktop;
 mod files;
 mod kept;
 mod link;
@@ -12,6 +13,7 @@ mod sound;
 mod store;
 mod voice;
 
+pub use desktop::{Desktop, bring_forward};
 pub use kept::{Key, Keyring, SystemKeyring};
 
 use hurdling_cats_interface::contract::*;
