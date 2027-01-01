@@ -45,15 +45,25 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
 
 ## Before you use Logos Chat
 
-- **After you restart, write first.** Chats with one person go on, but what they write before your next message
-  is lost, and they aren't told. The chat says so until you write.
-- **If only the other person restarted, what you send is lost without a warning** until they write again.
+- **Chats and groups go on after a restart**, with what was written meanwhile, as long as the network still has it:
+  its nodes keep messages for a limited time.
+- **If somebody restarts Logos' own Chat app, what you send is lost without a warning** until they write again.
 - **Groups only work with people who use Hurdling Cats.** Logos changed the group protocol after the release that its
   own Chat app uses. Somebody there joins your group, but neither side gets the other's messages. Chats with one
-  person work with everybody.
-- **Every restart ends your groups.** They turn read-only. Ask a member to invite you again.
-- "Handed to the network" doesn't mean it arrived. Logos Chat doesn't report failed sends either.
-- Message history is stored by Logos Chat itself, under a key derived from the file's path. Treat it as
+  person work with everybody, as plain text: their app can't show replies and reactions, so you aren't offered them.
+- Changes to a group take about two minutes. The app shows them as pending until they are there, and says so if one didn't
+  happen.
+- "Sent, arrival not confirmed" means that the network has it. "Delivered" comes when the other person's app confirms it: by itself
+  if they use Hurdling Cats, else once they write back. In a group it means that one member has it, not all.
+- "Send again" sends the same message, so nobody gets it twice, unless the app warns you that they may.
+- **You can have several identities**, each with its own address and chats. They share one connection to the network, so
+  whoever runs the computers you connect to can tell that they belong together.
+- **A throwaway identity is never saved**, and is erased when you close Basecamp. Nobody is told. Its address and name stay in
+  Logos' public directory, and the names you gave people stay on this computer.
+- **"Hide where you write from" hides your IP address when you send, and nothing else.** It uses Logos' mix network. Without a
+  free route, nothing is sent. Receiving, and looking people up, still show your IP address to others. You can't
+  start a chat with people on other apps while it is on, and it starts and stops when you restart Basecamp.
+- Message history and keys are stored by Logos Chat itself, under a key derived from the file's path. Treat them as
   unencrypted.
 - Both people must be on the same network. This app starts on `logos.dev`; the stock Chat app defaults to
   `logos.test`.
