@@ -17,7 +17,7 @@ A person makes a group in Hurdling Cats and invites somebody by address, in one 
 
 Preconditions:
 
-- A run with Logos Chat: `build logos`, then `start logos`. This needs the internet, as in [logos-chat](logos-chat.md).
+- A run with Logos Chat whose peer runs our chat module: `build logos`, then `PEER=phi` before `start logos`. Logos' released module, 0.4.1, speaks an older group protocol: its people join a group, but neither side gets the other's messages. This needs the internet, as in [logos-chat](logos-chat.md).
 - The peer is online: `app peer lacks "Hello group"`.
 
 - **Start the video.** `app film logos-groups`

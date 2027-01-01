@@ -1,8 +1,9 @@
-//! chat_module, through the client generated from its contract.
+//! phi_chat_module, our fork of Logos' chat_module, through the client generated from its contract. Called
+//! chat_module everywhere else here.
 //!
 //! Never the client's blocking calls: those wait on this process's main thread, which then takes no
-//! other call until chat_module has answered. Its `shutdown` is never called, because the stock Chat
-//! app shares it.
+//! other call until chat_module has answered. Its `shutdown` is never called, because another
+//! app may share it.
 
 use crate::modules;
 use hurdling_cats_logos::chat::{self, Chat, Fail, Result};
@@ -13,7 +14,7 @@ use std::sync::mpsc::sync_channel;
 use std::sync::{OnceLock, Weak};
 use std::time::Duration;
 
-type Client = crate::chat_module::ChatModuleClient;
+type Client = crate::phi_chat_module::PhiChatModuleClient;
 type Callback<T> = Box<dyn FnOnce(std::result::Result<T, LogosError>) + Send>;
 
 /// For what chat_module answers from memory.
@@ -23,7 +24,7 @@ const NETWORK: Duration = Duration::from_secs(50);
 
 fn ask<T: Send + 'static>(timeout: Duration, call: impl FnOnce(&Client, Callback<T>)) -> Result<T> {
     let (tell, answer) = sync_channel(1);
-    call(&modules().chat_module, Box::new(move |reply| drop(tell.try_send(reply))));
+    call(&modules().phi_chat_module, Box::new(move |reply| drop(tell.try_send(reply))));
     match answer.recv_timeout(timeout) {
         Ok(Ok(reply)) => Ok(reply),
         _ => Err(Fail::Unreachable),
@@ -50,7 +51,7 @@ pub struct Module;
 
 impl Chat for Module {
     fn init(&self, preset: &str) -> Result<()> {
-        let config = crate::chat_module::ChatConfig { delivery_preset: Some(preset.into()), log_level: None };
+        let config = crate::phi_chat_module::ChatConfig { delivery_preset: Some(preset.into()), log_level: None };
         verdict(ask(NETWORK, |c, f| c.init_async_with_timeout(&config, NETWORK, f))?).map(drop)
     }
 
@@ -147,7 +148,7 @@ fn listen(events: std::result::Result<EventSubscription, LogosError>, adapter: W
 
 /// What chat_module reports only says what to read again. It is read on a timer too.
 pub fn follow(adapter: Weak<OnceLock<Adapter>>) {
-    let mut chat = modules().chat_module;
+    let mut chat = modules().phi_chat_module;
     let one: Tell = |a, e| a.changed(e.get_str(0));
     let all: Tell = |a, _| a.changed(None);
     let named: Tell = |a, e| {

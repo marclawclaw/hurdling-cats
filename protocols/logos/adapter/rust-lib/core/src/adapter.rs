@@ -65,7 +65,7 @@ pub struct Settings {
     pub ended: u32,
     pub preset: Option<String>,
     pub presets: Vec<String>,
-    /// Whether chat_module has been started, by us or by the stock Chat app.
+    /// Whether chat_module has been started, by us or by another app.
     pub running: bool,
     pub connection: AccountState,
     pub busy: bool,

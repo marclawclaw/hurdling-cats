@@ -28,8 +28,8 @@ pin = "88fd48e985fb566b2dfd50b1a5b69b3264a7125e"
 build = "nix-flake"
 attr = "cli"
 
-[modules.chat_module]
-flake = "git+file:.?dir=protocols/logos/adapter#chat_module-lgx"
+[modules.phi_chat_module]
+flake = "git+file:.?dir=protocols/logos/adapter#phi_chat_module-lgx"
 role = "dependency"
 
 [modules.delivery_module]

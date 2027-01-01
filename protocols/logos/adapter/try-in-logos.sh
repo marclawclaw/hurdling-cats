@@ -3,7 +3,7 @@
 # chat_module, over a public Logos network with throwaway identities; then one restarts, and who is
 # refused. Needs LOGOSCTL and these .lgx files: HUB and TEST_UI (.#lgx and .#test-ui-lgx of hub/),
 # LOGOS and LOGOS_UI (the same of this flake), and CHAT, DELIVERY, RLN, RLN_LEZ and ALLOCATION (its
-# .#chat_module-lgx, .#delivery_module-lgx, .#rln_module-lgx, .#rln_lez_module-lgx and
+# .#phi_chat_module-lgx, .#delivery_module-lgx, .#rln_module-lgx, .#rln_lez_module-lgx and
 # .#membership_allocation_client_module-lgx). NETWORK is the preset, logos.dev unless set. GROUP=1
 # adds a group, which takes about three minutes more. KEEP=1 leaves the daemons' files behind.
 set -euo pipefail

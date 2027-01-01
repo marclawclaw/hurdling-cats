@@ -25,7 +25,7 @@ Not goals:
       |  merged chats                                             login, devices, keys
  hurdling_cats_module     the hub                                          |
       |  chat_provider: the shared contract                                | the adapter's own API
-      +-- hurdling_cats_logos_module    ->  chat_module                 <--+
+      +-- hurdling_cats_logos_module    ->  phi_chat_module             <--+
       +-- hurdling_cats_matrix_module   ->  matrix-rust-sdk             <--+
       +-- hurdling_cats_freenet_module  ->  freenet_node_module         <--+
       +-- hurdling_cats_ratspeak_module ->  ratspeak_node_module        <--+
@@ -159,7 +159,8 @@ list, and any of it across module boundaries.
 
 ### Logos Chat
 
-Wraps `chat_module` 0.4.1, the current release. The local clones are at 0.3.0, so refresh them first.
+Wraps `phi_chat_module`, [our fork](https://github.com/marclawclaw/logos-chat-module) of Logos' `chat_module`. Its README
+lists what differs. It is from upstream's development branch after 0.4.1.
 Thin translation, but these behaviours shape it:
 
 - **Restarts end conversations.** The account, address and history survive, but each `init` is a new
@@ -167,16 +168,18 @@ Thin translation, but these behaviours shape it:
   shown as one: writing after a restart starts the next. It isn't started before that, because the other person
   would see an empty chat from nobody. Until then they can't reach us, and a notice in the chat says so. Groups
   can't be taken up again from here. They end.
-- **`chat_module` is shared** with the stock Chat app if both are installed: same account, same
-  conversations. The adapter must never call `shutdown`, because that ends the installation for both.
+- **The account is our own**, in `phi_chat_module`'s folder, and not shared with the stock Chat app. The adapter
+  still never calls `shutdown`: another app may use the module.
 - **Sends can be lost silently** ([#124](https://github.com/logos-co/logos-chat-module/issues/124),
   [#98](https://github.com/logos-co/logos-chat-module/issues/98)). Report `handed_off`, not `sent`,
   until upstream reports failures. Draft PR #95 covers this.
+- **Groups don't work with Logos' released chat module, 0.4.1.** Our fork follows Logos' development version, whose
+  group protocol is newer. `tests/interop/run.py` in the fork checks it.
 - **Group adds are slow:** about two minutes to apply in GroupV3. Show them as pending.
 - **Text only.** No media, edits or reactions in the 0.4 API.
 - **Network.** `delivery_module` 0.4 needs its RLN modules installed on every network, and `logos.test`
   also needs an RLN membership. Develop on `logos.dev`, which runs without RLN.
-- **The next release breaks the API.** #126, merged after 0.4.1, is marked breaking. Pin exact versions.
+- **Pin exact commits** of the fork: upstream's API still changes.
 
 ### Matrix
 
@@ -346,5 +349,5 @@ Rust, like chat_module. The UI is QML with a C++ backend.
 - Users install adapters themselves, and each settings app connects its adapter to Hurdling Cats through
   an intent that the user confirms.
 - Name: Hurdling Cats.
-- Shares the stock Chat app's Logos account. No preference was given; it follows from using `chat_module`.
+- Has a Logos account of its own, which follows from using our fork of `chat_module`.
 - Licence: MIT or Apache-2.0, matching the other Logos modules.
