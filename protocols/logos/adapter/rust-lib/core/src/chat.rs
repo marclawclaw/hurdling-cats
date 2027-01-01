@@ -7,6 +7,9 @@ use hurdling_cats_interface::contract::{Change, Inviters};
 pub enum Fail {
     /// It answered no, and why.
     Refused(String),
+    /// Nothing was sent, and nothing will be in this conversation: an installation that its account
+    /// revoked is still in it, and could read along.
+    Revoked,
     /// No answer: what was asked may or may not have happened.
     Unreachable,
 }

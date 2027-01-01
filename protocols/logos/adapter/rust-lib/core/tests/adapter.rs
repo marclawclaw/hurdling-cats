@@ -79,6 +79,8 @@ struct Fake {
     slow_change: AtomicBool,
     /// Messages get to the network and no further: each is reported as failed.
     no_route: AtomicBool,
+    /// These conversations still have an installation in them that its account revoked.
+    revoked: Mutex<Vec<String>>,
     /// Whoever a chat is started with has an app that shows nothing but text.
     reads_text_only: AtomicBool,
 }
@@ -309,6 +311,9 @@ impl Chat for Fake {
         let ended = self.held.lock().unwrap().convs.iter().any(|(c, _)| c.id == id && c.history_only);
         if ended || self.refuse.load(Ordering::Relaxed) {
             return Err(Fail::Refused("no".into()));
+        }
+        if self.revoked.lock().unwrap().iter().any(|c| c == id) {
+            return Err(Fail::Revoked);
         }
         let silent = self.silent.swap(0, Ordering::Relaxed);
         if silent == 1 {
@@ -600,6 +605,35 @@ fn chat_module_restarting_alone_ends_no_chat_either() {
     }
     until("sent", || sent(&a, DIRECT, &key) == Sent::HandedOff);
     assert_eq!((shown(&a, DIRECT), fake.opened()), (vec!["before".into(), "hi".into()], 1));
+}
+
+/// As Logos' released app does at each start.
+#[test]
+fn a_new_session_is_started_when_the_other_side_revoked_its_old_app() {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir("revoked"));
+    fake.receive("direct", "before", fake.now());
+    a.changed(None);
+    until("before", || shown(&a, DIRECT) == ["before"]);
+    fake.revoked.lock().unwrap().push("direct".into());
+    let one = a.act(ME, DIRECT, say(&a, "one", "r1")).unwrap().unwrap();
+    let two = a.act(ME, DIRECT, say(&a, "two", "r2")).unwrap().unwrap();
+    until("sent", || sent(&a, DIRECT, &one) == Sent::HandedOff && sent(&a, DIRECT, &two) == Sent::HandedOff);
+    assert_eq!((fake.opened(), fake.texts("direct")), (1, vec!["before".to_string()]));
+    assert_eq!(shown(&a, DIRECT), ["before", "one", "two"]);
+}
+
+#[test]
+fn a_message_fails_while_a_revoked_app_is_in_the_group_or_in_a_session_just_started() {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir("revoked-still"));
+    *fake.revoked.lock().unwrap() = ["direct", "group"].iter().map(|c| c.to_string()).chain((0..9).map(|n| format!("new{n}"))).collect();
+    a.changed(None);
+    for (chat, opened) in [("group", 0), (DIRECT, 1)] {
+        let key = a.act(ME, chat, say(&a, "hi", chat)).unwrap().unwrap();
+        until("failed", || sent(&a, chat, &key) == Sent::Failed { retry: true });
+        assert_eq!(fake.opened(), opened);
+    }
 }
 
 #[test]

@@ -36,7 +36,10 @@ fn ask<T: Send + 'static>(timeout: Duration, call: impl FnOnce(&Client, Callback
 fn verdict(mut envelope: Value) -> Result<Value> {
     match envelope["success"].as_bool() {
         Some(true) => Ok(envelope["value"].take()),
-        _ => Err(Fail::Refused(plain(envelope["error"].as_str().unwrap_or("Logos Chat gave no reason")))),
+        _ => match envelope["error"].as_str() {
+            Some(why) if why.contains("was revoked by its account") => Err(Fail::Revoked),
+            why => Err(Fail::Refused(plain(why.unwrap_or("Logos Chat gave no reason")))),
+        },
     }
 }
 

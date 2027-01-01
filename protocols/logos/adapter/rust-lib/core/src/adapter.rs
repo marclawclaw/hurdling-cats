@@ -144,6 +144,8 @@ struct Session {
     heard: u64,
     /// When we started this one with somebody.
     opened: Option<Instant>,
+    /// It refuses what we send, see `Fail::Revoked`.
+    shut: bool,
 }
 
 /// A picture, or as much of it as came.
@@ -255,7 +257,7 @@ fn with(peer: &str) -> String {
 
 impl Session {
     fn live(&self) -> bool {
-        !self.info.history_only && self.info.out.is_none()
+        !self.info.history_only && self.info.out.is_none() && !self.shut
     }
 
     /// Takes a typed message that is new, or has changed.
@@ -557,9 +559,12 @@ pub struct Adapter {
 fn failed(fail: Fail) -> Error {
     match fail {
         Fail::Refused(why) => Error::new(Code::Failed, why),
+        Fail::Revoked => Error::new(Code::Failed, REVOKED),
         Fail::Unreachable => Error::new(Code::Unavailable, "Logos Chat did not answer"),
     }
 }
+
+const REVOKED: &str = "somebody's old chat app is still in this chat and could read along. Try again in a few minutes";
 
 fn why(fail: Fail) -> String {
     failed(fail).message
@@ -1553,12 +1558,23 @@ impl Inner {
             None => self.chat.send(&session, &text, answers.as_deref()),
             Some(pieces) => self.send_picture(&at, &session, &key, pieces, answers.as_deref()),
         };
+        let revoked = matches!(result, Err(Fail::Revoked));
+        let mut again = false;
         self.update(&[&at], |s| {
+            // The person has a newer installation, which another session reaches. One that was just
+            // started for this and is refused too would only be followed by the next.
+            if let (true, true, Some(c)) =
+                (revoked, opened.is_none(), s.sessions.get_mut(&session).filter(|c| c.info.peer.is_some() && !c.info.group))
+            {
+                c.shut = true;
+                again = true;
+            }
             let gone = s.talk(&at).is_none_or(|t| t.ended());
             let Some(o) = s.outbox.iter_mut().find(|o| o.key == key) else { return };
             match result {
                 Ok(()) => o.state = Out::Handed,
-                Err(Fail::Refused(_)) => o.state = Out::Failed { retry: !gone },
+                Err(Fail::Revoked) if again => o.session = None,
+                Err(Fail::Refused(_) | Fail::Revoked) => o.state = Out::Failed { retry: !gone },
                 // None of its pieces can show twice.
                 Err(Fail::Unreachable) if picture.is_some() => o.state = Out::Failed { retry: !gone },
                 // Its history will say.
@@ -1566,6 +1582,9 @@ impl Inner {
             }
         });
         self.sync(Some(&session), false);
+        if again {
+            self.send(&at);
+        }
     }
 
     /// Sends the pieces of a picture that this session doesn't have yet, and those that failed.
@@ -1590,7 +1609,7 @@ impl Inner {
                     }
                     Err(Fail::Unreachable) => return Err(Fail::Unreachable),
                     // Nobody could read it any more. Who has this piece drops the copy.
-                    Err(Fail::Refused(_)) => {}
+                    Err(Fail::Refused(_) | Fail::Revoked) => {}
                 }
             }
             self.chat.send_typed(session, pieces::TYPE, &BASE64_STANDARD.encode(piece), reply_to.filter(|_| i == 0))?;
@@ -1608,8 +1627,8 @@ impl Inner {
             let result = self.chat.resend(&session, id);
             self.lock().reported(&session, id);
             match result {
-                Err(Fail::Refused(why)) => Err((why, instead)),
-                _ => Ok(()),
+                Ok(()) | Err(Fail::Unreachable) => Ok(()),
+                Err(fail) => Err((why(fail), instead)),
             }
         });
         self.sync(Some(&session), false);
@@ -1641,7 +1660,8 @@ impl Inner {
         self.lock().reported(&session, &id);
         self.sync(Some(&session), false);
         self.update(&[&at], |s| {
-            if let Err(Fail::Refused(why)) = result {
+            if let Err(fail @ (Fail::Refused(_) | Fail::Revoked)) = result {
+                let why = why(fail);
                 let what = if on { "wasn't sent" } else { "wasn't taken back" };
                 s.tell(session, format!("unreacted-{id}"), format!("Your {emoji} {what}: {}.", why.trim_end_matches('.')));
             }
