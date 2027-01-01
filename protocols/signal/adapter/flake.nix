@@ -48,7 +48,8 @@
         sed -i '/^source = "git+https:..github.com.whisperfish.libsignal-service-rs?/d' Cargo.lock
       '';
     in {
-      packages = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ] (system:
+      # Reading another system here would mean building for it. The catalogue reads them all.
+      packages = nixpkgs.lib.genAttrs [ "x86_64-linux" ] (system:
         let adapter = build system { src = source system; configFile = ./metadata.json; flakeInputs = inputs; }; in
         adapter // {
           test-server-lgx = (build system { src = testSource system; configFile = ./metadata.json; flakeInputs = inputs; }).lgx;
