@@ -26,6 +26,9 @@ QtObject {
     readonly property url clock: Qt.resolvedUrl("../icons/clock.svg")
     readonly property url checks: Qt.resolvedUrl("../icons/checks.svg")
     readonly property url clip: Qt.resolvedUrl("../icons/clip.svg")
+    readonly property url mic: Qt.resolvedUrl("../icons/mic.svg")
+    readonly property url play: Qt.resolvedUrl("../icons/play.svg")
+    readonly property url stop: Qt.resolvedUrl("../icons/stop.svg")
     readonly property url lock: Qt.resolvedUrl("../icons/lock.svg")
     readonly property url verified: Qt.resolvedUrl("../icons/verified.svg")
 

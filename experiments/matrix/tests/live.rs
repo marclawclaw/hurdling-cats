@@ -688,7 +688,7 @@ fn image(d: &Device, chat: &str, key: &str) -> Vec<u8> {
 
 fn shows(m: &Message, name: &str, caption: Option<&str>) -> bool {
     let size = Some(Size { width: 4, height: 3 });
-    m.body == Body::Media { kind: "image".into(), name: name.into(), caption: caption.map(Into::into), image: size }
+    m.body == Body::Media { kind: "image".into(), name: name.into(), caption: caption.map(Into::into), image: size, file: None }
 }
 
 /// A group that both are in, with nothing in it that alice's other devices can't read.
@@ -896,7 +896,7 @@ fn pictures_as_other_apps_send_them() {
     until("the invite", || alice.conversation(&room));
     alice.adapter.accept_invite(&alice.me, &room).unwrap();
     let media = |kind: &str, name: &str, caption: Option<&str>, image| {
-        let body = Body::Media { kind: kind.into(), name: name.into(), caption: caption.map(Into::into), image };
+        let body = Body::Media { kind: kind.into(), name: name.into(), caption: caption.map(Into::into), image, file: None };
         alice.see(&room, name, |m| m.body == body).key
     };
     let (unsaid, said) = (Some(Size::default()), Some(Size { width: 4, height: 3 }));

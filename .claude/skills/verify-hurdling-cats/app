@@ -47,6 +47,15 @@
                                 With Logos Chat and PEER=phi, <user> is peer
   app pictured <user> [text]    until they got one picture from alice, with this text. Puts it with the evidence, and
                                 fails if it says anything of a camera or a place
+  app speak <text>              somebody at this computer says it into the microphone. Returns when it is said
+  app listen                    from now on, take down what comes out of the speakers, until the next `app hears`
+  app hears <text>              until that was said there, by a voice like `app speak`'s. Puts it with the evidence
+  app paper <name> <bytes>      a text file of that size, in Pictures at home
+  app saved <name>              until the file with this name is in Downloads, the same as in Pictures
+  app file peer <name> [text]   with Logos Chat and PEER=phi: the peer sends that file, with a text or without
+  app filed peer <name> [text]  until the peer got one file of that name from us, the same as in Pictures
+  app voice peer <text>         the peer sends a voice message that says this
+  app voiced peer <text>        until the peer got one from us that says this. Puts it with the evidence
   app matrix <user> <method> <path> [json]   any other request to the homeserver as one of them
   app peer say <text>           the peer writes to us in Logos Chat, in the last chat they have with us
   app peer write <text> [handle]  the peer starts a new chat with us; needs our address, so connect first. The
@@ -122,7 +131,9 @@ NETWORK = "logos.dev"
 BOOT_KEY, BOOT_ID = "3e6fd28987c2b18facafd2a81b973d4834c3313c93dcd1c02463ce349d8f843f", "16Uiu2HAmFpYD9dAW3AUx2ym8SxUgyQfERRGw2tVv7YDqKR5o9D9K"
 TOOLS = {"sway": "sway-unwrapped", "wtype": "wtype", "grim": "grim", "wf-recorder": "wf-recorder",
          "ffmpeg": "ffmpeg-headless^bin", "tuwunel": "matrix-tuwunel", "emoji": "noto-fonts-color-emoji",
-         "symbols": "unifont^out", "mako": "mako", "dbus": "dbus^out"}
+         "symbols": "unifont^out",
+         "pipewire": "pipewire^out", "wireplumber": "wireplumber^out", "espeak-ng": "espeak-ng^out",
+         "mako": "mako", "dbus": "dbus^out"}
 
 
 class Failed(Exception):
@@ -433,6 +444,7 @@ def start(what=""):
         spawn(run, "mouse", [sys.executable, "-I", __file__, "mouse", f"{root}/x/{run['display']}"])
         # Without a keyboard that stays, Qt would miss the first keys of each command.
         spawn(run, "keyboard", [exe("wtype"), "-s", "2000000000"])
+        sound_start(run)
         spawn(run, "homeserver", ["bash", str(REPO / "experiments/matrix/homeserver.sh"), "sleep", "infinity"], TUWUNEL=exe("tuwunel"), PORT=str(server_port),
               TUWUNEL_DB_POOL_WORKERS="8", TUWUNEL_DB_POOL_MAX_WORKERS="64")  # Else it takes a thousand threads.
         if os.environ.get("NOTIFY"):
@@ -700,7 +712,7 @@ def heard(run, user, text):
 
 # --- pictures in Logos Chat, written from LIP 243 and not from our adapter's code ---------------------
 
-PIECE = "application/x-hurdling-cats-image"
+PIECE, FILE_PIECE = "application/x-hurdling-cats-image", "application/x-hurdling-cats-file"
 
 
 def keccak256(data):
@@ -760,22 +772,22 @@ def fields(message):
     return out
 
 
-def joined(run):
-    """What is described and the file, for each whole picture that the peer got from us."""
+def joined(run, kind=PIECE):
+    """What is described and the file, for each whole picture, or file, that the peer got from us."""
     sets, out = {}, []
     for chat in ask_peer(run, "list_conversations"):
         after = 0
         while more := ask_peer(run, "get_typed_messages", chat["convo_id"], str(after)):
             after = more[-1]["seq"]
             for m in more:
-                if m["content_type"] == PIECE and not m["from_self"]:
+                if m["content_type"] == kind and not m["from_self"]:
                     piece = fields(base64.b64decode(m["payload_base64"]))
                     sets.setdefault((piece[1], piece[4]), {})[piece.get(3, 0)] = piece[7]
     for (digest, count), pieces in sets.items():
         whole = b"".join(pieces[i] for i in sorted(pieces))
         if len(pieces) == count:
             if keccak256(whole) != digest:
-                raise Failed("the pieces of a picture don't make what their hash says")
+                raise Failed("its pieces don't make what their hash says")
             about, file = whole.split(b"\n", 1)
             out.append((json.loads(about), file))
     return out
@@ -787,13 +799,13 @@ def pictures(run):
 
 def pick(run, name):
     """The dialog is Qt's own, in a window that the inspector doesn't see."""
-    windows = lambda: json.loads(sh(str(BUILDS / "sway/bin/swaymsg"), "-t", "get_tree", env=environment(run)))
-    until("no dialog for files is open", lambda: "Choose a picture" in json.dumps(windows()), 10)
+    shown = lambda: "Choose a picture" in sh(str(BUILDS / "sway/bin/swaymsg"), "-t", "get_tree", env=environment(run))
+    until("no dialog for files is open", shown, 10)
     time.sleep(0.5)
     key(run, "ctrl+l")
     tool(run, "wtype", "-d", "25", "--", str(pictures(run) / name))
     key(run, "Return")
-    until("the dialog stays open", lambda: "Choose a picture" not in json.dumps(windows()), 10)
+    until("the dialog stays open", lambda: not shown(), 10)
 
 
 def photo(run, name, width, height):
@@ -825,17 +837,21 @@ def media(run, user, path, body=None, kind=None):
         return r.read()
 
 
+def in_pieces(run, kind, about, file):
+    chat = max((c for c in ask_peer(run, "list_conversations") if not c["history_only"]), key=lambda c: c["last_activity_ms"])["convo_id"]
+    pieces = pieces_of(json.dumps(about | {"id": str(time.time_ns())}).encode() + b"\n" + file)
+    random.shuffle(pieces)  # The mixnet does that too.
+    for piece in pieces:
+        ask_peer(run, "send_typed_message", chat, "json:" + json.dumps({"content_type": kind, "payload_base64": base64.b64encode(piece).decode()}))
+    return f"{len(pieces)} pieces"
+
+
 def picture(run, user, name, text="", group=None):
     path = pictures(run) / name
     width, height = map(int, path.with_suffix(".size").read_text().split())
     if user == "peer":
-        about = {"name": name, "mime": "image/jpeg" if path.suffix == ".jpg" else "image/png", "width": width, "height": height, "caption": text, "id": str(time.time_ns())}
-        chat = max((c for c in ask_peer(run, "list_conversations") if not c["history_only"]), key=lambda c: c["last_activity_ms"])["convo_id"]
-        pieces = pieces_of(json.dumps(about).encode() + b"\n" + path.read_bytes())
-        random.shuffle(pieces)  # The mixnet does that too.
-        for piece in pieces:
-            ask_peer(run, "send_typed_message", chat, "json:" + json.dumps({"content_type": PIECE, "payload_base64": base64.b64encode(piece).decode()}))
-        return f"{len(pieces)} pieces"
+        about = {"name": name, "mime": "image/jpeg" if path.suffix == ".jpg" else "image/png", "width": width, "height": height, "caption": text}
+        return in_pieces(run, PIECE, about, path.read_bytes())
     if "signal" in run:
         return ask_phone(run, "picture", who=user, file=str(path), text=text or None, group=group, width=width, height=height)
     file, kind = path.read_bytes(), "image/jpeg" if path.suffix == ".jpg" else f"image/{path.suffix[1:]}"
@@ -868,6 +884,139 @@ def pictured(run, user, text=""):
     size = sh(str(BUILDS / "ffmpeg-bin/bin/ffprobe"), "-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", str(path))
     print(path)
     return f"{size}, {len(file) // 1024} KB, {path.name}"
+
+
+# --- files and voice messages ---------------------------------------------------------------------
+
+def paper(run, name, size):
+    path, line = pictures(run) / name, b"A cat sat on the roof and looked at the city.\n"
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes((line * (int(size) // len(line) + 1))[:int(size)])
+
+
+def saved(run, name):
+    path = Path(run["root"], "home/Downloads", name)
+    until(f"{name} isn't in Downloads", path.exists, 10)
+    if path.read_bytes() != (pictures(run) / name).read_bytes():
+        raise Failed(f"{name} is not what was sent")
+
+
+def got_file(run, test):
+    got = until("the peer got no such file", lambda: [g for g in joined(run, FILE_PIECE) if test(*g)], 60)
+    if len(got) > 1:
+        raise Failed(f"the peer got it {len(got)} times")
+    return got[0]
+
+
+def file(run, name, text=""):
+    return in_pieces(run, FILE_PIECE, {"name": name, "mime": "text/plain", "caption": text}, (pictures(run) / name).read_bytes())
+
+
+def filed(run, name, text=""):
+    about, got = got_file(run, lambda about, _: about["name"] == name and about.get("caption", "") == text and "duration_ms" not in about)
+    if got != (pictures(run) / name).read_bytes():
+        raise Failed(f"{name} is not what was sent")
+    return f"{about['mime']}, {len(got)} bytes, the same"
+
+
+def sound_start(run):
+    """A sound server with speakers that nobody hears and a microphone that hears what is played to `mic-in`."""
+    conf = Path(run["root"], "home/.config/pipewire/pipewire.conf.d/verify.conf")
+    conf.parent.mkdir(parents=True)
+    conf.write_text("""
+context.objects = [ { factory = adapter args = { factory.name = support.null-audio-sink node.name = speakers
+    media.class = Audio/Sink audio.position = [ FL FR ] priority.session = 2000 object.linger = true } } ]
+context.modules = [ { name = libpipewire-module-loopback args = { audio.position = [ MONO ]
+    capture.props = { node.name = mic-in media.class = Audio/Sink priority.session = 1 }
+    playback.props = { node.name = mic media.class = Audio/Source priority.session = 2000 } } } ]
+""")
+    Path(run["root"], "home/Downloads").mkdir()
+    at = Path(run["root"], "x")
+    spawn(run, "pipewire", [str(BUILDS / "pipewire/bin/pipewire")])
+    until("no sound server; see pipewire.log", (at / "pipewire-0").exists, 10)
+    spawn(run, "wireplumber", [str(BUILDS / "wireplumber/bin/wireplumber")])
+    spawn(run, "pipewire-pulse", [str(BUILDS / "pipewire/bin/pipewire-pulse")])
+    until("no sound server; see pipewire-pulse.log", (at / "pulse/native").exists, 10)
+
+
+def said(run, text):
+    """A voice that says it, as a WAV file."""
+    path = Path(run["root"], "tmp", f"said-{abs(hash(text))}-{time.time_ns()}.wav")
+    sh(str(BUILDS / "espeak-ng/bin/espeak-ng"), "-v", "en-gb", "-s", "150", "-w", str(path), text, env=environment(run))
+    return path
+
+
+def loudness(path):
+    """How loud a sound is, 50 times a second."""
+    import array
+    raw = subprocess.run([ffmpeg(), "-v", "error", "-i", str(path), "-ac", "1", "-ar", "8000", "-f", "s16le", "-"], check=True, capture_output=True).stdout
+    wave = array.array("h", raw)
+    return [sum(abs(v) for v in wave[i:i + 160]) for i in range(0, len(wave) - 159, 160)]
+
+
+def alike(part, whole):
+    """How much of `whole` follows `part`, wherever that begins: 1 is all of it."""
+    best, n = 0, len(part)
+    whole = whole + [0] * n
+    own = [v - sum(part) / n for v in part]
+    for at in range(len(whole) - n):
+        other = whole[at:at + n]
+        mean = sum(other) / n
+        other = [v - mean for v in other]
+        size = (sum(v * v for v in own) * sum(v * v for v in other)) ** 0.5
+        best = max(best, sum(a * b for a, b in zip(own, other)) / size if size else 0)
+    return best
+
+
+def says(run, sound, text, who):
+    like = alike(loudness(said(run, text)), loudness(sound))
+    # Another sentence reaches about 0.5.
+    if like < 0.85:
+        raise Failed(f"{who} got a sound that doesn't say that: alike by {like:.2f}. It is {sound}")
+    return f"alike by {like:.2f}, {sound.name}"
+
+
+def sound_file(run, name):
+    run |= {"shots": run["shots"] + 1}
+    save(run)
+    return Path(run["evidence"], f"{run['feature']}-{run['shots']:02}-{name}")
+
+
+def speak(run, text):
+    sh(str(BUILDS / "pipewire/bin/pw-play"), "--target", "mic-in", str(said(run, text)), env=environment(run))
+
+
+def listen(run):
+    path = sound_file(run, "speakers.wav")
+    spawn(run, "listener", [str(BUILDS / "pipewire/bin/pw-record"), "-P", "{ stream.capture.sink = true }", "--target", "speakers", str(path)])
+    run["heard"] = str(path)
+    save(run)
+    until("nothing takes down the speakers; see listener.log", lambda: path.exists() and path.stat().st_size > 8000, 10)
+
+
+def hears(run, text):
+    path, pid = Path(run["heard"]), run["pids"]["listener"]
+    time.sleep(len(loudness(said(run, text))) / 50 + 1)
+    os.kill(pid, signal.SIGINT)
+    until("the listener doesn't end", lambda: all(p != pid for p, _ in ours(run)), 10)
+    del run["pids"]["listener"]
+    save(run)
+    return says(run, path, text, "whoever sits here")
+
+
+def voice(run, text):
+    """Encoded by libopus with what ffmpeg chooses, and not as we do."""
+    path = said(run, text)
+    sh(ffmpeg(), "-v", "error", "-i", str(path), "-c:a", "libopus", "-b:a", "24k", "-ar", "48000", str(path.with_suffix(".ogg")))
+    about = {"name": "Voice message.ogg", "mime": "audio/ogg", "caption": "", "duration_ms": len(loudness(path)) * 20}
+    return in_pieces(run, FILE_PIECE, about, path.with_suffix(".ogg").read_bytes())
+
+
+def voiced(run, text):
+    about, got = got_file(run, lambda about, _: "duration_ms" in about)
+    path = sound_file(run, "peer-got.ogg")
+    path.write_bytes(got)
+    return f"{about['duration_ms'] / 1000:.1f} s, {len(got) / 1024:.1f} KB, " + says(run, path, text, "the peer")
 
 
 def has_read(run, user, text):
@@ -1448,6 +1597,11 @@ def main():
         elif command == "photo": photo(run, *args)
         elif command == "pick": pick(run, *args)
         elif command == "picture": picture(run, *args)
+        elif command in ("speak", "listen", "hears", "paper", "saved"): result = globals()[command](run, *args) or ""
+        elif command in ("file", "filed", "voice", "voiced"):
+            if args[:1] != ["peer"]:
+                raise Failed(f"only for the peer: app {command} peer ...")
+            result = globals()[command](run, *args[1:])
         elif command == "pictured": result = pictured(run, *args)
         elif command == "heard": result = heard(run, *args)
         elif command == "wait":

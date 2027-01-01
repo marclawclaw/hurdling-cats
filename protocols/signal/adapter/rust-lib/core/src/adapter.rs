@@ -337,6 +337,7 @@ impl Provider for Adapter {
             new_groups: Invites::None,
             temporary: false,
             sends_images: true,
+            max_file: 0,
             run: String::new(),
         };
         Ok(match &self.shared.state.lock().unwrap().phase {

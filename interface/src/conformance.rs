@@ -2,7 +2,7 @@
 //! into the one conversation the caller names, and makes a group that it leaves again. The conversations should be quiet while it runs.
 
 use crate::contract::*;
-use crate::{Body, Can, Message, Older, Sent, Window, check};
+use crate::{Body, Can, File, Message, Older, Sent, Window, check};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -42,6 +42,7 @@ pub fn sending(p: &dyn Provider, account: &str, conversation: &str) -> std::resu
         can_matches_act(p, account, conversation),
         thread(p, account, conversation),
         image(p, account, conversation),
+        file(p, account, conversation),
         group(p, account),
     ])
 }
@@ -150,12 +151,12 @@ pub fn threads(p: &dyn Provider) -> Check {
     Ok(())
 }
 
-/// The newest messages have a picture's file where they say so, and nowhere else.
+/// The newest messages have a file where they say so, and nowhere else.
 pub fn images(p: &dyn Provider) -> Check {
     for (a, c) in everything(p)? {
         for m in newest(p, &a, &c.id)?.messages {
             let at = format!("{a}/{}: image of {}", c.id, m.key);
-            if matches!(m.body, Body::Media { image: Some(_), .. }) {
+            if matches!(m.body, Body::Media { image: Some(_), .. } | Body::Media { file: Some(_), .. }) {
                 ensure!(!p.image(&a, &c.id, &m.key).context(&at)?.is_empty(), "{at}: an empty file");
             } else {
                 expect_code(p.image(&a, &c.id, &m.key), Code::NotPossible, &format!("{at}, which it doesn't have"))?;
@@ -453,6 +454,34 @@ pub fn image(p: &dyn Provider, account: &str, conversation: &str) -> Check {
             _ => false,
         });
         ensure!(text.is_empty() || said, "image: what was written with it is lost");
+    }
+    Ok(())
+}
+
+/// A file and a voice message come back as they were, with what was written with them, up to the largest that the account
+/// sends.
+pub fn file(p: &dyn Provider, account: &str, conversation: &str) -> Check {
+    let (a, c) = (account, conversation);
+    let most = p.accounts().context("accounts")?.iter().find(|x| x.id == a).map_or(0, |x| x.max_file);
+    // Three bytes are four letters in base64.
+    let send = |text: &str, threes: u32, duration_ms| {
+        let data = "AAAA".repeat(threes as usize);
+        let file = NewFile { name: "cats.bin".into(), mime: "application/octet-stream".into(), duration_ms, data };
+        Action::SendFile { text: text.into(), reply_to: None, request: unique(), run: run_of(p, a), file }
+    };
+    if most == 0 {
+        return expect_code(p.act(a, c, send("conformance: file", 1, None)), Code::NotPossible, "a file, which the account doesn't send");
+    }
+    expect_code(p.act(a, c, send("", most / 3 + 1, None)), Code::NotPossible, "a file that is too large")?;
+    for (text, threes, duration_ms) in [(String::new(), 1, None), (unique(), most / 3, Some(1500))] {
+        let action = send(&text, threes, duration_ms);
+        let Action::SendFile { file: NewFile { data, .. }, .. } = action.clone() else { unreachable!() };
+        send_and_read(p, a, c, action)?;
+        let shown = newest(p, a, c)?.messages.pop().ok_or("file: not shown")?;
+        let Body::Media { name, caption, file, .. } = shown.body else { return Err(format!("file: shown as {:?}", shown.body)) };
+        let wanted = (Some("cats.bin"), Some(text).filter(|t| !t.is_empty()), Some(File { bytes: threes * 3, duration_ms }));
+        ensure!((Some(name.as_str()), caption, file) == wanted, "file: something else is shown, {name}, {file:?}");
+        ensure!(p.image(a, c, &shown.key).context("file, just sent")? == data, "file: another file came back");
     }
     Ok(())
 }

@@ -78,6 +78,9 @@ pub enum Body {
         caption: Option<String>,
         /// Set where `contract::Provider::image` answers this message's picture.
         image: Option<Size>,
+        /// Set where `contract::Provider::image` answers this message's file, to be saved or played.
+        #[serde(default)]
+        file: Option<File>,
     },
     /// Something that happened, such as a join.
     Notice(String),
@@ -86,6 +89,13 @@ pub enum Body {
     Locked,
     /// Not in this model. The text says what it is, so nothing goes missing silently.
     Unsupported(String),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct File {
+    pub bytes: u32,
+    /// Set for a voice message, as its sender says. It is Opus in Ogg.
+    pub duration_ms: Option<u32>,
 }
 
 /// In pixels, as the sender says. 0 where they don't.
