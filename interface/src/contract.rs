@@ -14,18 +14,23 @@
 
 use crate::{Message, Sender, Window};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::hash::{BuildHasher, Hasher, RandomState};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The contract's version. While it is 0.x, hub and adapter must agree on the first two numbers.
-pub const VERSION: &str = "0.4.0";
+pub const VERSION: &str = "0.7.0";
 
 /// The most messages one window holds. A larger `limit` is treated as this.
 pub const MAX_WINDOW: u32 = 200;
 
 pub const MAX_THREADS: usize = 50;
 
+/// The largest file, in bytes, that `image` answers and `Send` takes.
+pub const MAX_IMAGE: usize = 10 << 20;
+
 /// One protocol. Implemented by adapters, by the mock, and by the hub's calls to another module.
 ///
-/// Calls answer from what the adapter holds and do not wait for the network, `open_chat`, `create_group`,
+/// Calls answer from what the adapter holds and do not wait for the network, `image`, `open_chat`, `create_group`,
 /// `invite`, `invite_link`, `accept_invite` and `leave` excepted: give those a minute. Ids are the adapter's own and mean
 /// nothing to the hub.
 pub trait Provider: Send + Sync {
@@ -39,6 +44,11 @@ pub trait Provider: Send + Sync {
     fn members(&self, account: &str, conversation: &str) -> Result<Vec<Member>>;
     /// The newest `limit` messages, or the newest that come before the message `before`.
     fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window>;
+    /// The file of a message's picture in base64, in whatever format it was sent. `NotPossible` unless the message is
+    /// `Body::Media` with an `image`, and where the file is larger than `MAX_IMAGE`.
+    fn image(&self, _account: &str, _conversation: &str, _key: &str) -> Result<String> {
+        Err(Error::new(Code::NotPossible, "no pictures here"))
+    }
     /// `Send` answers with the new message's key, which is in the next window, and `Thread` with the
     /// thread's conversation id. The rest answer `None`.
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>>;
@@ -98,9 +108,13 @@ pub struct Account {
     /// How people are invited to a group made with `create_group`. `None` where the account can't make one.
     pub new_groups: Invites,
     /// Made to be thrown away: it ends with the adapter, for good. So nothing about it may be written to disk, here or in the
-    /// hub or the UI. Came after 0.4.0, so an adapter that says nothing has none.
-    #[serde(default)]
+    /// hub or the UI.
     pub temporary: bool,
+    /// Whether `Send` takes an image. Where it doesn't, one with an image is `NotPossible`.
+    pub sends_images: bool,
+    /// Names the time for which the account remembers `Send` requests, for `Send` to be meant for it: made by `new_run` when
+    /// the adapter starts or the account is opened, whenever what it remembers begins anew. Empty while nothing can be sent.
+    pub run: String,
 }
 
 /// How people can be invited to a conversation.
@@ -171,6 +185,9 @@ pub struct Conversation {
     /// once it shows. If it never does, it leaves it too, and a notice in the conversation says that it didn't work.
     #[serde(default)]
     pub changing: Vec<Change>,
+    /// The app at the other end shows nothing but text, so `Send` takes no image here, whatever `Account::sends_images` says.
+    #[serde(default)]
+    pub text_only: bool,
 }
 
 /// What `leave` does to a conversation that isn't an invitation and hasn't ended.
@@ -290,11 +307,15 @@ pub enum ConversationState {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
     Send {
+        /// Empty only with an image.
         text: String,
         reply_to: Option<String>,
         /// Chosen by the asker. A second `Send` to the conversation with the same id sends nothing and answers the first
-        /// one's key, so asking again after no answer is safe while the adapter runs.
+        /// one's key, so asking again after no answer is safe: an adapter that has forgotten the request has another `run`.
         request: String,
+        /// The `Account::run` this is meant for. In any other nothing is sent, and the answer is `Unavailable`.
+        run: String,
+        image: Option<NewImage>,
     },
     /// Sends again a message whose state is `Failed { retry: true }`.
     Retry {
@@ -338,6 +359,18 @@ pub enum Change {
     Remove { address: String },
 }
 
+/// A picture to send. The hub made it: upright, without what the file said of the place and the camera.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewImage {
+    pub name: String,
+    /// `image/jpeg` or `image/png`.
+    pub mime: String,
+    pub width: u32,
+    pub height: u32,
+    /// The file, in base64.
+    pub data: String,
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -359,7 +392,7 @@ pub enum Code {
     /// The caller may not ask this.
     NotAllowed,
     /// The adapter isn't running or didn't answer. What was asked may still have happened: read again
-    /// before repeating anything but a `Send`.
+    /// before repeating anything but a `Send` with the same `request` and `run`.
     Unavailable,
     /// The protocol tried and failed.
     Failed,
@@ -384,6 +417,25 @@ impl std::error::Error for Error {}
 enum Reply<T> {
     Ok(T),
     Error(Error),
+}
+
+/// An `Account::run` that was never there before.
+pub fn new_run() -> String {
+    // Seeded by the system.
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u128(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    format!("{:016x}", hasher.finish())
+}
+
+impl Action {
+    /// Refuses a `Send` that is meant for another run. To be asked before anything else of the action can fail: only
+    /// `Unavailable` leaves open whether that other run has sent it.
+    pub fn meant_for(&self, here: &str) -> Result<()> {
+        match self {
+            Action::Send { run, .. } if run != here => Err(Error::new(Code::Unavailable, "The protocol has restarted since.")),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Writes a reply for the wire.

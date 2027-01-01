@@ -161,7 +161,7 @@ fn body(raw: &Raw) -> Body {
     files.extend(raw.attachments.iter().flatten().map(|f| ("file", f.filename.clone())));
     files.extend(raw.audio.iter().map(|_| ("audio", "Voice message".into())));
     match (text.is_empty(), files.as_slice()) {
-        (true, [(kind, name)]) => Body::Media { kind: (*kind).into(), name: name.clone(), media: String::new() },
+        (true, [(kind, name)]) => Body::Media { kind: (*kind).into(), name: name.clone(), caption: None, image: None },
         (true, []) if !raw.game_id.is_empty() => Body::Unsupported("A move in a game. Ratspeak's own app can show it.".into()),
         (true, []) => Body::Unsupported("An empty message".into()),
         _ => {
@@ -366,7 +366,7 @@ mod tests {
         assert_eq!(letter(json!({ "title": "News", "content": "Hello" })).body, Body::text("News\n\nHello"));
         assert_eq!(
             letter(json!({ "image": image })).body,
-            Body::Media { kind: "image".into(), name: "cat.png".into(), media: String::new() }
+            Body::Media { kind: "image".into(), name: "cat.png".into(), caption: None, image: None }
         );
         assert_eq!(letter(json!({ "content": "Look", "attachments": [image] })).body, Body::text("Look\n\n[file: cat.png]"));
         assert!(matches!(letter(json!({ "audio": { "mode": 1, "supported": true } })).body, Body::Media { kind, .. } if kind == "audio"));

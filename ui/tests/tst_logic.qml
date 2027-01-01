@@ -7,8 +7,8 @@ TestCase {
     name: "Logic"
 
     function test_contract_versions() {
-        verify(Logic.compatible("0.4.9"))
-        for (const v of ["0.3.0", "1.4.0", "1", "", "0.40.0"])
+        verify(Logic.compatible("0.6.9"))
+        for (const v of ["0.5.0", "1.6.0", "1", "", "0.60.0"])
             verify(!Logic.compatible(v), v)
     }
 
@@ -496,7 +496,7 @@ TestCase {
 
     function test_only_what_fits_is_kept_and_messages_go_first() {
         const message = { request: "r", state: "failed", note: "no", place: { module: "m", account: "a", conversation: "c" },
-                          text: "small", replyTo: null, chat: "c", parent: null, epoch: 3 }
+                          text: "small", replyTo: null, chat: "c", parent: null, run: "3" }
         const long = "é".repeat(300000)
         const made = Logic.toKeep({ a: { text: long }, b: { text: long }, c: { text: "short" } }, { k: [message] })
         compare(made.all, false)

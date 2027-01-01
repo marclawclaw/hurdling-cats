@@ -3,6 +3,7 @@
 
 mod common;
 
+use base64::{Engine as _, prelude::BASE64_STANDARD};
 use common::*;
 use futures_util::{StreamExt as _, stream};
 use hurdling_cats_interface::{contract::*, *};
@@ -54,7 +55,7 @@ fn an_encrypted_chat_survives_a_restart() {
     alice.see(&chat, "that bob read it", |m| m.key == hello && m.sent == Some(Sent::Delivered));
 
     // Everything that can be done to a message, seen from the other side.
-    let reply = Action::Send { text: "a reply".into(), reply_to: Some(seen.key.clone()), request: "r".into() };
+    let reply = Action::Send { text: "a reply".into(), reply_to: Some(seen.key.clone()), request: "r".into(), run: bob.run(), image: None };
     let key = bob.act(&chat, reply.clone());
     assert_eq!(bob.act(&chat, reply), key, "the same request sent twice");
     let got = alice.see_text(&chat, "a reply");
@@ -121,6 +122,9 @@ impl Provider for Settled<'_> {
     }
     fn window(&self, a: &str, c: &str, before: Option<&str>, limit: u32) -> Result<Window> {
         self.0.adapter.window(a, c, before, limit)
+    }
+    fn image(&self, a: &str, c: &str, key: &str) -> Result<String> {
+        self.0.adapter.image(a, c, key)
     }
     fn act(&self, a: &str, c: &str, action: Action) -> Result<Option<String>> {
         let sends = matches!(action, Action::Send { .. });
@@ -211,11 +215,7 @@ fn server_process(signal: &str) {
 fn no_call_waits_for_a_stuck_server() {
     let (alice, bob) = (Device::log_in("stuck-alice", "alice"), Device::log_in("stuck-bob", "bob"));
     // Not their usual chat, which has messages this device can't read: see the next test.
-    let chat = alice.adapter.create_group(&alice.me, "stuck").unwrap();
-    alice.adapter.invite(&alice.me, &chat, std::slice::from_ref(&bob.me)).unwrap();
-    until("the invite", || bob.conversation(&chat));
-    bob.adapter.accept_invite(&bob.me, &chat).unwrap();
-    until("bob to be in", || alice.adapter.members(&alice.me, &chat).ok()?.iter().any(|m| m.address == bob.me).then_some(()));
+    let chat = group(&alice, &bob, "stuck");
     bob.send(&chat, "before");
     let first = alice.see_text(&chat, "before");
     // The rest of the history, so that nothing is being fetched when the server stops.
@@ -553,7 +553,7 @@ fn a_message_the_server_refuses_and_a_room_that_may_only_be_read() {
     assert_eq!(bob.adapter.invite(&bob.me, &news, &["@carol:localhost".into()]).unwrap_err().code, Code::NotPossible);
     let heard = bob.see_text(&news, "hear ye");
     assert_eq!(heard.can, []);
-    let send = Action::Send { text: "me too".into(), reply_to: None, request: "x".into() };
+    let send = Action::Send { text: "me too".into(), reply_to: None, request: "x".into(), run: bob.run(), image: None };
     assert_eq!(bob.adapter.act(&bob.me, &news, send).unwrap_err().code, Code::NotPossible);
     conformance::closed_offer_nothing(&bob.adapter).unwrap();
 }
@@ -595,7 +595,10 @@ fn threads_are_conversations_of_their_own() {
     assert_eq!(alice.window(&thread).read_to, Some(reply.key.clone()));
     bob.see(&thread, "that alice read it", |m| m.sent == Some(Sent::Delivered));
 
-    alice.act(&thread, Action::Send { text: "thank you".into(), reply_to: Some(reply.key.clone()), request: "r".into() });
+    alice.act(
+        &thread,
+        Action::Send { text: "thank you".into(), reply_to: Some(reply.key.clone()), request: "r".into(), run: alice.run(), image: None },
+    );
     let answer = bob.see_text(&thread, "thank you");
     assert!(answer.reply_to.is_some_and(|q| q.key.is_some()), "a reply in a thread lost what it replies to");
     for d in [&bob, &bob2] {
@@ -617,12 +620,12 @@ fn threads_are_conversations_of_their_own() {
     assert_eq!(new.adapter.members(&new.me, &thread).unwrap().len(), 2);
 }
 
-/// Passes connections on to the homeserver, but cuts the first one that wants to send a read receipt.
-fn server_that_drops_a_receipt() -> (String, Arc<AtomicBool>) {
+/// Passes connections on to the homeserver, but gives the first one that asks for `what` this answer, and cuts it.
+fn server_that_refuses(what: &'static str, answer: &'static str) -> (String, Arc<AtomicBool>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let (address, server) = (listener.local_addr().unwrap(), server().trim_start_matches("http://").to_owned());
-    let dropped = Arc::new(AtomicBool::new(false));
-    let seen = dropped.clone();
+    let refused = Arc::new(AtomicBool::new(false));
+    let seen = refused.clone();
     std::thread::spawn(move || {
         for client in listener.incoming() {
             let (mut client, seen) = (client.unwrap(), seen.clone());
@@ -635,8 +638,12 @@ fn server_that_drops_a_receipt() -> (String, Arc<AtomicBool>) {
             std::thread::spawn(move || {
                 let mut data = vec![0; 1 << 16];
                 while let Ok(n @ 1..) = client.read(&mut data) {
-                    let receipt = String::from_utf8_lossy(&data[..n]).contains("/receipt/m.read/");
-                    if receipt && !seen.swap(true, Ordering::SeqCst) || server.write_all(&data[..n]).is_err() {
+                    let asked = String::from_utf8_lossy(&data[..n]).contains(what);
+                    if asked && !seen.swap(true, Ordering::SeqCst) {
+                        let _ = client.write_all(answer.as_bytes());
+                        break;
+                    }
+                    if server.write_all(&data[..n]).is_err() {
                         break;
                     }
                 }
@@ -644,13 +651,13 @@ fn server_that_drops_a_receipt() -> (String, Arc<AtomicBool>) {
             });
         }
     });
-    (format!("http://{address}"), dropped)
+    (format!("http://{address}"), refused)
 }
 
 #[test]
 #[ignore = "needs HOMESERVER"]
 fn a_read_receipt_that_got_lost_is_sent_again() {
-    let (proxy, dropped) = server_that_drops_a_receipt();
+    let (proxy, dropped) = server_that_refuses("/receipt/m.read/", "");
     let (alice, bob) = (Device::log_in_at("lost-alice", "alice", &proxy), Device::log_in("lost-bob", "bob"));
     let chat = chat(&alice, &bob);
     bob.send(&chat, "the root");
@@ -664,6 +671,246 @@ fn a_read_receipt_that_got_lost_is_sent_again() {
     // The connection as a whole stays up, or reconnecting would send it.
     assert!(matches!(alice.state(), AccountState::Online | AccountState::Attention(_)), "{:?}", alice.state());
     bob.see(&thread, "that alice read it", |m| m.sent == Some(Sent::Delivered));
+}
+
+/// The adapter doesn't look into files, so these only need to be recognised.
+fn picture(of: &str, size: usize) -> Vec<u8> {
+    of.bytes().cycle().take(size).collect()
+}
+
+fn attach(name: &str, file: &[u8]) -> Option<NewImage> {
+    Some(NewImage { name: name.into(), mime: "image/png".into(), width: 4, height: 3, data: BASE64_STANDARD.encode(file) })
+}
+
+fn image(d: &Device, chat: &str, key: &str) -> Vec<u8> {
+    BASE64_STANDARD.decode(d.adapter.image(&d.me, chat, key).unwrap()).unwrap()
+}
+
+fn shows(m: &Message, name: &str, caption: Option<&str>) -> bool {
+    let size = Some(Size { width: 4, height: 3 });
+    m.body == Body::Media { kind: "image".into(), name: name.into(), caption: caption.map(Into::into), image: size }
+}
+
+/// A group that both are in, with nothing in it that alice's other devices can't read.
+fn group(alice: &Device, bob: &Device, name: &str) -> String {
+    let chat = alice.adapter.create_group(&alice.me, name).unwrap();
+    alice.adapter.invite(&alice.me, &chat, std::slice::from_ref(&bob.me)).unwrap();
+    until("the invite", || bob.conversation(&chat));
+    bob.adapter.accept_invite(&bob.me, &chat).unwrap();
+    until("bob to be in", || alice.adapter.members(&alice.me, &chat).ok()?.iter().any(|m| m.address == bob.me).then_some(()));
+    chat
+}
+
+/// Whether any file of the server, or of the adapters here, has this in it.
+fn on_disk(text: &str) -> bool {
+    let all = std::path::PathBuf::from(std::env::var("LIVE_DIR").unwrap()).parent().unwrap().to_owned();
+    // In a process of its own, as SQLite loses its locks when its own process closes the file.
+    let found = std::process::Command::new("grep").args(["-rqaF", text]).arg(all).status().unwrap();
+    found.success()
+}
+
+#[test]
+#[ignore = "needs HOMESERVER"]
+fn pictures_go_both_ways() {
+    const SECRET: &str = "nobody but alice and bob may read this";
+    let (alice, bob) = (Device::log_in("picture-alice", "alice"), Device::log_in("picture-bob", "bob"));
+    let chat = group(&alice, &bob, "pictures");
+    bob.send(&chat, "where is the cat?");
+    let question = alice.see_text(&chat, "where is the cat?");
+
+    let cat = picture(SECRET, 1 << 20);
+    let reply = Action::Send {
+        text: "in the box".into(),
+        reply_to: Some(question.key.clone()),
+        request: "cat".into(),
+        run: alice.run(),
+        image: attach("cat.png", &cat),
+    };
+    let started = Instant::now();
+    let key = alice.act(&chat, reply.clone()).unwrap();
+    println!("send: {:?}", started.elapsed());
+    assert_eq!(alice.act(&chat, reply), Some(key.clone()), "the same request sent twice");
+    assert!(shows(&alice.see(&chat, "the local echo", |m| m.key == key), "cat.png", Some("in the box")));
+    assert!(image(&alice, &chat, &key) == cat, "another file came back");
+    let seen = bob.see(&chat, "the picture", |m| shows(m, "cat.png", Some("in the box")));
+    assert!(seen.reply_to.is_some_and(|q| q.key.is_some()), "the picture lost what it replies to");
+    assert!(image(&bob, &chat, &seen.key) == cat, "another file arrived");
+    assert!(bob.conversation(&chat).unwrap().preview.unwrap().contains("in the box"));
+    alice.see(&chat, "it accepted", |m| m.key == key && m.sent != Some(Sent::Queued));
+    assert!(image(&alice, &chat, &key) == cat, "another file came back once it was sent");
+
+    // Without words, and in a thread.
+    let thread = bob.act(&chat, Action::Thread { key: seen.key.clone() }).unwrap();
+    let paw = picture(SECRET, 5000);
+    let send = |who: &Device, request: &str, text: &str, file: &[u8]| Action::Send {
+        text: text.into(),
+        reply_to: None,
+        request: request.into(),
+        run: who.run(),
+        image: attach("paw.png", file),
+    };
+    bob.act(&thread, send(&bob, "paw", "", &paw));
+    let got = alice.see(&thread, "the picture in the thread", |m| shows(m, "paw.png", None));
+    assert!(image(&alice, &thread, &got.key) == paw, "another file arrived in the thread");
+    assert!(!alice.window(&chat).messages.iter().any(|m| shows(m, "paw.png", None)), "the chat shows what is in its thread");
+    assert_eq!(alice.window(&chat).messages.iter().filter(|m| shows(m, "cat.png", Some("in the box"))).count(), 1);
+
+    let refused = |key: &str| alice.adapter.image(&alice.me, &chat, key).unwrap_err().code;
+    assert_eq!((refused("nothing"), refused(&question.key)), (Code::NotFound, Code::NotPossible));
+    let too_large = alice.adapter.act(&alice.me, &chat, send(&alice, "large", "", &picture(SECRET, MAX_IMAGE + 1)));
+    assert_eq!(too_large.unwrap_err().code, Code::Invalid);
+    assert_eq!(
+        alice
+            .adapter
+            .act(
+                &alice.me,
+                &chat,
+                Action::Send { text: " ".into(), reply_to: None, request: "empty".into(), run: alice.run(), image: None }
+            )
+            .unwrap_err()
+            .code,
+        Code::Invalid
+    );
+
+    // Neither the server nor what is kept here holds the file as it is, and a room that isn't encrypted shows that we'd see it.
+    assert!(!on_disk(SECRET), "the picture is on disk, readable");
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        log_in_plainly("dave").await.media().upload(&"image/png".parse().unwrap(), picture(SECRET, 5000), None).await.unwrap()
+    });
+    assert!(on_disk(SECRET));
+
+    alice.act(&chat, Action::Delete { key: key.clone() });
+    bob.see(&chat, "the deletion", |m| m.key == seen.key && m.body == Body::Deleted);
+    assert_eq!(refused(&key), Code::NotPossible);
+    // The suite reads all chats of alice's at once, and a new device of hers would have to fetch the thread first.
+    alice.adapter.leave(&alice.me, &chat).unwrap();
+}
+
+#[test]
+#[ignore = "needs HOMESERVER"]
+fn pictures_without_the_server() {
+    let (alice, bob) = (Device::log_in("offline-alice", "alice"), Device::log_in("offline-bob", "bob"));
+    let chat = group(&alice, &bob, "offline");
+    let send = |who: &Device, request: &str, file: &[u8]| Action::Send {
+        text: request.into(),
+        reply_to: None,
+        request: request.into(),
+        run: who.run(),
+        image: attach("cat.png", file),
+    };
+    let cat = picture("a cat", 100_000);
+    bob.act(&chat, send(&bob, "seen before", &cat));
+    let before = alice.see(&chat, "bob's picture", |m| shows(m, "cat.png", Some("seen before")));
+    assert!(image(&alice, &chat, &before.key) == cat);
+    read_all(&alice, &chat);
+    drop(alice);
+
+    server_process("-STOP");
+    let alice = Device::open("offline-alice");
+    until("the cached list", || alice.conversation(&chat));
+    alice.see(&chat, "bob's picture again", |m| m.key == before.key);
+    assert!(image(&alice, &chat, &before.key) == cat, "a picture that was seen isn't there offline");
+    let started = Instant::now();
+    let wrong = alice.act(&chat, send(&alice, "wrong one", &picture("a cat", 1 << 20))).unwrap();
+    println!("send: {:?}", started.elapsed());
+    let right = alice.act(&chat, send(&alice, "right one", &cat)).unwrap();
+    for key in [&wrong, &right] {
+        assert_eq!(alice.see(&chat, "it queued", |m| m.key == *key).sent, Some(Sent::Queued));
+    }
+    assert!(image(&alice, &chat, &right) == cat, "what is being sent can't be seen");
+    alice.act(&chat, Action::Delete { key: wrong.clone() });
+    assert!(alice.window(&chat).messages.iter().all(|m| m.key != wrong));
+    server_process("-CONT");
+    let got = bob.see(&chat, "the other picture", |m| shows(m, "cat.png", Some("right one")));
+    assert!(image(&bob, &chat, &got.key) == cat);
+    alice.see(&chat, "it accepted", |m| m.key == right && m.sent != Some(Sent::Queued));
+    assert!(bob.window(&chat).messages.iter().all(|m| !shows(m, "cat.png", Some("wrong one"))), "a deleted picture was sent");
+}
+
+#[test]
+#[ignore = "needs HOMESERVER"]
+fn a_picture_that_the_server_refuses() {
+    const TOO_LARGE: &str = "HTTP/1.1 413 Too Large\r\nContent-Type: application/json\r\nContent-Length: 43\r\n\r\n{\"errcode\":\"M_TOO_LARGE\",\"error\":\"too big\"}";
+    let (proxy, _) = server_that_refuses("/media/v3/upload", TOO_LARGE);
+    let (alice, bob) = (Device::log_in_at("refused-alice", "alice", &proxy), Device::log_in("refused-bob", "bob"));
+    let chat = group(&alice, &bob, "refused");
+    let cat = picture("a cat", 5000);
+    let send = |text: &str| Action::Send {
+        text: text.into(),
+        reply_to: None,
+        request: text.into(),
+        run: alice.run(),
+        image: attach("cat.png", &cat),
+    };
+    // The upload is refused, and then it isn't.
+    let key = alice.act(&chat, send("a cat")).unwrap();
+    let failed = alice.see(&chat, "that it failed", |m| m.key == key && m.sent == Some(Sent::Failed { retry: true }));
+    assert!(failed.can.contains(&Can::Delete));
+    assert!(image(&alice, &chat, &key) == cat, "what failed can't be seen");
+    alice.act(&chat, Action::Retry { key: key.clone() });
+    let got = bob.see(&chat, "the picture", |m| shows(m, "cat.png", Some("a cat")));
+    assert!(image(&bob, &chat, &got.key) == cat);
+    alice.see(&chat, "it accepted", |m| m.key == key && m.sent != Some(Sent::Queued));
+
+    // The file goes up, and the message is refused.
+    let key = alice.act(&chat, send(&"much too long ".repeat(6000))).unwrap();
+    alice.see(&chat, "that it failed", |m| m.key == key && m.sent == Some(Sent::Failed { retry: true }));
+    alice.act(&chat, Action::Delete { key: key.clone() });
+    assert!(alice.window(&chat).messages.iter().all(|m| m.key != key));
+    alice.send(&chat, "and on");
+    bob.see_text(&chat, "and on");
+}
+
+#[test]
+#[ignore = "needs HOMESERVER"]
+fn pictures_as_other_apps_send_them() {
+    let alice = Device::log_in("apps-alice", "alice");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let dave = rt.block_on(log_in_plainly("dave"));
+    let (room, small) = rt.block_on(async {
+        let room = make(&dave, "pictures", false, serde_json::json!({"alice": true})).await;
+        let upload = async |size| {
+            let mime = "image/png".parse().unwrap();
+            dave.media().upload(&mime, picture("a cat", size), None).await.unwrap().content_uri.to_string()
+        };
+        let (small, large) = (upload(5000).await, upload(MAX_IMAGE + 1).await);
+        for (kind, content) in [
+            ("m.room.message", serde_json::json!({"msgtype": "m.image", "body": "bare.png", "url": small})),
+            (
+                "m.room.message",
+                serde_json::json!({"msgtype": "m.image", "body": "honest.png", "url": large, "info": {"size": MAX_IMAGE + 1}}),
+            ),
+            (
+                "m.room.message",
+                serde_json::json!({"msgtype": "m.image", "body": "sly.png", "url": large, "info": {"w": 4, "h": 3, "size": 5}}),
+            ),
+            ("m.room.message", serde_json::json!({"msgtype": "m.video", "body": "look", "filename": "cat.mp4", "url": small})),
+            ("m.sticker", serde_json::json!({"body": "purr", "url": small, "info": {"w": 4, "h": 3}})),
+        ] {
+            let content = Raw::from_json_string(content.to_string()).unwrap();
+            let request = send_message_event::v3::Request::new_raw(room.clone(), TransactionId::new(), kind.into(), content);
+            dave.send(request).await.unwrap();
+        }
+        (room.to_string(), picture("a cat", 5000))
+    });
+    until("the invite", || alice.conversation(&room));
+    alice.adapter.accept_invite(&alice.me, &room).unwrap();
+    let media = |kind: &str, name: &str, caption: Option<&str>, image| {
+        let body = Body::Media { kind: kind.into(), name: name.into(), caption: caption.map(Into::into), image };
+        alice.see(&room, name, |m| m.body == body).key
+    };
+    let (unsaid, said) = (Some(Size::default()), Some(Size { width: 4, height: 3 }));
+    let get = |key: &str| alice.adapter.image(&alice.me, &room, key);
+    for key in [media("image", "bare.png", None, unsaid), media("sticker", "purr", None, said)] {
+        assert!(image(&alice, &room, &key) == small);
+    }
+    for key in
+        [media("image", "honest.png", None, None), media("image", "sly.png", None, said), media("video", "cat.mp4", Some("look"), None)]
+    {
+        assert_eq!(get(&key).unwrap_err().code, Code::NotPossible);
+    }
+    // The suite takes every sender at their word.
+    alice.adapter.leave(&alice.me, &room).unwrap();
 }
 
 /// A room of dave's, who runs a plain client.
@@ -760,7 +1007,7 @@ fn spaces_hold_what_is_joined_and_what_could_be() {
         assert!(alice.window(open).messages.is_empty());
     }
     assert_eq!(alice.conversation(&lobby).unwrap().name, "lobby");
-    let send = Action::Send { text: "hi".into(), reply_to: None, request: "x".into() };
+    let send = Action::Send { text: "hi".into(), reply_to: None, request: "x".into(), run: alice.run(), image: None };
     assert_eq!(alice.adapter.act(&alice.me, &lobby, send).unwrap_err().code, Code::NotPossible);
     for c in alice.adapter.conversations(&alice.me).unwrap() {
         read_all(&alice, &c.id);

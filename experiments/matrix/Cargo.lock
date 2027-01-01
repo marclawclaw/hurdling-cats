@@ -1324,6 +1324,7 @@ dependencies = [
 name = "hurdling-cats-matrix"
 version = "0.0.1"
 dependencies = [
+ "base64 0.23.1",
  "eyeball-im",
  "futures-util",
  "hurdling-cats-interface",
@@ -4082,6 +4083,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 name = "try-matrix"
 version = "0.0.1"
 dependencies = [
+ "base64 0.23.1",
  "eyeball-im",
  "futures-util",
  "hurdling-cats-interface",

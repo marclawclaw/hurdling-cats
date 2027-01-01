@@ -8,8 +8,9 @@ description = "What hurdling_cats_signal_module does, without Logos."
 [workspace]
 
 [dependencies]
+base64 = "0.22"
 futures-channel = "0.3"
-futures-util = "0.3"
+futures-util = { version = "0.3", features = ["io"] }
 hex = "0.4"
 hurdling-cats-interface = { path = "../interface" }
 # SQLCipher with Rust's own crypto, so that no OpenSSL is linked.
@@ -23,6 +24,7 @@ rusqlite = { git = "https://github.com/whisperfish/rusqlite", rev = "2a42b3354c9
 secret-service = { version = "6", default-features = false, features = ["rt-tokio", "crypto-rust"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]

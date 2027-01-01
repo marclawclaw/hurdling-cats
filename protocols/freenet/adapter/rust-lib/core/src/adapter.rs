@@ -43,6 +43,7 @@ struct Inner<N> {
     events: Arc<dyn Events>,
     node: Arc<N>,
     phase: Mutex<Phase<N>>,
+    run: String,
     hub_read: Mutex<Option<Instant>>,
     own: Mutex<Option<OwnNode>>,
 }
@@ -121,6 +122,7 @@ impl<N: Node> Adapter<N> {
             events,
             node: Arc::new(node),
             phase: Mutex::new(Phase::Opening),
+            run: new_run(),
             hub_read: Mutex::new(None),
             own: Mutex::new(None),
         });
@@ -377,7 +379,16 @@ impl<N: Node> Provider for Adapter<N> {
     }
 
     fn accounts(&self) -> Result<Vec<Account>> {
-        let account = |name, state| Account { id: ACCOUNT.into(), address: String::new(), name, state, new_groups: Invites::Link, temporary: false };
+        let account = |name, state| Account {
+            id: ACCOUNT.into(),
+            address: String::new(),
+            name,
+            state,
+            new_groups: Invites::Link,
+            temporary: false,
+            sends_images: false,
+            run: self.inner.run.clone(),
+        };
         Ok(vec![match &*self.inner.phase.lock().unwrap() {
             Phase::Opening => account(None, AccountState::Connecting),
             Phase::Shut(why) => account(None, AccountState::Attention(why.clone())),
@@ -406,6 +417,7 @@ impl<N: Node> Provider for Adapter<N> {
                 inviters: None,
                 leaving: Leaving::Forgotten,
                 changing: vec![],
+                text_only: false,
                 state,
                 security: if room.private() { "Private room, end-to-end encrypted" } else { "Public room, anyone can read it" }.into(),
                 unread: summary.unread,
@@ -478,6 +490,7 @@ impl<N: Node> Provider for Adapter<N> {
     }
 
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>> {
+        action.meant_for(&self.inner.run)?;
         let (session, open) = self.room(account, conversation)?;
         let key = match &action {
             Action::Send { reply_to, .. } => reply_to.as_ref(),
@@ -511,7 +524,8 @@ impl<N: Node> Provider for Adapter<N> {
         let target = |row: Option<Row>| row.map(|r| r.river).ok_or_else(|| not_found("message"));
         let some_text = |text: &str| if text.trim().is_empty() { Err(invalid("There is nothing to send.")) } else { Ok(()) };
         match action {
-            Action::Send { text, reply_to, request } => {
+            Action::Send { image: Some(_), .. } => Err(impossible("River has no pictures.")),
+            Action::Send { text, reply_to, request, image: None, .. } => {
                 some_text(&text)?;
                 let make =
                     |room: &Room, row: Option<Row>| Ok((Act::Say { text: text.clone(), reply: row.map(|r| answer(room, &r)) }, None));

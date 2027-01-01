@@ -1,16 +1,18 @@
 use crate::changes::{self, Pending, What};
 use crate::chat::{self, Chat, Fail, Progress};
+use crate::pieces::{self, About, Cut, Picture, Piece, Pieces};
 use crate::saved::{now_ms, File, Saved};
+use base64::prelude::{Engine, BASE64_STANDARD};
 use hurdling_cats_interface::contract::*;
-use hurdling_cats_interface::{Body, Can, Message, Older, Quote, Reaction, Sender, Sent, Window};
+use hurdling_cats_interface::{Body, Can, Message, Older, Quote, Reaction, Sender, Sent, Size, Window};
 use serde::Serialize;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::mpsc::{self, channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The delivery networks a person may choose from. The first needs no RLN membership.
 pub const PRESETS: [&str; 2] = ["logos.dev", "logos.test"];
@@ -24,6 +26,8 @@ const AGAIN: Duration = Duration::from_secs(1);
 const RESTART_AFTER: Duration = Duration::from_secs(60);
 /// The hub reads the list of a connected adapter at least twice in this time.
 const HUB_READS: Duration = Duration::from_secs(75);
+/// For how long after a picture was sent to ask what became of its pieces, also if chat_module reported nothing.
+const DELIVERY: Duration = Duration::from_secs(600);
 const SECURITY: &str = "End-to-end encrypted";
 const RESTARTED: &str = "Only the history of this chat is left. What they write can't reach you until you send a message.";
 const CUT_OFF: &str = "Older messages from here are no longer available.";
@@ -32,6 +36,9 @@ const HIDE_LATER: &str =
     "Hiding where you write from starts when you restart Basecamp. Until then, what you write in Logos Chat isn't sent.";
 /// After why a message couldn't be sent again.
 const INSTEAD: &str = " If trying once more doesn't help, copy it into a new message. Anyone who did get this one then sees both.";
+/// The same for a picture.
+const INSTEAD_PICTURE: &str = " If trying once more doesn't help, send it as a new picture. Anyone who did get this one then sees both.";
+const NO_PICTURES: &str = "their chat app can't show pictures";
 /// All apps share one network node, which keeps what it was made with.
 const OPEN_NODE: &str = "another app started the network first, without it";
 const LEAVING: &str = "You're leaving this group. That can take a few minutes.";
@@ -114,11 +121,19 @@ pub struct Identity {
 
 /// A conversation of chat_module. A chat with somebody can be a series of these: one begins when the other side lost theirs in a
 /// restart, and those from before chat_module kept its own are history only.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Session {
     info: chat::Conversation,
     messages: Vec<chat::Message>,
     members: Vec<chat::Member>,
+    /// In the order in which their first pieces came.
+    shots: Vec<Shot>,
+    /// The last typed message read. 0 before the first time.
+    seq: i64,
+    /// The first typed message that chat_module reported a change of since.
+    stale: Option<i64>,
+    /// Its typed messages were read once.
+    seen: bool,
     /// chat_module has listed it. Until then, its absence from the list means nothing.
     listed: bool,
     /// Its messages are read for the counts in `info`.
@@ -129,6 +144,78 @@ struct Session {
     heard: u64,
     /// When we started this one with somebody.
     opened: Option<Instant>,
+}
+
+/// A picture, or as much of it as came.
+struct Shot {
+    set: String,
+    key: String,
+    from_self: bool,
+    sender: Option<String>,
+    /// When its first piece came.
+    timestamp_ms: u64,
+    pieces: Pieces,
+    /// The messages that its pieces came in, by `seq`. A piece that was sent twice has two.
+    parts: BTreeMap<i64, Part>,
+}
+
+/// One message with a piece of a picture.
+struct Part {
+    index: u32,
+    id: Option<String>,
+    progress: Progress,
+    reply_to: Option<String>,
+    reactions: Vec<chat::Reaction>,
+}
+
+impl Shot {
+    /// A picture that somebody else sent can have the same name as ours only if it is a copy.
+    fn key(m: &chat::Typed, name: &str) -> String {
+        match &m.sender {
+            Some(sender) if !m.from_self => format!("i-{name}-{}", sender.get(..16).unwrap_or(sender)),
+            _ => format!("i-{name}"),
+        }
+    }
+
+    /// Of the first piece that came. Grows from one picture to the next.
+    fn seq(&self) -> u64 {
+        self.parts.keys().next().map_or(0, |seq| seq.unsigned_abs())
+    }
+
+    /// The message that stands for the picture where it is answered or reacted to: its first piece, which everybody gets.
+    fn first(&self) -> Option<&Part> {
+        self.parts.values().find(|p| p.index == 0 && p.id.is_some())
+    }
+
+    /// The one to take a reaction back from, or else to give it to.
+    fn to_react(&self, emoji: &str) -> Option<&Part> {
+        let ours = |p: &&Part| p.reactions.iter().any(|r| r.from_self && r.emoji == emoji);
+        self.parts.values().find(ours).or_else(|| self.first())
+    }
+
+    /// How far each piece went: where it was sent twice, the better of the two. None for one that was never sent.
+    fn progress(&self) -> Vec<Option<(Progress, &Part)>> {
+        let far = |p: Progress| match p {
+            Progress::Failed => 0,
+            Progress::Sending => 1,
+            Progress::Sent => 2,
+            Progress::Delivered => 3,
+        };
+        let mut all: Vec<Option<(Progress, &Part)>> = vec![None; self.pieces.progress().1];
+        for p in self.parts.values() {
+            if let Some(best) = all.get_mut(p.index as usize) {
+                if best.is_none_or(|(have, _)| far(have) < far(p.progress)) {
+                    *best = Some((p.progress, p));
+                }
+            }
+        }
+        all
+    }
+
+    /// The ids of its pieces that failed.
+    fn failed(&self) -> Vec<String> {
+        self.progress().into_iter().flatten().filter(|(p, _)| *p == Progress::Failed).filter_map(|(_, p)| p.id.clone()).collect()
+    }
 }
 
 /// The chat that a conversation of chat_module belongs to: the one with that person, or itself.
@@ -156,6 +243,11 @@ impl At {
     }
 }
 
+/// Where `Saved::read` has what was seen of a session's pictures.
+fn pictures(session: &str) -> String {
+    format!("{session}/pictures")
+}
+
 /// The id of the chat with this person.
 fn with(peer: &str) -> String {
     format!("p-{peer}")
@@ -164,6 +256,43 @@ fn with(peer: &str) -> String {
 impl Session {
     fn live(&self) -> bool {
         !self.info.history_only && self.info.out.is_none()
+    }
+
+    /// Takes a typed message that is new, or has changed.
+    fn add(&mut self, m: chat::Typed) {
+        self.seq = self.seq.max(m.seq);
+        if m.content_type != pieces::TYPE {
+            return;
+        }
+        let Some(piece) = BASE64_STANDARD.decode(&m.payload_base64).ok().and_then(|b| Piece::read(&b)) else { return };
+        let Some(index) = piece.index() else { return };
+        let set = piece.set();
+        let same = |s: &Shot| s.set == set && s.from_self == m.from_self && s.sender == m.sender;
+        let at = self.shots.iter().position(same).unwrap_or_else(|| {
+            let pieces = Pieces::new(&piece);
+            let key = Shot::key(&m, &pieces.name());
+            let (from_self, sender, timestamp_ms) = (m.from_self, m.sender.clone(), m.timestamp_ms);
+            self.shots.push(Shot { set, key, from_self, sender, timestamp_ms, pieces, parts: BTreeMap::new() });
+            self.shots.len() - 1
+        });
+        let shot = &mut self.shots[at];
+        shot.pieces.add(piece);
+        shot.parts.insert(m.seq, Part { index, id: m.message_id, progress: m.progress, reply_to: m.reply_to, reactions: m.reactions });
+    }
+
+    /// The typed message with this id of chat_module's.
+    fn part(&self, id: &str) -> Option<i64> {
+        self.shots.iter().flat_map(|s| &s.parts).find(|(_, p)| p.id.as_deref() == Some(id)).map(|(seq, _)| *seq)
+    }
+
+    /// The time of each text, later than that of all recorded before it: one that is fetched after we were away has the time at
+    /// which it was written, and the clock can be set back. So what came after something that was read isn't read.
+    fn times(&self) -> impl Iterator<Item = (u64, &chat::Message)> {
+        let mut at = 0;
+        self.messages.iter().map(move |m| {
+            at = m.timestamp_ms.max(at + 1);
+            (at, m)
+        })
     }
 
     /// chat_module reads back only the newest messages after a restart.
@@ -181,7 +310,9 @@ struct Talk<'a> {
 
 impl<'a> Talk<'a> {
     fn new(at: At, mut sessions: Vec<&'a Session>) -> Talk<'a> {
-        sessions.sort_by_key(|c| (c.messages.first().map_or(u64::MAX, |m| m.timestamp_ms), c.created_ms, &c.info.id));
+        let first =
+            |c: &Session| c.messages.first().map(|m| m.timestamp_ms).into_iter().chain(c.shots.first().map(|s| s.timestamp_ms)).min();
+        sessions.sort_by_key(|c| (first(c).unwrap_or(u64::MAX), c.created_ms, &c.info.id));
         Talk { at, sessions }
     }
 
@@ -200,8 +331,30 @@ impl<'a> Talk<'a> {
     /// Where a message goes. If the other side restarted, only what they wrote since shows where they listen now.
     fn live(&self) -> Option<&'a Session> {
         // By order of arrival first: the clock may have been set back in between.
-        let said = |c: &Session| c.messages.iter().filter(|m| !m.from_self).map(|m| m.timestamp_ms).max();
+        let said = |c: &Session| {
+            let shown = c.shots.iter().filter(|s| !s.from_self).map(|s| s.timestamp_ms);
+            c.messages.iter().filter(|m| !m.from_self).map(|m| m.timestamp_ms).chain(shown).max()
+        };
         self.sessions.iter().copied().filter(|c| c.live()).max_by_key(|c| (c.heard, said(c), c.created_ms, c.info.last_activity_ms))
+    }
+
+    /// Its pictures, each once: one that was sent again can have pieces in two sessions.
+    fn shots(&self) -> Vec<(&'a Session, &'a Shot)> {
+        let mut all: Vec<(&Session, &Shot)> = Vec::new();
+        for (c, s) in self.sessions.iter().flat_map(|c| c.shots.iter().map(move |s| (*c, s))) {
+            match all.iter_mut().find(|(_, have)| have.key == s.key) {
+                // Of two whole ones of ours, the later is the one that was sent again.
+                Some(have) if (have.1.pieces.progress().0, false) < (s.pieces.progress().0, s.from_self) => *have = (c, s),
+                Some(_) => {}
+                None => all.push((c, s)),
+            }
+        }
+        all
+    }
+
+    /// Whether the other side's app reads nothing but text.
+    fn text_only(&self) -> bool {
+        self.live().is_some_and(|c| c.info.text_only)
     }
 
     fn ended(&self) -> bool {
@@ -212,10 +365,49 @@ impl<'a> Talk<'a> {
 struct Row {
     message: Message,
     read: bool,
+    /// What to note once it is read: see `Saved::read`.
+    mark: Option<(String, u64)>,
     /// The session it is recorded in.
     session: Option<String>,
     /// chat_module's id for it.
     id: Option<String>,
+}
+
+impl Row {
+    /// One that chat_module hasn't recorded.
+    fn ours(message: Message, read: bool) -> Row {
+        Row { message, read, mark: None, session: None, id: None }
+    }
+}
+
+/// What chat_module has recorded: a text, or a picture.
+#[derive(Clone, Copy)]
+enum Said<'a> {
+    Text(&'a chat::Message),
+    Shot(&'a Shot),
+}
+
+impl<'a> Said<'a> {
+    fn id(self) -> Option<&'a String> {
+        match self {
+            Said::Text(m) => m.message_id.as_ref(),
+            Said::Shot(s) => s.first()?.id.as_ref(),
+        }
+    }
+
+    fn reply_to(self) -> Option<&'a String> {
+        match self {
+            Said::Text(m) => m.reply_to.as_ref(),
+            Said::Shot(s) => s.parts.values().find_map(|p| p.reply_to.as_ref()),
+        }
+    }
+
+    fn reactions(self) -> Vec<&'a chat::Reaction> {
+        match self {
+            Said::Text(m) => m.reactions.iter().collect(),
+            Said::Shot(s) => s.parts.values().flat_map(|p| &p.reactions).collect(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -230,6 +422,8 @@ struct Outgoing {
     key: String,
     at: At,
     text: String,
+    /// Sent in place of `text`, which is its caption. Its key names it here and there, so sending a piece twice is harmless.
+    picture: Option<(Picture, Cut)>,
     /// The key of the message that it answers.
     reply_to: Option<String>,
     request: String,
@@ -244,6 +438,14 @@ struct Outgoing {
 }
 
 impl Outgoing {
+    fn sent(&self) -> Sent {
+        match self.state {
+            Out::Queued => Sent::Queued,
+            Out::Handed => Sent::HandedOff,
+            Out::Failed { retry } => Sent::Failed { retry },
+        }
+    }
+
     /// It has not been handed to chat_module.
     fn waits(&self) -> bool {
         self.state == Out::Queued && self.session.is_none()
@@ -269,6 +471,8 @@ struct Told {
 
 struct State {
     saved: Saved,
+    /// For as long as the outbox is remembered.
+    run: String,
     /// Our identities, the primary one first.
     accounts: Vec<chat::Account>,
     /// As `Saved::read`, for temporary identities.
@@ -289,6 +493,8 @@ struct State {
     outbox: Vec<Outgoing>,
     /// Messages that failed and are being sent again, by session and chat_module's id.
     resending: HashSet<(String, String)>,
+    /// Sessions that are about to be read again.
+    reading: HashSet<String>,
     reacting: Vec<Reacting>,
     changes: Vec<Pending>,
     told: Vec<Told>,
@@ -307,8 +513,8 @@ enum Job {
     Read(String),
     /// Send the next message that waits in this chat.
     Send(At),
-    /// Send a message again that failed: the chat, the session, and chat_module's id.
-    Resend(At, String, String),
+    /// Send again what failed: the chat, the session, and chat_module's ids, which are several for a picture.
+    Resend(At, String, Vec<String>),
     React(u64),
     Start(String),
     SetName(String, String),
@@ -382,6 +588,7 @@ fn one_line(text: &str) -> String {
 fn preview(m: &Message) -> Option<String> {
     match &m.body {
         Body::Text { plain, .. } => Some(one_line(plain)),
+        Body::Media { name, caption, .. } => Some(one_line(caption.as_ref().unwrap_or(name))),
         _ => None,
     }
 }
@@ -568,12 +775,39 @@ impl State {
         self.changes.iter().filter(|p| t.sessions.iter().any(|c| c.info.id == p.session)).map(|p| &p.what)
     }
 
-    /// The time up to which the person has read this session.
-    fn read(&self, c: &Session) -> u64 {
-        self.read.get(&c.info.id).or_else(|| self.saved.read.get(&c.info.id)).copied().unwrap_or(self.saved.since)
+    fn mark(&self, key: &str) -> Option<u64> {
+        self.read.get(key).or_else(|| self.saved.read.get(key)).copied()
     }
 
-    /// Notes what was read, by session. Answers whether that has to be saved.
+    /// The time up to which the person has read the texts of this session.
+    fn read(&self, c: &Session) -> u64 {
+        self.mark(&c.info.id).unwrap_or(self.saved.since)
+    }
+
+    /// Whether the person has seen this picture. Not by its time: chat_module doesn't say which texts came before it.
+    fn saw(&self, c: &Session, s: &Shot) -> bool {
+        match self.mark(&pictures(&c.info.id)) {
+            Some(last) => s.seq() <= last,
+            // From before pictures were noted by themselves.
+            None if c.info.history_only => s.timestamp_ms <= self.read(c),
+            None => s.timestamp_ms <= self.saved.since,
+        }
+    }
+
+    /// Forgets what was read of this session. Answers whether that has to be saved.
+    fn forget(&mut self, session: &str) -> bool {
+        let keys = [session.to_string(), pictures(session)];
+        self.read.retain(|k, _| !keys.contains(k));
+        keys.iter().filter(|k| self.saved.read.remove(*k).is_some()).count() > 0
+    }
+
+    /// Has the typed message with this id read again.
+    fn reported(&mut self, session: &str, id: &str) {
+        let Some(c) = self.sessions.get_mut(session) else { return };
+        c.stale = c.part(id).into_iter().chain(c.stale).min();
+    }
+
+    /// Notes what was read, as `Saved::read` has it. Answers whether that has to be saved.
     fn note_read(&mut self, account: &str, to: HashMap<String, u64>) -> bool {
         if self.identity(account).is_some_and(|a| a.temporary) {
             self.read.extend(to);
@@ -600,7 +834,7 @@ impl State {
     }
 
     /// The reactions to a message, with ours that are on their way.
-    fn reactions(&self, t: &Talk, key: &str, recorded: &[chat::Reaction]) -> Vec<Reaction> {
+    fn reactions(&self, t: &Talk, key: &str, recorded: &[&chat::Reaction]) -> Vec<Reaction> {
         let mut all: Vec<Reaction> = Vec::new();
         for r in recorded {
             match all.iter_mut().find(|a| a.emoji == r.emoji) {
@@ -646,6 +880,44 @@ impl State {
         }
     }
 
+    /// A picture as chat_module has it. `sending` is what we know of it, if we sent it since we started.
+    fn shown(&self, t: &Talk, c: &Session, s: &Shot, sending: Option<&Outgoing>) -> Message {
+        let said = chat::Message { from_self: s.from_self, timestamp_ms: s.timestamp_ms, sender: s.sender.clone(), ..Default::default() };
+        let mut m = self.message(&t.at.account, s.key.clone(), &said);
+        let sent = sending.and_then(|o| o.picture.as_ref()).map(|(picture, _)| picture);
+        let (have, all) = s.pieces.progress();
+        m.body = match s.pieces.picture().or(sent) {
+            Some(picture) => body(picture),
+            None if s.pieces.broken() => Body::Unsupported("a picture that can't be read".into()),
+            None => Body::Media { kind: "image".into(), name: format!("{have} of {all} parts arrived"), caption: None, image: None },
+        };
+        if s.from_self {
+            m.sent = Some(self.sent(t, c, s, sending));
+        }
+        m
+    }
+
+    /// How far a picture of ours went.
+    fn sent(&self, t: &Talk, c: &Session, s: &Shot, sending: Option<&Outgoing>) -> Sent {
+        let pieces = s.progress();
+        let Some(pieces) = pieces.into_iter().collect::<Option<Vec<_>>>().filter(|_| sending.is_none_or(|o| o.state != Out::Queued)) else {
+            // Without us knowing it, we stopped in between, and no longer have the rest.
+            return sending.map_or(Sent::Failed { retry: false }, Outgoing::sent);
+        };
+        let any = |p: Progress| pieces.iter().any(|(have, _)| *have == p);
+        let again = s.parts.values().filter_map(|p| p.id.clone()).any(|id| self.resending.contains(&(c.info.id.clone(), id)));
+        match () {
+            _ if again => Sent::Queued,
+            _ if any(Progress::Failed) => {
+                let held = sending.is_some() || c.live() && !s.failed().is_empty();
+                Sent::Failed { retry: held && self.state_of(t) == ConversationState::Joined }
+            }
+            _ if any(Progress::Sending) => Sent::Queued,
+            _ if any(Progress::Sent) => Sent::HandedOff,
+            _ => Sent::Delivered,
+        }
+    }
+
     /// What the adapter itself has to say in a chat. Ours, so that nobody takes it for a new message.
     fn notice(&self, t: &Talk, key: String, text: &str, timestamp_ms: u64) -> Message {
         let said = chat::Message { from_self: true, progress: Progress::Delivered, timestamp_ms, ..Default::default() };
@@ -658,87 +930,95 @@ impl State {
         let mine: Vec<&Outgoing> = self.outbox.iter().filter(|o| o.at == t.at).collect();
         let by_id = mine.iter().filter_map(|o| Some((o.id.as_deref()?, o.key.as_str()))).collect();
         // Sessions can overlap. Each keeps its own order, also when the clock was set back in between.
-        let mut said: Vec<(u64, &Session, &chat::Message)> = Vec::new();
+        let mut said: Vec<(u64, &Session, Said)> = Vec::new();
         for c in &t.sessions {
-            let mut at = 0;
-            said.extend(c.messages.iter().map(|m| {
-                at = at.max(m.timestamp_ms);
-                (at, *c, m)
-            }));
+            said.extend(c.times().map(|(at, m)| (at, *c, Said::Text(m))));
         }
+        said.extend(t.shots().into_iter().map(|(c, s)| (s.timestamp_ms, c, Said::Shot(s))));
         said.sort_by_key(|(at, ..)| *at);
-        let keys = keys(&said.iter().map(|(_, _, m)| *m).collect::<Vec<_>>(), &by_id);
+        let texts: Vec<&chat::Message> = said.iter().filter_map(|(.., m)| if let Said::Text(m) = m { Some(*m) } else { None }).collect();
+        let mut named = keys(&texts, &by_id).into_iter();
+        let keys: Vec<String> = said
+            .iter()
+            .map(|(.., m)| match m {
+                Said::Text(_) => named.next().unwrap_or_default(),
+                Said::Shot(s) => s.key.clone(),
+            })
+            .collect();
         let known: HashSet<String> = keys.iter().cloned().collect();
-        let of_id: HashMap<&str, usize> =
-            said.iter().enumerate().filter_map(|(i, (_, _, m))| Some((m.message_id.as_deref()?, i))).collect();
-        let quote = |key: &str, m: &chat::Message| Quote {
-            key: Some(key.into()),
-            sender: if m.from_self { Some(account.into()) } else { m.sender.clone() },
-            preview: Some(one_line(&m.content)),
-        };
+        let of_id: HashMap<&str, usize> = said.iter().enumerate().filter_map(|(i, (.., m))| Some((m.id()?.as_str(), i))).collect();
         let lost = Quote { key: None, sender: None, preview: None };
+        let quote = |m: &Message| Quote { key: Some(m.key.clone()), sender: Some(m.sender.address.clone()), preview: preview(m) };
+        let messages: Vec<Message> = said
+            .iter()
+            .zip(keys)
+            .map(|((_, c, m), key)| match m {
+                Said::Text(m) => self.message(account, key, m),
+                Said::Shot(s) => self.shown(t, c, s, mine.iter().find(|o| o.key == key).copied()),
+            })
+            .collect();
         let quotes: Vec<Option<Quote>> = said
             .iter()
-            .map(|(_, _, m)| {
-                let answered = of_id.get(m.reply_to.as_deref()?);
-                Some(answered.map_or_else(|| lost.clone(), |i| quote(&keys[*i], said[*i].2)))
+            .map(|(.., m)| {
+                let answered = of_id.get(m.reply_to()?.as_str());
+                Some(answered.map_or_else(|| lost.clone(), |i| quote(&messages[*i])))
             })
             .collect();
         let mut all: Vec<Row> = Vec::with_capacity(said.len());
         let mut begun: HashSet<&str> = t.sessions.first().map(|c| c.info.id.as_str()).into_iter().collect();
-        for ((key, reply_to), (_, c, m)) in keys.into_iter().zip(quotes).zip(&said) {
-            let read = m.timestamp_ms <= self.read(c);
+        for ((mut message, reply_to), (at, c, m)) in messages.into_iter().zip(quotes).zip(&said) {
+            let (read, mark) = match m {
+                Said::Text(_) => (*at <= self.read(c), (c.info.id.clone(), *at)),
+                Said::Shot(s) => (self.saw(c, s), (pictures(&c.info.id), s.seq())),
+            };
             if begun.insert(&c.info.id) && c.cut_off() {
                 let read = all.last().is_some_and(|r| r.read);
-                let message = self.notice(t, format!("cut-{}", c.info.id), CUT_OFF, m.timestamp_ms);
-                all.push(Row { message, read, session: None, id: None });
+                let message = self.notice(t, format!("cut-{}", c.info.id), CUT_OFF, message.timestamp_ms);
+                all.push(Row::ours(message, read));
             }
-            let mut message = self.message(account, key, m);
             message.reply_to = reply_to;
-            message.reactions = self.reactions(t, &message.key, &m.reactions);
-            if m.progress == Progress::Failed {
-                let again = m.message_id.as_ref().is_some_and(|id| self.resending.contains(&(c.info.id.clone(), id.clone())));
-                let retry = m.message_id.is_some() && c.live() && self.state_of(t) == ConversationState::Joined;
-                message.sent = Some(if again { Sent::Queued } else { Sent::Failed { retry } });
-            } else if m.message_id.is_some() {
-                message.can = self.can(t, Some(c));
+            message.reactions = self.reactions(t, &message.key, &m.reactions());
+            match m {
+                Said::Text(m) if m.progress == Progress::Failed => {
+                    let again = m.message_id.as_ref().is_some_and(|id| self.resending.contains(&(c.info.id.clone(), id.clone())));
+                    let retry = m.message_id.is_some() && c.live() && self.state_of(t) == ConversationState::Joined;
+                    message.sent = Some(if again { Sent::Queued } else { Sent::Failed { retry } });
+                }
+                _ if m.id().is_some() && !matches!(message.sent, Some(Sent::Failed { .. })) => message.can = self.can(t, Some(c)),
+                _ => {}
             }
-            all.push(Row { message, read, session: Some(c.info.id.clone()), id: m.message_id.clone() });
+            all.push(Row { message, read, mark: Some(mark), session: Some(c.info.id.clone()), id: m.id().cloned() });
         }
         if let (None, Some(_), Some(last)) = (t.live(), t.peer(), all.last()) {
             let (at, read) = (last.message.timestamp_ms, last.read);
             // The UI remembers what was read by key, so another time needs another one.
             let key = format!("restarted-{}", last.message.key);
-            all.push(Row { message: self.notice(t, key, RESTARTED, at), read, session: None, id: None });
+            all.push(Row::ours(self.notice(t, key, RESTARTED, at), read));
         }
         for n in self.told.iter().filter(|n| t.sessions.iter().any(|c| c.info.id == n.session)) {
             let at = all.iter().rposition(|r| r.message.timestamp_ms <= n.timestamp_ms).map_or(0, |i| i + 1);
             let read = at.checked_sub(1).is_none_or(|i| all[i].read);
             let message = self.notice(t, n.key.clone(), &n.text, n.timestamp_ms);
-            all.insert(at, Row { message, read, session: None, id: None });
+            all.insert(at, Row::ours(message, read));
         }
         // Our own, so there is nothing to read in them.
         let read = all.last().is_none_or(|r| r.read);
         for o in mine.iter().filter(|o| !known.contains(&o.key)) {
             let unrecorded = chat::Message { from_self: true, content: o.text.clone(), timestamp_ms: o.queued_ms, ..Default::default() };
             let mut m = self.message(account, o.key.clone(), &unrecorded);
+            if let Some((picture, _)) = &o.picture {
+                m.body = body(picture);
+            }
             m.reply_to = o.reply_to.as_ref().map(|key| {
-                let answered = all.iter().find(|r| r.message.key == *key).map(|r| &r.message);
-                answered.map_or_else(
-                    || lost.clone(),
-                    |a| Quote { key: Some(key.clone()), sender: Some(a.sender.address.clone()), preview: preview(a) },
-                )
+                let answered = all.iter().find(|r| r.message.key == *key);
+                answered.map_or_else(|| lost.clone(), |r| quote(&r.message))
             });
             m.reactions = self.reactions(t, &o.key, &[]);
-            m.sent = Some(match o.state {
-                Out::Queued => Sent::Queued,
-                Out::Handed => Sent::HandedOff,
-                Out::Failed { retry } => Sent::Failed { retry },
-            });
+            m.sent = Some(o.sent());
             if !matches!(o.state, Out::Failed { .. }) {
                 m.can = self.can(t, None);
             }
-            all.push(Row { message: m, read, session: None, id: None });
+            all.push(Row::ours(m, read));
         }
         all
     }
@@ -749,9 +1029,28 @@ impl State {
         Some((row.session?, row.id?))
     }
 
+    /// Where a reaction to the message with this key goes.
+    fn to_react(&self, at: &At, key: &str, emoji: &str) -> Option<(String, String)> {
+        let t = self.talk(at)?;
+        match t.shots().into_iter().find(|(_, shot)| shot.key == key) {
+            Some((c, shot)) => Some((c.info.id.clone(), shot.to_react(emoji)?.id.clone()?)),
+            None => self.recorded(at, key),
+        }
+    }
+
+    /// The session and the ids of what has to go out again, if this message failed and chat_module has all of it.
+    fn to_resend(&self, at: &At, key: &str) -> Option<(String, Vec<String>)> {
+        let t = self.talk(at)?;
+        match t.shots().into_iter().find(|(_, shot)| shot.key == key) {
+            Some((c, shot)) => Some((c.info.id.clone(), shot.failed())),
+            None => self.recorded(at, key).map(|(session, id)| (session, vec![id])),
+        }
+    }
+
     fn unread(&self, t: &Talk) -> u32 {
-        let new = |c: &&Session| c.messages.iter().filter(|m| !m.from_self && m.timestamp_ms > self.read(c)).count() as u32;
-        t.sessions.iter().map(new).sum()
+        let new = |c: &&Session| c.times().filter(|(at, m)| !m.from_self && *at > self.read(c)).count() as u32;
+        let pictures = t.shots().into_iter().filter(|(c, s)| !s.from_self && !self.saw(c, s)).count() as u32;
+        t.sessions.iter().map(new).sum::<u32>() + pictures
     }
 
     fn conversation(&self, t: &Talk) -> Conversation {
@@ -792,6 +1091,7 @@ impl State {
                 false => Leaving::Kept,
             },
             changing: self.pending(t).filter_map(|w| if let What::Change(c) = w { Some(c.clone()) } else { None }).collect(),
+            text_only: t.text_only(),
         }
     }
 
@@ -812,6 +1112,8 @@ impl State {
                 state: a.error.as_ref().map_or_else(|| state.clone(), |why| AccountState::Attention(not_started(why))),
                 new_groups: if a.error.is_none() { Invites::Addresses } else { Invites::None },
                 temporary: a.temporary,
+                sends_images: true,
+                run: self.run.clone(),
             })
             .collect()
     }
@@ -873,7 +1175,7 @@ impl State {
         let Some(c) = self.sessions.get(session) else { return };
         let mut taken: HashSet<String> = self.outbox.iter().filter_map(|o| o.id.clone()).collect();
         for o in &mut self.outbox {
-            let settled = o.id.is_some() || !o.unsure && matches!(o.state, Out::Failed { .. });
+            let settled = o.picture.is_some() || o.id.is_some() || !o.unsure && matches!(o.state, Out::Failed { .. });
             if settled || o.session.as_deref() != Some(session) {
                 continue;
             }
@@ -983,6 +1285,36 @@ impl Inner {
                 Err(_) => drop(unread.insert(c.id)),
             }
         }
+        let mut typed = HashMap::new();
+        for c in &list {
+            let stale = self.lock().sessions.get_mut(&c.id).and_then(|have| have.stale.take());
+            let after = {
+                let s = self.lock();
+                match s.sessions.get(&c.id) {
+                    Some(have) if have.seen => {
+                        let since = now_ms().saturating_sub(DELIVERY.as_millis() as u64);
+                        let sent = |shot: &&Shot| {
+                            let again = s.outbox.iter().find(|o| o.key == shot.key).map_or(0, |o| o.queued_ms);
+                            shot.from_self && shot.timestamp_ms.max(again) > since
+                        };
+                        let parts = have.shots.iter().filter(sent).flat_map(|s| &s.parts);
+                        let open = parts.filter(|(_, p)| p.progress != Progress::Delivered).map(|(seq, _)| *seq).min().filter(|_| all);
+                        let changed = open.into_iter().chain(stale).min().map(|first| first - 1);
+                        (changed.is_some() || all && !c.history_only || force == Some(c.id.as_str()))
+                            .then(|| changed.unwrap_or(have.seq).min(have.seq))
+                    }
+                    _ => Some(0),
+                }
+            };
+            match after.and_then(|after| self.typed(&c.id, after)) {
+                Some(messages) => drop(typed.insert(c.id.clone(), messages)),
+                None => {
+                    if let Some(have) = self.lock().sessions.get_mut(&c.id) {
+                        have.stale = have.stale.into_iter().chain(stale).min();
+                    }
+                }
+            }
+        }
         let mut rosters = HashMap::new();
         for c in list.iter().filter(|c| c.group && !c.history_only && c.out.is_none()) {
             if let Ok(members) = self.chat.members(&c.id) {
@@ -992,6 +1324,7 @@ impl Inner {
         let mut addresses: HashSet<String> = list.iter().filter_map(|c| c.peer.clone()).collect();
         addresses.extend(rosters.values().flatten().map(|m| m.address.clone()));
         addresses.extend(read.values().flatten().filter_map(|m| m.sender.clone()));
+        addresses.extend(typed.values().flatten().filter_map(|m| m.sender.clone()));
         addresses.extend(accounts.iter().filter(|a| a.name.is_none()).map(|a| a.address.clone()));
         addresses.retain(|a| self.lock().name(a).is_none());
         let names: Vec<(String, String)> =
@@ -1035,6 +1368,13 @@ impl Inner {
                         have.loaded &= !unread.contains(&c.id);
                     }
                 }
+                if let Some(messages) = typed.remove(&c.id) {
+                    if messages.iter().any(|m| !m.from_self && m.seq > have.seq) {
+                        have.heard = now;
+                    }
+                    messages.into_iter().for_each(|m| have.add(m));
+                    have.seen = true;
+                }
                 if let Some(members) = rosters.remove(&c.id) {
                     have.members = members;
                 }
@@ -1054,6 +1394,19 @@ impl Inner {
             s.told = told;
             s.settle(self.waits.change);
         });
+    }
+
+    /// All typed messages after this one.
+    fn typed(&self, session: &str, mut after: i64) -> Option<Vec<chat::Typed>> {
+        let mut read = Vec::new();
+        loop {
+            let more = self.chat.typed(session, after).ok()?;
+            match more.last() {
+                Some(last) if last.seq > after => after = last.seq,
+                _ => return Some(read),
+            }
+            read.extend(more);
+        }
     }
 
     fn start(&self, preset: &str) -> std::result::Result<(), String> {
@@ -1085,8 +1438,7 @@ impl Inner {
                 if was.as_ref().is_some_and(|was| s.talk(was).is_none()) {
                     s.outbox.retain(|o| Some(&o.at) != was.as_ref());
                 }
-                s.read.remove(&id);
-                if s.saved.read.remove(&id).is_some() {
+                if s.forget(&id) {
                     self.file.write(&s.saved);
                 }
             });
@@ -1165,15 +1517,25 @@ impl Inner {
         if let Some(opened) = opened {
             std::thread::sleep(self.waits.first_message.saturating_sub(opened.elapsed()));
         }
-        let Some((at, text, reply_to)) = ({
+        // Just started, so nothing is known yet of what the other side can read.
+        if !self.lock().sessions.get(&session).is_some_and(|c| c.listed) {
+            self.sync(Some(&session), false);
+        }
+        let Some((at, text, picture, reply_to)) = ({
             let mut s = self.lock();
             s.outbox.iter_mut().find(|o| o.key == key && o.state == Out::Queued).map(|o| {
                 o.session = Some(session.clone());
-                (o.at.clone(), o.text.clone(), o.reply_to.clone())
+                (o.at.clone(), o.text.clone(), o.picture.as_ref().map(|(_, cut)| cut.pieces.clone()), o.reply_to.clone())
             })
         }) else {
             return;
         };
+        if picture.is_some() && self.lock().sessions.get(&session).is_some_and(|c| c.info.text_only) {
+            return self.update(&[&at], |s| {
+                s.outbox.iter_mut().filter(|o| o.key == key).for_each(|o| o.state = Out::Failed { retry: false });
+                s.tell(session, format!("unsent-{key}"), format!("A picture wasn't sent: {NO_PICTURES}."));
+            });
+        }
         // What it answers has an id by now, unless that one failed.
         let (answers, ready) = {
             let s = self.lock();
@@ -1187,13 +1549,18 @@ impl Inner {
                 }
             });
         }
-        let result = self.chat.send(&session, &text, answers.as_deref());
+        let result = match &picture {
+            None => self.chat.send(&session, &text, answers.as_deref()),
+            Some(pieces) => self.send_picture(&at, &session, &key, pieces, answers.as_deref()),
+        };
         self.update(&[&at], |s| {
             let gone = s.talk(&at).is_none_or(|t| t.ended());
             let Some(o) = s.outbox.iter_mut().find(|o| o.key == key) else { return };
             match result {
                 Ok(()) => o.state = Out::Handed,
                 Err(Fail::Refused(_)) => o.state = Out::Failed { retry: !gone },
+                // None of its pieces can show twice.
+                Err(Fail::Unreachable) if picture.is_some() => o.state = Out::Failed { retry: !gone },
                 // Its history will say.
                 Err(Fail::Unreachable) => o.unsure = true,
             }
@@ -1201,24 +1568,60 @@ impl Inner {
         self.sync(Some(&session), false);
     }
 
-    /// Sends a message that failed once more. chat_module says what came of it, also if there was no answer.
-    fn resend(&self, at: &At, session: String, id: String) {
-        // Looked at again, as switching on hiding stops it at once.
-        let result = self.lock().can_send(&at.account).map_err(|e| (e.message, ""));
-        let result = result.and_then(|()| match self.chat.resend(&session, &id) {
-            Err(Fail::Refused(why)) => Err((why, INSTEAD)),
-            _ => Ok(()),
+    /// Sends the pieces of a picture that this session doesn't have yet, and those that failed.
+    fn send_picture(&self, at: &At, session: &str, key: &str, pieces: &[Vec<u8>], reply_to: Option<&str>) -> chat::Result<()> {
+        let sent: Vec<Option<(Progress, Option<String>)>> = {
+            let s = self.lock();
+            let shot = s.sessions.get(session).and_then(|c| c.shots.iter().find(|shot| shot.from_self && shot.key == key));
+            shot.map(|s| s.progress().into_iter().map(|p| p.map(|(p, part)| (p, part.id.clone()))).collect()).unwrap_or_default()
+        };
+        for (i, piece) in pieces.iter().enumerate() {
+            let before = sent.get(i).cloned().flatten();
+            if before.as_ref().is_some_and(|(p, _)| *p != Progress::Failed) {
+                continue;
+            }
+            // Looked at again each time, as switching on hiding stops it at once.
+            self.lock().can_send(&at.account).map_err(|e| Fail::Refused(e.message))?;
+            if let Some((_, Some(id))) = before {
+                match self.chat.resend(session, &id) {
+                    Ok(()) => {
+                        self.lock().reported(session, &id);
+                        continue;
+                    }
+                    Err(Fail::Unreachable) => return Err(Fail::Unreachable),
+                    // Nobody could read it any more. Who has this piece drops the copy.
+                    Err(Fail::Refused(_)) => {}
+                }
+            }
+            self.chat.send_typed(session, pieces::TYPE, &BASE64_STANDARD.encode(piece), reply_to.filter(|_| i == 0))?;
+        }
+        Ok(())
+    }
+
+    /// Sends what failed once more. chat_module says what came of it, also if there was no answer.
+    fn resend(&self, at: &At, session: String, ids: Vec<String>) {
+        let picture = ids.first().is_some_and(|id| self.lock().sessions.get(&session).is_some_and(|c| c.part(id).is_some()));
+        let instead = if picture { INSTEAD_PICTURE } else { INSTEAD };
+        let result = ids.iter().try_for_each(|id| {
+            // Looked at again, as switching on hiding stops it at once.
+            self.lock().can_send(&at.account).map_err(|e| (e.message, ""))?;
+            let result = self.chat.resend(&session, id);
+            self.lock().reported(&session, id);
+            match result {
+                Err(Fail::Refused(why)) => Err((why, instead)),
+                _ => Ok(()),
+            }
         });
         self.sync(Some(&session), false);
         self.update(&[at], |s| {
-            if let Err((why, instead)) = result {
-                s.tell(
-                    session.clone(),
-                    format!("unsent-{id}"),
-                    format!("A message couldn't be sent again: {}.{instead}", why.trim_end_matches('.')),
-                );
+            if let (Err((why, instead)), Some(id)) = (result, ids.first()) {
+                let what = if picture { "picture" } else { "message" };
+                let text = format!("A {what} couldn't be sent again: {}.{instead}", why.trim_end_matches('.'));
+                s.tell(session.clone(), format!("unsent-{id}"), text);
             }
-            s.resending.remove(&(session, id));
+            for id in ids {
+                s.resending.remove(&(session.clone(), id));
+            }
         });
     }
 
@@ -1226,7 +1629,7 @@ impl Inner {
         let Some((at, session, id, emoji, on)) = ({
             let s = self.lock();
             s.reacting.iter().find(|r| r.n == n).and_then(|r| {
-                let (session, id) = s.recorded(&r.at, &r.key)?;
+                let (session, id) = s.to_react(&r.at, &r.key, &r.emoji)?;
                 s.can_send(&r.at.account).ok()?;
                 Some((r.at.clone(), session, id, r.emoji.clone(), r.on))
             })
@@ -1235,6 +1638,7 @@ impl Inner {
             return self.update(&at.iter().collect::<Vec<_>>(), |s| s.reacting.retain(|r| r.n != n));
         };
         let result = self.chat.react(&session, &id, &emoji, on);
+        self.lock().reported(&session, &id);
         self.sync(Some(&session), false);
         self.update(&[&at], |s| {
             if let Err(Fail::Refused(why)) = result {
@@ -1253,12 +1657,7 @@ impl Inner {
         };
         self.chat.remove_account(address).map_err(why)?;
         let mut s = self.lock();
-        let before = s.saved.read.len();
-        for id in &sessions {
-            s.read.remove(id);
-            s.saved.read.remove(id);
-        }
-        if s.saved.read.len() != before {
+        if sessions.iter().filter(|id| s.forget(id)).count() > 0 {
             self.file.write(&s.saved);
         }
         Ok(())
@@ -1267,9 +1666,12 @@ impl Inner {
     fn run(self: &Arc<Self>, job: Job) {
         match job {
             Job::Sync => self.sync(None, false),
-            Job::Read(id) => self.sync(Some(&id), false),
+            Job::Read(id) => {
+                self.lock().reading.remove(&id);
+                self.sync(Some(&id), false);
+            }
             Job::Send(at) => self.send(&at),
-            Job::Resend(at, session, id) => self.resend(&at, session, id),
+            Job::Resend(at, session, ids) => self.resend(&at, session, ids),
             Job::React(n) => self.react(n),
             Job::Start(preset) => self.asked(|| self.start(&preset)),
             Job::SetName(account, name) => self.asked(|| {
@@ -1294,6 +1696,26 @@ impl Inner {
     }
 }
 
+fn body(picture: &Picture) -> Body {
+    let about = &picture.about;
+    Body::Media {
+        kind: "image".into(),
+        name: about.name.clone(),
+        caption: Some(about.caption.clone()).filter(|c| !c.is_empty()),
+        image: Some(Size { width: about.width, height: about.height }),
+    }
+}
+
+/// Makes a picture ready to go.
+fn picture(image: NewImage, caption: &str) -> Result<(Picture, Cut)> {
+    let small = pieces::shrink(image).map_err(not_possible)?;
+    let id = format!("{:x}", SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    let about = About { name: small.name, mime: small.mime, width: small.width, height: small.height, caption: caption.into(), id };
+    let picture = Picture { about, file: small.data };
+    let cut = pieces::cut(&picture).ok_or_else(|| not_possible("this picture and its text are too large for Logos Chat"))?;
+    Ok((picture, cut))
+}
+
 fn members(s: &State, t: &Talk) -> Vec<Member> {
     let me = t.at.account.as_str();
     let member = |address: &str, role| Member { address: address.into(), name: s.name(address), me: address == me, role, can: vec![] };
@@ -1304,7 +1726,8 @@ fn members(s: &State, t: &Talk) -> Vec<Member> {
     } else if let Some(c) = t.live() {
         c.members.clone()
     } else {
-        let wrote = t.sessions.iter().flat_map(|c| &c.messages).filter_map(|m| m.sender.clone());
+        let shown = t.sessions.iter().flat_map(|c| &c.shots).filter_map(|s| s.sender.clone());
+        let wrote = t.sessions.iter().flat_map(|c| &c.messages).filter_map(|m| m.sender.clone()).chain(shown);
         wrote.map(|address| chat::Member { address, ..Default::default() }).collect()
     };
     let runs = t.group() && t.info().admin && s.state_of(t) == ConversationState::Joined;
@@ -1340,6 +1763,7 @@ impl Adapter {
             waits,
             state: Mutex::new(State {
                 saved,
+                run: new_run(),
                 accounts: Vec::new(),
                 read: HashMap::new(),
                 delivery: chat::Status::default(),
@@ -1349,6 +1773,7 @@ impl Adapter {
                 sessions: HashMap::new(),
                 outbox: Vec::new(),
                 resending: HashSet::new(),
+                reading: HashSet::new(),
                 reacting: Vec::new(),
                 changes: Vec::new(),
                 told: Vec::new(),
@@ -1411,7 +1836,21 @@ impl Adapter {
 
     /// chat_module reported something about this conversation, or about all of them.
     pub fn changed(&self, conversation: Option<&str>) {
-        self.job(conversation.map_or(Job::Sync, |c| Job::Read(c.into())));
+        match conversation {
+            None => self.job(Job::Sync),
+            // A picture brings dozens of these at once.
+            Some(c) => {
+                if self.inner.lock().reading.insert(c.into()) {
+                    self.job(Job::Read(c.into()));
+                }
+            }
+        }
+    }
+
+    /// chat_module reported something about this message.
+    pub fn message_changed(&self, conversation: &str, id: &str) {
+        self.inner.lock().reported(conversation, id);
+        self.changed(Some(conversation));
     }
 
     pub fn renamed(&self, address: &str, name: &str) {
@@ -1558,9 +1997,25 @@ impl Provider for Adapter {
         Ok(Window { messages, older, read_to })
     }
 
+    fn image(&self, account: &str, conversation: &str, key: &str) -> Result<String> {
+        let s = self.inner.lock();
+        let t = s.conv(account, conversation)?;
+        if let Some((picture, _)) = s.outbox.iter().find(|o| o.at == t.at && o.key == key).and_then(|o| o.picture.as_ref()) {
+            return Ok(picture.file.clone());
+        }
+        match t.shots().into_iter().find(|(_, shot)| shot.key == key) {
+            Some((_, shot)) => {
+                shot.pieces.picture().map(|p| p.file.clone()).ok_or_else(|| not_possible("this picture hasn't arrived whole"))
+            }
+            None if s.timeline(&t).iter().any(|r| r.message.key == key) => Err(not_possible("this message has no picture")),
+            None => Err(not_found("message")),
+        }
+    }
+
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>> {
-        let (at, found, state, again, can_send) = {
+        let (at, found, state, again, can_send, text_only) = {
             let s = self.inner.lock();
+            action.meant_for(&s.run)?;
             let t = s.conv(account, conversation)?;
             let key = match &action {
                 Action::Send { reply_to, .. } => reply_to.as_ref(),
@@ -1574,7 +2029,7 @@ impl Provider for Adapter {
                 Action::Send { request, .. } => s.outbox.iter().find(|o| o.at == t.at && o.request == *request).map(|o| o.key.clone()),
                 _ => None,
             };
-            (t.at.clone(), found.transpose(), s.state_of(&t), again, s.can_send(account))
+            (t.at.clone(), found.transpose(), s.state_of(&t), again, s.can_send(account), t.text_only())
         };
         if again.is_some() {
             return Ok(again);
@@ -1594,37 +2049,43 @@ impl Provider for Adapter {
                     // Each session up to its last message above this one. Times can't be compared across
                     // sessions: the clock may have been set back in between.
                     let mut to: HashMap<String, u64> = HashMap::new();
-                    for r in rows.into_iter().take(n + 1) {
-                        if let Some(session) = r.session {
-                            to.insert(session, r.message.timestamp_ms);
-                        }
+                    for (session, at) in rows.into_iter().take(n + 1).filter_map(|r| r.mark.filter(|_| !r.read)) {
+                        let last = to.entry(session).or_default();
+                        *last = at.max(*last);
                     }
-                    to.retain(|id, at| s.sessions.get(id).is_some_and(|c| *at > s.read(c)));
                     if s.note_read(&at.account, to) {
                         self.inner.file.write(&s.saved);
                     }
                 });
                 Ok(None)
             }
-            Action::Send { text, reply_to, request } => {
+            Action::Send { text, reply_to, request, image, .. } => {
                 writable()?;
                 if reply_to.is_some() && !offers(Can::Reply) {
                     return Err(not_possible("that message can't be answered"));
                 }
-                if text.is_empty() {
+                if text.is_empty() && image.is_none() {
                     return Err(Error::new(Code::Invalid, "nothing to send"));
                 }
+                if image.is_some() && text_only {
+                    return Err(not_possible(NO_PICTURES));
+                }
+                let picture = image.map(|i| picture(i, &text)).transpose()?;
                 let (key, new) = self.inner.update(&[&at], |s| {
                     // Looked at again under the same lock as the push, so one request is one message.
                     if let Some(o) = s.outbox.iter().find(|o| o.at == at && o.request == request) {
                         return (o.key.clone(), false);
                     }
                     let queued_ms = now_ms();
-                    let key = format!("s-{queued_ms}-{}", s.number());
+                    let key = match &picture {
+                        Some((_, cut)) => format!("i-{}", cut.name),
+                        None => format!("s-{queued_ms}-{}", s.number()),
+                    };
                     s.outbox.push(Outgoing {
                         key: key.clone(),
                         at: at.clone(),
                         text,
+                        picture,
                         reply_to,
                         request,
                         queued_ms,
@@ -1647,11 +2108,15 @@ impl Provider for Adapter {
                 writable()?;
                 // Under one lock with the change, so that pressing twice sends once.
                 let job = self.inner.update(&[&at], |s| {
-                    if let Some((session, id)) = s.recorded(&at, &key) {
-                        let new = s.resending.insert((session.clone(), id.clone()));
-                        return new.then(|| Job::Resend(at.clone(), session, id));
+                    let mut rows = s.timeline(&s.talk(&at)?).into_iter();
+                    rows.find(|r| r.message.key == key && r.message.sent == Some(Sent::Failed { retry: true }))?;
+                    // A picture that is still held goes again in full, without the pieces that are there.
+                    let held = s.outbox.iter().any(|o| o.at == at && o.key == key && o.picture.is_some());
+                    if let Some((session, ids)) = s.to_resend(&at, &key).filter(|_| !held) {
+                        s.resending.extend(ids.iter().map(|id| (session.clone(), id.clone())));
+                        return Some(Job::Resend(at.clone(), session, ids));
                     }
-                    let o = s.outbox.iter_mut().find(|o| o.key == key && o.state == Out::Failed { retry: true })?;
+                    let o = s.outbox.iter_mut().find(|o| o.at == at && o.key == key)?;
                     o.state = Out::Queued;
                     (o.session, o.unsure) = (None, false);
                     o.queued_ms = now_ms();
@@ -1821,6 +2286,6 @@ impl Adapter {
         self.inner.update(&[at], |s| {
             s.changes.push(Pending { session: at.chat.clone(), what, asked: Instant::now() });
         });
-        self.job(Job::Read(at.chat.clone()));
+        self.changed(Some(&at.chat));
     }
 }

@@ -98,14 +98,166 @@ TestCase {
     }
 
     function test_every_kind_of_body_says_something() {
-        const bodies = [{ type: "media", value: { kind: "image/png", name: "cat.png", media: "m" } },
+        const bodies = [{ type: "media", value: { kind: "video", name: "cat.mp4", caption: "jumps", image: null } },
+                        { type: "media", value: { kind: "image", name: "3 of 5 parts arrived", caption: null, image: null } },
                         { type: "deleted" }, { type: "locked" }, { type: "unsupported", value: "a poll" }]
         bridge.history = { x: bodies.map((b, i) => Object.assign(bridge.message("m" + i, "", false), { body: b })) }
         open(0)
         const notes = () => all("bodyNote").filter(t => t.visible).map(t => t.text)
-        tryVerify(() => notes().length === 4)
-        for (const word of ["cat.png", "deleted", "can't read", "a poll"])
+        tryVerify(() => notes().length === 5)
+        for (const word of ["cat.mp4", "Picture not shown: 3 of 5", "deleted", "can't read", "a poll"])
             verify(notes().some(n => n.indexOf(word) >= 0), word)
+        verify(all("text").some(t => t.visible && t.text === "jumps"))
+    }
+
+    // --- pictures ---
+
+    // Stands in for what Basecamp does with a data URL.
+    property var host: ({ sourceFor: url => url, release: () => {} })
+    function inChat() { return all("picture", one("messageList")) }
+
+    function test_a_picture_has_its_place_before_it_is_there() {
+        app.store.pictures.host = host
+        bridge.history = { x: [bridge.picture("p1", 720, 1120, "my cat"), bridge.picture("p2", 48, 32)] }
+        bridge.hold = true
+        open(0)
+        tryVerify(() => { bridge.release(); return inChat().length === 2 })
+        const shown = key => all("picture", one("message:" + key))[0]
+        compare([shown("p1").width, shown("p1").height], [180, 280])
+        compare([shown("p2").width, shown("p2").height], [48, 32])
+        compare(all("text", one("message:p1"))[0].text, "my cat")
+        tryVerify(() => { bridge.release(); return shown("p1").ready && shown("p2").ready })
+        compare([shown("p1").width, shown("p1").height], [180, 280])
+    }
+
+    function test_a_picture_opens_large_and_closes() {
+        app.store.pictures.host = host
+        bridge.history = { x: [bridge.picture("p1", 480, 320, "my cat")] }
+        open(0)
+        tryVerify(() => inChat().length === 1 && inChat()[0].ready)
+        mouseClick(inChat()[0])
+        const view = child("pictureView")
+        tryVerify(() => view.opened)
+        verify(app.dialogOpen)
+        compare(bridge.called("image").length, 1, "the one it has")
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !view.visible)
+        one("messageList").forceActiveFocus()
+        keyClick(Qt.Key_Return)
+        tryVerify(() => view.opened)
+        mouseClick(findChild(view.contentItem, "closePicture"))
+        tryVerify(() => !view.visible)
+        compare(app.store.viewing, null)
+    }
+
+    function test_a_picture_that_failed_can_be_asked_for_again() {
+        app.store.pictures.host = host
+        bridge.history = { x: [bridge.picture("p1", 480, 320)] }
+        bridge.failures = { image: "failed" }
+        open(0)
+        tryVerify(() => all("pictureAgain", one("messageList")).some(l => l.visible))
+        mouseClick(inChat()[0])
+        compare(app.store.viewing, null, "nothing to show large")
+        bridge.failures = {}
+        mouseClick(all("pictureAgain", one("messageList"))[0])
+        tryVerify(() => inChat()[0].ready)
+    }
+
+    function test_a_picked_picture_is_sent_with_words_or_without() {
+        app.store.pictures.host = host
+        open(0)
+        const composer = one("composer")
+        verify(!composer.sendable)
+        composer.attach("/home/me/my cat.png")
+        compare(bridge.called("open_image")[0].args, ["/home/me/my cat.png"])
+        tryVerify(() => one("attached").visible && all("picture", one("attached"))[0].ready)
+        open(1)
+        verify(!one("attached").visible)
+        open(0)
+        verify(one("attached").visible, "a draft keeps it")
+        mouseClick(one("sendButton"))
+        compare([sends()[0].text, sends()[0].image.data], ["", bridge.cat])
+        verify(!one("attached").visible && !composer.sendable)
+        open(1)
+        open(0)
+        verify(!one("attached").visible, "what was sent is no draft")
+        compare(app.store.drafts, {})
+        composer.attach("/home/me/my cat.png")
+        one("messageField").text = "my cat"
+        keyClick(Qt.Key_Return)
+        compare([sends()[1].text, sends()[1].image.name], ["my cat", "cat.png"])
+        tryVerify(() => inChat().length === 2)
+        composer.attach("/home/me/my cat.png")
+        waitForRendering(app)
+        mouseClick(one("detach"))
+        one("messageField").text = "no cat"
+        keyClick(Qt.Key_Return)
+        compare(sends()[2].image, null)
+    }
+
+    function test_nothing_is_sent_while_the_file_is_read() {
+        open(0)
+        const composer = one("composer")
+        bridge.hold = true
+        composer.attach("/home/me/cat.png")
+        one("messageField").text = "look"
+        verify(one("attachedName").text.indexOf("Reading cat.png") >= 0)
+        composer.submit()
+        compare(sends().length, 0)
+        bridge.failures = { open_image: "not_possible" }
+        bridge.release()
+        verify(!one("attached").visible)
+        compare(one("messageField").text, "look")
+        verify(child("toast").visible || one("toast").visible)
+    }
+
+    function test_a_picture_that_was_not_sent_stays_in_sight() {
+        app.store.pictures.host = host
+        open(0)
+        one("composer").attach("/home/me/cat.png")
+        bridge.failures = { act: "failed" }
+        one("composer").submit()
+        tryVerify(() => all("sendAgain").some(l => l.visible))
+        tryVerify(() => all("picture", one("pending"))[0].ready)
+        bridge.failures = {}
+        mouseClick(one("sendAgain"))
+        compare(sends()[1].image.data, bridge.cat)
+    }
+
+    function test_a_picture_that_was_not_kept_says_so() {
+        app.store.setDraft(JSON.stringify(Object.values(bridge.chatList[0].place)), { text: "my cat", replyTo: null, lost: "cat.png" })
+        open(0)
+        verify(one("attached").visible)
+        compare(one("attachedName").text, "cat.png wasn't kept. Attach it again to send it.")
+        one("composer").attach("/home/me/cat.png")
+        compare([one("attachedName").text, one("messageField").text], ["cat.png", "my cat"])
+        mouseClick(one("detach"))
+        verify(!one("attached").visible)
+        const place = bridge.chatList[0].place
+        app.store.outbox = { [JSON.stringify(Object.values(place))]: [
+            { request: "r", place: place, text: "", replyTo: null, chat: app.store.selectedKey, parent: null, lost: "cat.png",
+              state: "failed", note: "Not sent: no", attempts: 0, due: 0, key: null, run: null }] }
+        tryVerify(() => all("pendingState").some(t => t.text.indexOf("Not sent: no. cat.png wasn't kept.") === 0))
+        verify(!one("sendAgain").visible && one("discard").visible)
+    }
+
+    function test_an_account_that_sends_no_pictures_offers_none() {
+        open(0)
+        verify(one("attachButton").visible)
+        const other = bridge.adapter("one")
+        other.accounts[0].sends_images = false
+        bridge.adapterList = [other]
+        app.store.refreshAdapters()
+        tryVerify(() => !one("attachButton").visible)
+    }
+
+    function test_no_picture_is_offered_to_an_app_that_shows_only_text() {
+        bridge.chatList[0].conversation.text_only = true
+        app.store.refreshConversations()
+        open(1)
+        verify(one("attachButton").visible)
+        open(0)
+        tryVerify(() => !one("attachButton").visible)
     }
 
     function test_each_chat_keeps_its_draft() {
@@ -435,7 +587,7 @@ TestCase {
         tryVerify(() => all("openEarlier").some(l => l.visible))
         mouseClick(all("openEarlier").find(l => l.visible))
         compare(app.store.selected.conversation, "x")
-        verify(titles().indexOf("Earlier chats (1)") >= 0)
+        tryVerify(() => titles().indexOf("Earlier chats (1)") >= 0)
     }
 
     // --- spaces ---
@@ -1117,9 +1269,14 @@ TestCase {
         compare(all("emptyAddress").length + all("emptyCode").length, 0)
     }
 
-    // The groups of an address as a dialog shows it.
-    function inBlocks(name) {
-        return all("block", child(name)).map(b => b.text)
+    // A dialog shows an address whole, and selecting or copying it takes exactly that.
+    function isOneString(name, address) {
+        const item = child(name)
+        item.textItem.selectAll()
+        compare(item.textItem.selectedText, address)
+        item.textItem.deselect()
+        compare(item.copyButtonItem.value, address)
+        tryVerify(() => item.textItem.contentWidth <= item.textItem.width)
     }
 
     function keysAreAddresses() {
@@ -1139,9 +1296,7 @@ TestCase {
             // Exactly that, as what reads it takes it all.
             compare(child("myCode").text, address)
             verify(child("myCode").fits)
-            compare(inBlocks("codeAddress").join(""), address)
-            compare(inBlocks("codeAddress").length, 16)
-            compare(child("copyCode").value, address)
+            isOneString("codeAddress", address)
             mouseClick(child("codeClose"))
             tryVerify(() => !child("myCode").visible)
         }
@@ -1183,8 +1338,8 @@ TestCase {
 
         mouseClick(one("detailsVerify"))
         tryVerify(() => child("verifyYes").visible)
-        compare(inBlocks("verifyAddress"), ["@the", "m"])
-        compare(inBlocks("verifyOwn"), ["@me"])
+        isOneString("verifyAddress", "@them")
+        isOneString("verifyOwn", "@me")
         // A stray key is not an answer.
         keyClick(Qt.Key_Return)
         keyClick(Qt.Key_Space)

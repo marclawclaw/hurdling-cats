@@ -177,7 +177,13 @@ fn two_people_chat() {
     // What is written while the node is away goes nowhere, and what others write then arrives later.
     hers.stop();
     alice.becomes(AccountState::Connecting);
-    let send = Action::Send { text: "once".into(), reply_to: None, request: "r-once".into() };
+    let send = Action::Send {
+        text: "once".into(),
+        reply_to: None,
+        request: "r-once".into(),
+        run: conformance::run_of(&*alice, ACCOUNT),
+        image: None,
+    };
     assert_eq!(alice.act(ACCOUNT, &pia, send.clone()).unwrap_err().code, Code::Unavailable);
     hers.start();
     alice.becomes(AccountState::Online);

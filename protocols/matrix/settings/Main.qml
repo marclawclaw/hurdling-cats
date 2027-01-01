@@ -577,7 +577,7 @@ Rectangle {
             Heading { text: "Good to know" }
             Note {
                 objectName: "limits"
-                text: "Pictures and files show as their names only. There is room for one Matrix account here."
+                text: "Videos and other files show as their names only. There is room for one Matrix account here."
             }
 
             Heading { text: "Leave" }

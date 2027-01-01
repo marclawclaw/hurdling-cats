@@ -15,7 +15,7 @@ use std::time::Duration;
 const QUICK: Duration = Duration::from_secs(5);
 /// For what waits for its network.
 const NETWORK: Duration = Duration::from_secs(60);
-/// A full window of long messages is far below this.
+/// More than the largest image in base64, and far more than a full window of long messages.
 const MAX_REPLY: usize = 16 << 20;
 /// How long a listener may outlive its subscription.
 const LISTEN: Duration = Duration::from_millis(500);
@@ -71,6 +71,10 @@ impl Provider for Ipc {
     fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window> {
         let before = before.unwrap_or_default();
         self.ask(QUICK, |c, f| c.window_async_with_timeout(account, conversation, before, limit.into(), QUICK, f))
+    }
+
+    fn image(&self, account: &str, conversation: &str, key: &str) -> Result<String> {
+        self.ask(NETWORK, |c, f| c.image_async_with_timeout(account, conversation, key, NETWORK, f))
     }
 
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>> {

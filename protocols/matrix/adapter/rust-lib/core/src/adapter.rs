@@ -576,8 +576,16 @@ impl Provider for Adapter {
     }
 
     fn accounts(&self) -> Result<Vec<Account>> {
-        let shut =
-            |a: &Known, state| Account { id: a.user.clone(), address: a.user.clone(), name: None, state, new_groups: Invites::Addresses, temporary: false };
+        let shut = |a: &Known, state| Account {
+            id: a.user.clone(),
+            address: a.user.clone(),
+            name: None,
+            state,
+            new_groups: Invites::Addresses,
+            temporary: false,
+            sends_images: true,
+            run: String::new(),
+        };
         Ok(match &self.inner.state.lock().unwrap().phase {
             Phase::Empty => vec![],
             Phase::Opening(a) => vec![shut(a, AccountState::Connecting)],
@@ -604,6 +612,10 @@ impl Provider for Adapter {
 
     fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window> {
         self.session(account)?.window(conversation, before, limit)
+    }
+
+    fn image(&self, account: &str, conversation: &str, key: &str) -> Result<String> {
+        self.session(account)?.image(conversation, key)
     }
 
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>> {

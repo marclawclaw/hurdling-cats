@@ -17,7 +17,7 @@ Rectangle {
     readonly property bool narrow: !shell.twoPane
     property bool showSettings: false
     readonly property bool dialogOpen: newChatDialog.opened || groupDialog.opened || inviteLinkDialog.opened || confirmDialog.opened || renameDialog.opened || askDialog.opened
-                                       || infoDialog.opened || myCodeDialog.opened || verifyDialog.opened
+                                       || infoDialog.opened || myCodeDialog.opened || verifyDialog.opened || pictureView.opened
     readonly property bool ready: store.loaded && store.adaptersLoaded
     readonly property bool usable: ready && store.adapters.length > 0
     // The hub has had long enough to answer.
@@ -436,6 +436,7 @@ Rectangle {
     RenameDialog { id: renameDialog; parent: root }
     AskDialog { id: askDialog; objectName: "askDialog"; parent: root }
     InfoDialog { id: infoDialog; parent: root }
+    PictureView { id: pictureView; parent: root; store: store }
 
     VerifyDialog {
         id: verifyDialog

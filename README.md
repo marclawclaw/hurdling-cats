@@ -38,7 +38,8 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
 - In a group, "Admin" is whoever may change what others may do. Matrix knows levels between that and nothing, such as
   moderators: they count as members here. In many groups nobody can remove another admin or take that role back.
 - Reading a chat sends read receipts, unless you make them private in Matrix Settings.
-- Images and files show as their name only. One account at a time.
+- Pictures show and can be sent, made smaller and without the place and camera in their files. Videos and other files
+  show as their name only. One account at a time.
 - What you have written and not sent is kept on this computer too, encrypted in the same way. Settings > Chats says where its key is.
 - To leave, use "Log out" in Matrix Settings. "Remove anyway" can leave the session open on the server.
 - Module names aren't signed in Basecamp, so any module you install could pose as Hurdling Cats.
@@ -65,6 +66,8 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
   start a chat with people on other apps while it is on, and it starts and stops when you restart Basecamp.
 - Message history and keys are stored by Logos Chat itself, under a key derived from the file's path. Treat them as
   unencrypted.
+- **Pictures only work with people who use Hurdling Cats**, and arrive small, at most 40 KB, because that is what fits
+  through Logos' mixnet. Logos' own Chat app can't show them, so none are sent to it.
 - Both people must be on the same network. This app starts on `logos.dev`; the stock Chat app defaults to
   `logos.test`.
 - Hurdling Cats uses [φ Chat Module](https://github.com/marclawclaw/logos-chat-module), our fork of Logos' own, with an

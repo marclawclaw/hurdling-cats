@@ -30,9 +30,12 @@ until_true() { # what, jq condition, hub method and arguments
 str() { jq -nc --arg s "$1" '$s'; }
 # As JSON in a string, which is how the hub takes places and actions.
 place() { jq -nc --arg m "$1" --arg c "${2:-direct}" '{module: $m, account: "main", conversation: $c} | tojson'; }
-message() { jq -nc --arg t "$1" '{type: "send", text: $t, reply_to: null, request: $t} | tojson'; }
+message() { # module, text
+  jq -nc --arg r "$(ok adapters | jq -r --arg m "$1" '.[] | select(.module == $m).accounts[0].run')" --arg t "$2" \
+    '{type: "send", text: $t, reply_to: null, request: $t, run: $r} | tojson'
+}
 round_trip() { # module, text
-  local key; key=$(quick act "$(place "$1")" "$(message "$2")")
+  local key; key=$(quick act "$(place "$1")" "$(message "$1" "$2")")
   quick window "$(place "$1")" '""' 1 | jq -e --argjson k "$key" --arg t "$2" \
     '.messages[0] | .key == $k and .body.value.plain == $t' >/dev/null || fail "$2 is not in $1's window"
 }
@@ -78,7 +81,7 @@ until_true "listed" 'any(.conversation.preview == "news from alice")' conversati
 echo "-- spaces, a thread, and marking unread"
 quick spaces | jq -e 'length == 2 and .[0].space.sections[1].conversations == ["kittens", "lobby"]' >/dev/null || fail "spaces: $(ok spaces)"
 thread=$(ok window "$(place $A general)" '""' 9 | jq -r '.messages[0].thread.conversation')
-ok act "$(place $A "$thread")" "$(message "sent to a thread")" >/dev/null
+ok act "$(place $A "$thread")" "$(message $A "sent to a thread")" >/dev/null
 ok window "$(place $A general)" '""' 9 | jq -e '.messages[0].thread.count == 3 and all(.messages[]; .body.value.plain != "sent to a thread")' >/dev/null \
   || fail "the thread's reply is not where it belongs"
 # The first mock has this mark, and the hub keeps it for the second.
@@ -106,6 +109,8 @@ call $A delay 0 >/dev/null
 
 echo "-- one crashes"
 forget
+before=$(message $A "sent before the crash")
+ok act "$(place $A)" "$before" >/dev/null
 # In the background, because no answer comes.
 ctl --timeout 1000 call $A crash >/dev/null 2>&1 &
 sleep 0.3
@@ -120,6 +125,7 @@ echo "-- and comes back"
 ctl module load $A >/dev/null || ctl module reload $A >/dev/null || fail "load again"
 until_true "running again" "all(.state == \"running\")" adapters
 until_true "its chats again" 'map(.place.module) | unique | length == 2' conversations
+[[ $(ask act "$(place $A)" "$before" | jq -r .error.code) == unavailable ]] || fail "what was meant for the run before is taken"
 round_trip $A "sent after coming back"
 sleep 1; forget
 call $A receive main direct 'json:"@alice:mock"' "still here" >/dev/null

@@ -1,4 +1,4 @@
-//! What the adapter asks of chat_module, as its .lidl declares it.
+//! What the adapter asks of chat_module, as the .lidl of our fork, phi_chat_module, declares it.
 
 use hurdling_cats_interface::contract::{Change, Inviters};
 
@@ -97,6 +97,22 @@ pub struct Message {
     pub reactions: Vec<Reaction>,
 }
 
+/// A message that isn't text. chat_module keeps them apart from `Message`s and from a conversation's counts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Typed {
+    /// Grows with each that chat_module records for an identity.
+    pub seq: i64,
+    pub from_self: bool,
+    pub content_type: String,
+    pub payload_base64: String,
+    pub timestamp_ms: u64,
+    pub sender: Option<String>,
+    pub message_id: Option<String>,
+    pub progress: Progress,
+    pub reply_to: Option<String>,
+    pub reactions: Vec<Reaction>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Member {
     pub address: String,
@@ -125,6 +141,9 @@ pub trait Chat: Send + Sync + 'static {
     fn add_members(&self, conversation: &str, addresses: &[String]) -> Result<()>;
     /// `reply_to` is the id of the message that it answers.
     fn send(&self, conversation: &str, text: &str, reply_to: Option<&str>) -> Result<()>;
+    fn send_typed(&self, conversation: &str, content_type: &str, payload_base64: &str, reply_to: Option<&str>) -> Result<()>;
+    /// Some of those after `after`, oldest first. None if there are no more.
+    fn typed(&self, conversation: &str, after: i64) -> Result<Vec<Typed>>;
     /// Sends a message that failed once more, under the id it has.
     fn resend(&self, conversation: &str, message: &str) -> Result<()>;
     fn react(&self, conversation: &str, message: &str, emoji: &str, on: bool) -> Result<()>;

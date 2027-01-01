@@ -508,6 +508,7 @@ Rectangle {
                           + "If somebody restarts Logos' own Chat app, what you send is lost until they write to you.\n\n"
                           + "Groups only work with people who use Hurdling Cats, not yet with Logos' own Chat app. Changes to a group "
                           + "take about two minutes.\n\n"
+                          + "Pictures only work with people who use Hurdling Cats too. They arrive small, at most 40 KB.\n\n"
                           + "Nobody is told whether you read their messages. Messages are kept on this computer without "
                           + "real encryption.\n\n"
                           + "These identities are separate from the one in Logos' own Chat app."

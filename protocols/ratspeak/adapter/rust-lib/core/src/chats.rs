@@ -99,6 +99,7 @@ impl Chat {
             inviters: None,
             leaving: Leaving::Forgotten,
             changing: vec![],
+            text_only: false,
         }
     }
 

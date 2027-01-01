@@ -30,6 +30,7 @@ pub fn reading(p: &dyn Provider) -> std::result::Result<(), Vec<String>> {
         threads(p),
         refused_groups(p),
         managing(p),
+        images(p),
     ])
 }
 
@@ -37,8 +38,10 @@ pub fn reading(p: &dyn Provider) -> std::result::Result<(), Vec<String>> {
 pub fn sending(p: &dyn Provider, account: &str, conversation: &str) -> std::result::Result<(), Vec<String>> {
     collect([
         send_once(p, account, conversation),
+        send_to_another_run(p, account, conversation),
         can_matches_act(p, account, conversation),
         thread(p, account, conversation),
+        image(p, account, conversation),
         group(p, account),
     ])
 }
@@ -142,6 +145,21 @@ pub fn threads(p: &dyn Provider) -> Check {
             ensure!(!all.iter().any(|(b, c)| (a, &t.conversation) == (b, &c.id)), "{at} is listed as a conversation");
             let w = newest(p, a, &t.conversation).map_err(|e| format!("{at}: {e}"))?;
             ensure!(w.messages.iter().all(|r| r.key != m.key), "{at} repeats the message it hangs from");
+        }
+    }
+    Ok(())
+}
+
+/// The newest messages have a picture's file where they say so, and nowhere else.
+pub fn images(p: &dyn Provider) -> Check {
+    for (a, c) in everything(p)? {
+        for m in newest(p, &a, &c.id)?.messages {
+            let at = format!("{a}/{}: image of {}", c.id, m.key);
+            if matches!(m.body, Body::Media { image: Some(_), .. }) {
+                ensure!(!p.image(&a, &c.id, &m.key).context(&at)?.is_empty(), "{at}: an empty file");
+            } else {
+                expect_code(p.image(&a, &c.id, &m.key), Code::NotPossible, &format!("{at}, which it doesn't have"))?;
+            }
         }
     }
     Ok(())
@@ -355,8 +373,14 @@ fn unique() -> String {
     format!("conformance-{nanos}-{}", N.fetch_add(1, Ordering::Relaxed))
 }
 
-fn say(text: &str, reply_to: Option<&str>) -> Action {
-    Action::Send { text: text.into(), reply_to: reply_to.map(Into::into), request: unique() }
+/// The account's run, for a `Send` that is to be taken. Empty for an account that isn't there.
+pub fn run_of(p: &dyn Provider, account: &str) -> String {
+    p.accounts().unwrap_or_default().into_iter().find(|a| a.id == account).map(|a| a.run).unwrap_or_default()
+}
+
+fn say(p: &dyn Provider, account: &str, text: &str, reply_to: Option<&str>) -> Action {
+    let run = run_of(p, account);
+    Action::Send { text: text.into(), reply_to: reply_to.map(Into::into), request: unique(), run, image: None }
 }
 
 /// The newest messages, checked.
@@ -378,7 +402,7 @@ fn send_and_read(p: &dyn Provider, account: &str, conversation: &str, action: Ac
 
 pub fn send_once(p: &dyn Provider, account: &str, conversation: &str) -> Check {
     let text = unique();
-    let action = say(&text, None);
+    let action = say(p, account, &text, None);
     let first = send_and_read(p, account, conversation, action.clone())?;
     ensure!(first.sender.me && first.sent.is_some(), "send: {} is not marked as ours with a send state", first.key);
     let again = p.act(account, conversation, action).context("send again")?;
@@ -386,6 +410,50 @@ pub fn send_once(p: &dyn Provider, account: &str, conversation: &str) -> Check {
     let copies =
         newest(p, account, conversation)?.messages.iter().filter(|m| matches!(&m.body, Body::Text { plain, .. } if *plain == text)).count();
     ensure!(copies == 1, "send: one request made {copies} messages");
+    Ok(())
+}
+
+/// What is meant for another run may have been sent in that one.
+pub fn send_to_another_run(p: &dyn Provider, account: &str, conversation: &str) -> Check {
+    ensure!(!run_of(p, account).is_empty(), "run: {account} can send, and has none");
+    for other in [String::new(), new_run()] {
+        let text = unique();
+        let action = Action::Send { text: text.clone(), reply_to: None, request: unique(), run: other, image: None };
+        expect_code(p.act(account, conversation, action), Code::Unavailable, "a send that is meant for another run")?;
+        let shown =
+            newest(p, account, conversation)?.messages.iter().any(|m| matches!(&m.body, Body::Text { plain, .. } if *plain == text));
+        ensure!(!shown, "a send that is meant for another run was shown");
+    }
+    Ok(())
+}
+
+/// One black pixel, as a PNG in base64.
+const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mNgAAAAAgAB5Sfe/AAAAABJRU5ErkJggg==";
+
+/// Where the account sends images, one comes back as it was, with what was written with it or as a message of its own.
+pub fn image(p: &dyn Provider, account: &str, conversation: &str) -> Check {
+    let (a, c) = (account, conversation);
+    let sends = p.accounts().context("accounts")?.iter().any(|x| x.id == a && x.sends_images);
+    let image = NewImage { name: "pixel.png".into(), mime: "image/png".into(), width: 1, height: 1, data: PIXEL.into() };
+    let send =
+        |text: &str| Action::Send { text: text.into(), reply_to: None, request: unique(), run: run_of(p, a), image: Some(image.clone()) };
+    if !sends {
+        return expect_code(p.act(a, c, send("conformance: image")), Code::NotPossible, "an image, which the account doesn't send");
+    }
+    let text = unique();
+    for text in ["", &text] {
+        send_and_read(p, a, c, send(text))?;
+        let all = newest(p, a, c)?.messages;
+        let shown = all.iter().rev().find(|m| matches!(m.body, Body::Media { image: Some(_), .. })).ok_or("image: not shown")?;
+        ensure!(shown.sender.me, "image: the newest is not ours");
+        ensure!(p.image(a, c, &shown.key).context("image, just sent")? == PIXEL, "image: another file came back");
+        let said = all.iter().any(|m| match &m.body {
+            Body::Text { plain, .. } => plain == text,
+            Body::Media { caption, .. } => caption.as_deref() == Some(text),
+            _ => false,
+        });
+        ensure!(text.is_empty() || said, "image: what was written with it is lost");
+    }
     Ok(())
 }
 
@@ -397,21 +465,21 @@ pub fn can_matches_act(p: &dyn Provider, account: &str, conversation: &str) -> C
     if let Some(m) = &theirs {
         refused(p, a, c, m)?;
         if m.can.contains(&Can::Reply) {
-            send_and_read(p, a, c, say("conformance: reply", Some(&m.key)))?;
+            send_and_read(p, a, c, say(p, a, "conformance: reply", Some(&m.key)))?;
         }
         if m.can.contains(&Can::React) {
             react(p, a, c, &m.key)?;
         }
     }
 
-    let mine = send_and_read(p, a, c, say("conformance: can", None))?;
+    let mine = send_and_read(p, a, c, say(p, a, "conformance: can", None))?;
     let key = mine.key.clone();
     refused(p, a, c, &mine)?;
     if mine.sent != Some(Sent::Failed { retry: true }) {
         expect_code(p.act(a, c, Action::Retry { key: key.clone() }), Code::NotPossible, "retry of a message that didn't fail")?;
     }
     if mine.can.contains(&Can::Reply) {
-        send_and_read(p, a, c, say("conformance: reply", Some(&key)))?;
+        send_and_read(p, a, c, say(p, a, "conformance: reply", Some(&key)))?;
     }
     if mine.can.contains(&Can::React) {
         react(p, a, c, &key)?;
@@ -438,7 +506,7 @@ fn refused(p: &dyn Provider, account: &str, conversation: &str, m: &Message) -> 
         }
         let key = m.key.clone();
         let action = match can {
-            Can::Reply => say("conformance: reply", Some(&key)),
+            Can::Reply => say(p, account, "conformance: reply", Some(&key)),
             Can::Edit => Action::Edit { key, text: "conformance: edit".into() },
             Can::Delete => Action::Delete { key },
             Can::React => Action::React { key, emoji: "👍".into(), on: true },
@@ -453,7 +521,7 @@ fn refused(p: &dyn Provider, account: &str, conversation: &str, m: &Message) -> 
 /// Where a thread is offered, a reply in it stays out of the conversation and shows on its message.
 pub fn thread(p: &dyn Provider, account: &str, conversation: &str) -> Check {
     let (a, c) = (account, conversation);
-    let root = send_and_read(p, a, c, say("conformance: thread", None))?;
+    let root = send_and_read(p, a, c, say(p, a, "conformance: thread", None))?;
     if !root.can.contains(&Can::Thread) {
         return Ok(());
     }
@@ -461,7 +529,7 @@ pub fn thread(p: &dyn Provider, account: &str, conversation: &str) -> Check {
     let id = p.act(a, c, open.clone()).context("thread, which can offers")?.ok_or("thread: answered no id")?;
     ensure!(p.act(a, c, open).context("thread again")?.as_ref() == Some(&id), "thread: asking twice answers two ids");
     ensure!(newest(p, a, &id)?.messages.is_empty(), "thread: a new one is not empty");
-    let reply = send_and_read(p, a, &id, say("conformance: in a thread", None))?;
+    let reply = send_and_read(p, a, &id, say(p, a, "conformance: in a thread", None))?;
     ensure!(!reply.can.contains(&Can::Thread), "thread: offers a thread in a thread");
     ensure!(find(p, a, c, &reply.key)?.is_none(), "thread: its reply is in the conversation too");
     let t = find(p, a, c, &root.key)?.ok_or("thread: its message is gone")?.thread.ok_or("thread: not shown on its message")?;
@@ -510,7 +578,7 @@ fn leave(p: &dyn Provider, account: &str, id: &str) -> Check {
         let ended = || Ok(listed(p, account, id)?.is_some_and(|c| matches!(c.state, ConversationState::Ended(_))));
         shows("leave, which keeps the group to be read", ended)?;
         newest(p, account, id)?;
-        expect_code(p.act(account, id, say("conformance: left", None)), Code::NotPossible, "send to a group that we left")?;
+        expect_code(p.act(account, id, say(p, account, "conformance: left", None)), Code::NotPossible, "send to a group that we left")?;
         p.leave(account, id).context("delete the group that we left")?;
     }
     shows("leave", || Ok(listed(p, account, id)?.is_none()))

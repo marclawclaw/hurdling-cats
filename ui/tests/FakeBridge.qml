@@ -37,7 +37,17 @@ QtObject {
     // The same for single calls: an error code or "", by method and arguments.
     property var failing: null
     property var sentRequests: ({})
+    // Does what it is asked with `act`, and nobody hears of it.
+    property bool losesAnswers: false
+    // How often each adapter stopped.
+    property var stops: ({})
     property int nextKey: 0
+    // A cat's head, 48 by 32, in base64.
+    readonly property string cat: "iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAAnElEQVR42u3YMQqAMAwF0ByngyfS83hLj+Hk5FDooFDSn3xNIZBN"
+            + "8/soklLl3LdQJQnyA5WywMvoe0WfWAvT6HvnBLVEwDTaOyHokThkAnoFSGy5lqf+IEuBIJKmbxL483TcFdMcYpvkMw1xDv0Meode"
+            + "x1qrs3DnnQRRQbEGI8lEOVwTlINx8rMs4mlvNHFvriSKw1Xa0ZE/G9R1A+LXKqnwaWYkAAAAAElFTkSuQmCC"
+    // What `open_image` answers.
+    property var picked: ({ name: "cat.png", mime: "image/png", width: 48, height: 32, data: cat })
 
     function onModuleEvent(module, event) { return true }
 
@@ -46,6 +56,8 @@ QtObject {
         var answer = function () {
             var code = failures[method] || failing && failing(method, args)
             var reply = code ? { error: { code: code, message: "no" } } : bridge.answer(method, args)
+            if (method === "act" && losesAnswers)
+                reply = { error: { code: "unavailable", message: "no answer" } }
             done(JSON.stringify(JSON.stringify(reply)))
         }
         if (method === "kept" || method === "set_kept" ? holdKept : hold)
@@ -73,7 +85,7 @@ QtObject {
     }
 
     function answer(method, args) {
-        var place = ["window", "act", "members", "threads"].indexOf(method) >= 0 ? JSON.parse(args[0]) : null
+        var place = ["window", "act", "members", "threads", "image"].indexOf(method) >= 0 ? JSON.parse(args[0]) : null
         switch (method) {
         case "adapters": return { ok: adapterList }
         case "conversations": return { ok: chatList }
@@ -138,14 +150,20 @@ QtObject {
             return { ok: { messages: shown, older: start > 0 ? "more" : olderAtStart[place.conversation] || "start",
                            read_to: shown.some(function (m) { return m.key === read }) ? read : null } }
         }
+        case "image": return { ok: "data:image/png;base64," + cat }
+        case "open_image": return { ok: picked }
         case "act": {
             var action = JSON.parse(args[1])
             if (action.type === "thread")
                 return { ok: place.conversation + "/" + action.key }
             if (action.type !== "send")
                 return { ok: null }
+            if (action.run !== (adapterList.find(function (a) { return a.module === place.module }).accounts[0] || {}).run)
+                return { error: { code: "unavailable", message: "restarted" } }
             if (!sentRequests[action.request]) {
                 var m = message("s" + (++nextKey), action.text, true)
+                if (action.image)
+                    m.body = picture(action.image.name, 48, 32, action.text || null).body
                 sentRequests[action.request] = m.key
                 history[place.conversation] = (history[place.conversation] || []).concat([m])
             }
@@ -172,10 +190,23 @@ QtObject {
                  reactions: [], sent: me ? { type: "accepted" } : null, thread: null, can: [] }
     }
 
+    function picture(key, width, height, caption) {
+        return Object.assign(message(key, "", false), { body: { type: "media", value: { kind: "image", name: key + ".png",
+                             caption: caption || null, image: { width: width, height: height } } } })
+    }
+
+    // One that is said to have stopped, or is restarted, is another run from then on, which has forgotten all requests.
+    function restartAdapter(module) {
+        stops[module] = (stops[module] || 0) + 1
+        sentRequests = {}
+    }
+
     function adapter(module, state) {
+        if (state && state !== "running")
+            restartAdapter(module)
         return { module: module, state: state || "running", accounts: [{ id: "a", address: "@me", name: null,
-                 state: { type: "online" }, new_groups: "none" }],
-                 info: { contract: "0.4.0", protocol: "P-" + module, settings_app: module + "_ui", address_hint: "@x" } }
+                 state: { type: "online" }, new_groups: "none", run: !state || state === "running" ? module + " " + (stops[module] || 0) : "", sends_images: true }],
+                 info: { contract: "0.7.0", protocol: "P-" + module, settings_app: module + "_ui", address_hint: "@x" } }
     }
 
     function chat(module, id, unread) {

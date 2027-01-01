@@ -19,6 +19,7 @@ enum Fault {
     EmptyForUnknownAccount,
     OffersWhereClosed,
     SendsAgain,
+    TakesAnyRun,
     ActsWithoutOffering,
     OffersWithoutActing,
     EditDoesNothing,
@@ -46,6 +47,9 @@ enum Fault {
     KeepsTheRole,
     KeepsThoseRemoved,
     WritesWhereLeft,
+    ImagesUnoffered,
+    SendsAnotherImage,
+    LosesTheCaption,
 }
 
 struct Broken {
@@ -151,12 +155,20 @@ impl Provider for Broken {
         Ok(w)
     }
 
+    fn image(&self, account: &str, conversation: &str, key: &str) -> Result<String> {
+        match self.fault {
+            Fault::ImagesUnoffered => Ok("x".into()),
+            _ => self.mock.image(account, conversation, key),
+        }
+    }
+
     fn act(&self, account: &str, conversation: &str, mut action: Action) -> Result<Option<String>> {
         match (self.fault, &mut action) {
             (Fault::SendsAgain, Action::Send { request, .. }) => {
                 static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 request.push_str(&N.fetch_add(1, std::sync::atomic::Ordering::Relaxed).to_string());
             }
+            (Fault::TakesAnyRun, Action::Send { run, .. }) => *run = suite::run_of(&self.mock, account),
             (Fault::OffersWithoutActing, Action::Edit { .. }) => {
                 return Err(Error::new(Code::NotPossible, "no"));
             }
@@ -164,6 +176,8 @@ impl Provider for Broken {
             (Fault::ThreadsLeak, Action::Send { .. }) => {
                 return self.mock.act(account, conversation.split('/').next().unwrap(), action);
             }
+            (Fault::SendsAnotherImage, Action::Send { image: Some(image), .. }) => image.data.push('='),
+            (Fault::LosesTheCaption, Action::Send { text, image: Some(_), .. }) => text.clear(),
             (Fault::EditDoesNothing, Action::Edit { text, .. }) => text.clear(),
             (Fault::RetriesAnything, Action::Retry { .. }) => return Ok(None),
             (Fault::WritesWhereLeft, Action::Send { .. }) => {
@@ -300,6 +314,7 @@ catches! {
     changes_unoffered: ChangesUnoffered, managing, "not offered: wanted NotPossible";
     leaves_unoffered: LeavesUnoffered, managing, "leave, which it doesn't offer";
     takes_a_blank_new_name: TakesABlankNewName, managing, "a blank name: wanted Invalid";
+    images_unoffered: ImagesUnoffered, images, "which it doesn't have";
     links_unoffered: LinksUnoffered, refused_groups, "invite_link, which it doesn't offer";
 }
 
@@ -366,9 +381,12 @@ macro_rules! catches_sending {
 }
 
 catches_sending! {
+    takes_any_run: TakesAnyRun, send_to_another_run, "another run: wanted Unavailable";
     sends_again: SendsAgain, send_once, "the same request";
     acts_without_offering: ActsWithoutOffering, can_matches_act, "but it succeeded";
     offers_without_acting: OffersWithoutActing, can_matches_act, "which can offers";
+    sends_another_image: SendsAnotherImage, image, "another file";
+    loses_the_caption: LosesTheCaption, image, "is lost";
     edit_does_nothing: EditDoesNothing, can_matches_act, "still reads";
     threads_leak: ThreadsLeak, thread, "not in the next window";
     retries_anything: RetriesAnything, can_matches_act, "didn't fail";

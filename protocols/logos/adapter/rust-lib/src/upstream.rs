@@ -48,6 +48,19 @@ fn non_empty(s: Option<String>) -> Option<String> {
     s.filter(|s| !s.is_empty())
 }
 
+fn progress(status: &str) -> Progress {
+    match status {
+        "sending" => Progress::Sending,
+        "delivered" => Progress::Delivered,
+        "failed" => Progress::Failed,
+        _ => Progress::Sent,
+    }
+}
+
+fn reactions(all: Vec<crate::phi_chat_module::Reaction>) -> Vec<chat::Reaction> {
+    all.into_iter().map(|r| chat::Reaction { emoji: r.emoji, from_self: r.from_self }).collect()
+}
+
 /// A conversation that is over without having been left is one that somebody removed us from.
 fn out(c: &crate::phi_chat_module::Conversation) -> Option<Out> {
     if c.left {
@@ -136,14 +149,9 @@ impl Chat for Module {
                 timestamp_ms: m.timestamp_ms.max(0) as u64,
                 sender: non_empty(m.sender),
                 message_id: non_empty(m.message_id),
-                progress: match m.status.as_str() {
-                    "sending" => Progress::Sending,
-                    "delivered" => Progress::Delivered,
-                    "failed" => Progress::Failed,
-                    _ => Progress::Sent,
-                },
+                progress: progress(&m.status),
                 reply_to: non_empty(m.in_reply_to),
-                reactions: m.reactions.into_iter().map(|r| chat::Reaction { emoji: r.emoji, from_self: r.from_self }).collect(),
+                reactions: reactions(m.reactions),
             })
             .collect())
     }
@@ -213,6 +221,35 @@ impl Chat for Module {
         verdict(ask(NETWORK, |c, f| c.leave_group_async_with_timeout(conversation, NETWORK, f))?).map(drop)
     }
 
+    fn send_typed(&self, conversation: &str, content_type: &str, payload_base64: &str, reply_to: Option<&str>) -> Result<()> {
+        let content = crate::phi_chat_module::TypedContent {
+            content_type: content_type.into(),
+            payload_base64: payload_base64.into(),
+            fallback: None,
+            in_reply_to: reply_to.map(Into::into),
+        };
+        verdict(ask(NETWORK, |c, f| c.send_typed_message_async_with_timeout(conversation, &content, NETWORK, f))?).map(drop)
+    }
+
+    fn typed(&self, conversation: &str, after: i64) -> Result<Vec<chat::Typed>> {
+        let all = ask(QUICK, |c, f| c.get_typed_messages_async_with_timeout(conversation, after, QUICK, f))?;
+        Ok(all
+            .into_iter()
+            .map(|m| chat::Typed {
+                seq: m.seq,
+                from_self: m.from_self,
+                content_type: m.content_type,
+                payload_base64: m.payload_base64,
+                timestamp_ms: m.timestamp_ms.max(0) as u64,
+                sender: non_empty(m.sender),
+                message_id: non_empty(m.message_id),
+                progress: progress(&m.status),
+                reply_to: non_empty(m.in_reply_to),
+                reactions: reactions(m.reactions),
+            })
+            .collect())
+    }
+
     fn delete(&self, conversation: &str) -> Result<()> {
         verdict(ask(QUICK, |c, f| c.delete_conversation_async_with_timeout(conversation, QUICK, f))?).map(drop)
     }
@@ -238,6 +275,11 @@ fn listen(events: std::result::Result<EventSubscription, LogosError>, adapter: W
 pub fn follow(adapter: Weak<OnceLock<Adapter>>) {
     let mut chat = modules().phi_chat_module;
     let one: Tell = |a, e| a.changed(e.get_str(0));
+    let message: Tell = |a, e| {
+        if let (Some(conversation), Some(id)) = (e.get_str(0), e.get_str(1)) {
+            a.message_changed(conversation, id);
+        }
+    };
     let all: Tell = |a, _| a.changed(None);
     let named: Tell = |a, e| {
         if let (Some(address), Some(name)) = (e.get_str(0), e.get_str(1)) {
@@ -247,8 +289,8 @@ pub fn follow(adapter: Weak<OnceLock<Adapter>>) {
     for (events, tell) in [
         (chat.on_message_received(), one),
         (chat.on_typed_message_received(), one),
-        (chat.on_message_status_changed(), one),
-        (chat.on_reactions_changed(), one),
+        (chat.on_message_status_changed(), message),
+        (chat.on_reactions_changed(), message),
         (chat.on_members_changed(), one),
         (chat.on_conversation_updated(), one),
         (chat.on_conversation_created(), all),

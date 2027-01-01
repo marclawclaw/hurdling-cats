@@ -1,4 +1,6 @@
+import QtCore
 import QtQuick
+import QtQuick.Dialogs
 import QtQuick.Layouts
 
 import Logos.Theme
@@ -26,6 +28,18 @@ ColumnLayout {
     // {key, sender, preview}, and the key of the message being edited.
     property var replyTo: null
     property string editing: ""
+    // What the hub made of a picked file, as it is sent, or null.
+    property var image: null
+    // The name of a picture that was in the draft when the app closed, which only keeps the words.
+    property string lost: ""
+    // The name of a file that the hub is reading, or "".
+    property string reading: ""
+    property int _reads: 0
+    readonly property bool sendsImages: {
+        var listed = store.index.byKey[Logic.key(timeline.place)]
+        return !!account && account.sends_images && !(listed && listed.conversation.text_only)
+    }
+    readonly property bool sendable: editing !== "" ? field.text.trim() !== "" : reading === "" && (field.text.trim() !== "" || !!image)
     property alias text: field.text
     readonly property bool compact: width < 420
 
@@ -78,9 +92,40 @@ ColumnLayout {
         }
     }
 
+    function pickImage() {
+        stopEditing()
+        picker.open()
+    }
+
+    // The path only: no app of Basecamp's reads files itself.
+    function attach(path) {
+        var k = shownKey, read = ++_reads
+        reading = Logic.clean(path.split("/").pop())
+        store.callSlow("open_image", [path], function (r) {
+            if (read !== _reads)
+                return
+            reading = ""
+            if (r.ok === undefined)
+                return store.noticed("Couldn't attach it: " + Logic.clean(r.error.message))
+            image = r.ok
+            lost = ""
+            _save()
+            focusField()
+        })
+    }
+
+    function detach() {
+        _reads++
+        reading = ""
+        image = null
+        lost = ""
+        _save()
+        focusField()
+    }
+
     function submit() {
         var value = field.text.trim()
-        if (value === "" || !enabled)
+        if (!sendable || !enabled)
             return
         if (editing !== "") {
             var k = _editKey(editing), edits = store.edits
@@ -88,9 +133,14 @@ ColumnLayout {
             stopEditing()
         } else {
             var to = replyTo ? replyTo.key : null
+            var picture = image
             replyTo = null
+            image = null
+            lost = ""
             field.text = ""
-            store.send(timeline, value, to)
+            // Changing the text saves, but a picture can be sent without any.
+            _save()
+            store.send(timeline, value, to, picture)
         }
     }
 
@@ -109,22 +159,29 @@ ColumnLayout {
             store.edits[_editKey(editing)] = field.text
             return
         }
-        store.setDraft(shownKey, field.text === "" && !replyTo ? null : { text: field.text, replyTo: replyTo })
+        store.setDraft(shownKey, field.text === "" && !replyTo && !image && lost === "" ? null
+                                 : { text: field.text, replyTo: replyTo, image: image, lost: lost })
     }
 
     function _load() {
         var draft = store.drafts[shownKey]
-        // Setting the text saves, so take the reply first.
+        // Setting the text saves, so take the rest first.
         replyTo = draft ? draft.replyTo : null
+        image = draft && draft.image || null
+        lost = draft && draft.lost || ""
         field.text = draft ? draft.text : ""
         field.cursorPosition = field.length
     }
 
     function _switch() {
+        _reads++
+        reading = ""
         editing = ""
         shownKey = ""
         field.text = ""
         replyTo = null
+        image = null
+        lost = ""
         shownKey = timeline.key
         _load()
     }
@@ -141,7 +198,7 @@ ColumnLayout {
         target: root.store
         // What is being typed stays.
         function onDraftsLoaded() {
-            if (root.editing === "" && field.text === "" && !root.replyTo)
+            if (root.editing === "" && field.text === "" && !root.replyTo && !root.image)
                 root._load()
         }
     }
@@ -169,9 +226,54 @@ ColumnLayout {
         }
     }
 
+    RowLayout {
+        objectName: "attached"
+        visible: root.editing === "" && (!!root.image || root.reading !== "" || root.lost !== "")
+        Layout.fillWidth: true
+        Layout.bottomMargin: Theme.spacing.tiny
+        spacing: Theme.spacing.small
+        Picture {
+            visible: !!root.image
+            pictures: root.store.pictures
+            what: root.image ? { id: "draft:" + root.timeline + root._reads, image: root.image } : null
+            size: root.image ? Qt.size(root.image.width, root.image.height) : Qt.size(0, 0)
+            room: Qt.size(120, 90)
+            name: attachedName.text
+        }
+        LogosText {
+            id: attachedName
+            objectName: "attachedName"
+            Layout.fillWidth: true
+            Layout.maximumWidth: implicitWidth + 1
+            elide: Text.ElideMiddle
+            color: Theme.palette.textSecondary
+            font.pixelSize: Theme.typography.secondaryText
+            text: root.reading !== "" ? "Reading " + root.reading + "…" : root.image ? Logic.clean(root.image.name)
+                : root.lost !== "" ? Logic.clean(root.lost) + " wasn't kept. Attach it again to send it." : ""
+        }
+        LogosIconButton {
+            objectName: "detach"
+            flat: true
+            size: 24
+            iconSize: 14
+            iconSource: LogosIcons.close
+            Accessible.name: "Remove the picture"
+            onClicked: root.detach()
+        }
+        Item { Layout.fillWidth: true }
+    }
+
+    FileDialog {
+        id: picker
+        title: "Choose a picture"
+        currentFolder: StandardPaths.writableLocation(StandardPaths.PicturesLocation)
+        nameFilters: ["Pictures (*.jpg *.jpeg *.png *.gif *.webp *.JPG *.JPEG *.PNG *.GIF *.WEBP)"]
+        onAccepted: root.attach(Logic.path(selectedFile))
+    }
+
     LogosText {
         objectName: "sendingAs"
-        visible: root.severalAccounts && field.text !== ""
+        visible: root.severalAccounts && (field.text !== "" || !!root.image)
         Layout.fillWidth: true
         elide: Text.ElideMiddle
         color: Theme.palette.textTertiary
@@ -183,6 +285,18 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: Theme.spacing.small
 
+        LogosIconButton {
+            objectName: "attachButton"
+            visible: root.sendsImages && root.editing === ""
+            Layout.alignment: Qt.AlignBottom
+            flat: true
+            size: 38
+            iconSource: Icons.image
+            iconColor: Theme.palette.textSubtle
+            Accessible.name: "Send a picture"
+            onClicked: root.pickImage()
+            LogosToolTip { text: "Send a picture"; visible: parent.hovered }
+        }
         LogosScrollView {
             id: scroll
             Layout.fillWidth: true
@@ -236,7 +350,7 @@ ColumnLayout {
             variant: LogosButton.Variant.Primary
             compact: true
             text: root.editing !== "" ? "Save" : "Send"
-            enabled: field.text.trim() !== ""
+            enabled: root.sendable
             onClicked: root.submit()
         }
         LogosIconButton {
@@ -246,7 +360,7 @@ ColumnLayout {
             iconSource: root.editing !== "" ? LogosIcons.check : Icons.send
             iconColor: enabled ? Theme.palette.primary : Theme.palette.textTertiary
             Accessible.name: root.editing !== "" ? "Save" : "Send"
-            enabled: field.text.trim() !== ""
+            enabled: root.sendable
             onClicked: root.submit()
         }
     }

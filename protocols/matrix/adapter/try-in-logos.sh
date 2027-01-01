@@ -27,8 +27,11 @@ until_true() { # what, jq condition, then a command that answers a reply
 }
 str() { jq -nc --arg s "$1" '$s'; }
 place() { jq -nc --arg m $A --arg a "@$1:localhost" --arg c "$2" '{module: $m, account: $a, conversation: $c} | tojson'; }
-message() { jq -nc --arg t "$1" '{type: "send", text: $t, reply_to: null, request: $t} | tojson'; }
-say() { ok "$1" act "$(place "$1" "$room")" "$(message "$2")" >/dev/null; }
+message() { # who, text
+  jq -nc --arg r "$(ok "$1" adapters | jq -r --arg m $A '.[] | select(.module == $m).accounts[0].run')" --arg t "$2" \
+    '{type: "send", text: $t, reply_to: null, request: $t, run: $r} | tojson'
+}
+say() { ok "$1" act "$(place "$1" "$room")" "$(message "$1" "$2")" >/dev/null; }
 reads() { until_true "$1 reads '$2'" "any(.messages[]; .body.value.plain? == \"$2\")" ask "$1" window "$(place "$1" "$room")" '""' 50; }
 
 start() { # who
@@ -82,7 +85,7 @@ until_true "bob is invited to it" "any(.[]; .place.conversation == \"$group\" an
 echo "-- a thread, and a space"
 key=$(ok alice window "$(place alice "$room")" '""' 50 | jq -r 'first(.messages[] | select(.body.value.plain? | tostring | startswith("hello from the marm"))).key')
 thread=$(ok alice act "$(place alice "$room")" "$(jq -nc --arg k "$key" '{type: "thread", key: $k} | tojson')" | jq -r .)
-ok alice act "$(place alice "$thread")" "$(message "a marmalade aside")" >/dev/null
+ok alice act "$(place alice "$thread")" "$(message alice "a marmalade aside")" >/dev/null
 until_true "bob sees the thread" "any(.messages[]; .thread.conversation == \"$thread\" and .thread.count == 1)" ask bob window "$(place bob "$room")" '""' 50
 until_true "bob reads it" 'any(.messages[]; .body.value.plain? == "a marmalade aside")' ask bob window "$(place bob "$thread")" '""' 50
 until_true "bob finds it" "map(.thread.conversation) == [\"$thread\"]" ask bob threads "$(place bob "$room")"

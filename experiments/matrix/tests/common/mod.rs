@@ -125,10 +125,14 @@ impl Device {
         self.adapter.act(&self.me, chat, action).unwrap()
     }
 
+    pub fn run(&self) -> String {
+        conformance::run_of(&self.adapter, &self.me)
+    }
+
     pub fn send(&self, chat: &str, text: &str) -> String {
         static N: AtomicU64 = AtomicU64::new(0);
         let request = N.fetch_add(1, Ordering::SeqCst).to_string();
-        self.act(chat, Action::Send { text: text.into(), reply_to: None, request }).unwrap()
+        self.act(chat, Action::Send { text: text.into(), reply_to: None, request, run: self.run(), image: None }).unwrap()
     }
 
     pub fn see(&self, chat: &str, what: &str, ok: impl Fn(&Message) -> bool) -> Message {
