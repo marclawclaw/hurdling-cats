@@ -371,6 +371,8 @@ impl<N: Node> Provider for Adapter<N> {
             protocol: "Freenet".into(),
             settings_app: SETTINGS_APP.into(),
             address_hint: "an invitation to a River room".into(),
+            // Nobody has an address here.
+            address_is_key: false,
         })
     }
 

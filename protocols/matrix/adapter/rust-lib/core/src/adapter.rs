@@ -570,6 +570,8 @@ impl Provider for Adapter {
             protocol: "Matrix".into(),
             settings_app: SETTINGS_APP.into(),
             address_hint: "@user:server".into(),
+            // The server says which keys a user has.
+            address_is_key: false,
         })
     }
 
