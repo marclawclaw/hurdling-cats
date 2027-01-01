@@ -35,7 +35,11 @@
           adapter = build system { src = source system; configFile = ./metadata.json; flakeInputs = inputs; };
           chat = phi_chat_module.packages.${system};
           delivery = phi_chat_module.inputs.logos-delivery-module;
+          needed = (builtins.head (nixpkgs.lib.importJSON ./metadata.json).dependencies).version;
+          pinned = (nixpkgs.lib.importJSON "${phi_chat_module}/metadata.json").version;
         in
+        # Basecamp doesn't open the adapter otherwise.
+        assert nixpkgs.lib.assertMsg (needed == pinned) "metadata.json needs phi_chat_module ${needed}, but ${pinned} is pinned";
         adapter // {
           test-ui-lgx = (build system {
             src = ./test-ui;
