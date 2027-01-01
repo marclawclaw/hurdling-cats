@@ -18,6 +18,7 @@ Preconditions:
 
 - Matrix is connected: `app connect matrix`.
 - Alice, our account, is in a room with Bob: `app room bob "Weekend hike"`, `app click "row=Weekend hike"`, `app click accept`, `app wait messageField`.
+- The Matrix settings app is closed, as opening it is what starts the adapter again: `app restart`, `app click sidebar.app.hurdling_cats_ui`, `app wait "row=Weekend hike" "" 30`, `app click "row=Weekend hike"`, `app wait messageField`.
 
 - **Start the video.** `app film quick-restart`
 - **No answer.** `app freeze matrix`, `app click messageField`, `app type messageField "Meet at the station"`, `app key Return`, `app wait pendingState "No answer yet, trying again"`, `app shot trying-again`.
