@@ -205,20 +205,33 @@ only there where the account has `sends_images`, and not in a chat that is `text
 - The app's sandbox can't read files or reach the network, so the hub does both (`image`, `open_image`), and makes every picture anew: upright, as JPEG or PNG,
   within 2048 px and 1 MiB to show, 2560 px and 3 MiB to send. What a file says of the camera and the place is gone then.
 - `Pictures` loads two at a time, the last one that came into view first, and keeps the last 40 that were on screen.
-- A moving GIF stands still. Videos and other files show as their names.
+- A moving GIF stands still. What an account can't send or open, such as a video in Matrix, shows as its name.
+
+**Files and voice messages** go where the account has a `max_file`, which is the largest it takes, and not in a chat that is `text_only`. There the button left
+of the field is a paperclip and picks any file: a picture is sent as one, all else as it is. A file shows as a card with its name, its size and "Save", and
+Enter on the message saves it too. It is never opened from here.
+
+- The microphone, between the field and Send, records. In place of the field are then the time, how long it can get, how loud it is, and four ways on: discard
+  (Esc), stop, which lays it above the field to be heard first, and send (Return). When it is full, it stops by itself and waits there. Opening another
+  chat discards it.
+- A voice message shows as a card with Play, which is then Stop, how far it is, and its length. Enter on the message plays it. One plays at a time, and it stops when
+  its chat is left.
+- Basecamp gives an app neither microphone nor speakers, so the hub does both (`record`, `recorded`, `play`, `sound`), through the computer's sound server:
+  PipeWire or PulseAudio. It gives up a recording that the UI doesn't ask about for four seconds, so that none goes on unseen.
+- Speech is Ogg Opus, as in Signal, WhatsApp and Matrix: 16 kHz, 16 kbit/s, and less for a longer one. About 50 seconds fit in 40 KB.
 
 **In place of the composer.** Invited: "You're invited to this chat.", Accept, Decline. Joinable: "You haven't joined this channel.", Join. Read-only and
 ended: the adapter's reason, and on an ended direct chat the button "Continue in a new chat".
 
 ## What survives quitting
 Drafts, and every message that isn't sent, for whatever reason. The hub keeps them in a file of their own, encrypted, with the key in the system keyring, or in a
-file beside it if there is no keyring. What was typed over a sent message isn't kept, and neither is a picture, which can be larger than all of the rest.
+file beside it if there is no keyring. What was typed over a sent message isn't kept, and neither is a picture, a file or a recording, which can be larger than all of the rest.
 - After a restart their rows say "Draft: …" and "Not sent", as before. In the chat, the draft is in the field, and the message has its old reason, "Send again" and
   "Discard". Nothing is sent by itself.
 - A message that was on its way says "Closed while sending. It may or may not have been sent." Each one has the warning that sending again may repeat it, because
   adapters forget what they have sent when they stop.
 - If the message that it answers can't be found any more, it says so, and "Send again" sends it without the quote.
-- Where a picture was, its name stays, and that it wasn't kept. "Send again" then sends the words alone, and isn't there if there were none.
+- Where one was, its name stays, and that it wasn't kept. "Send again" then sends the words alone, and isn't there if there were none.
 - What is sent, discarded or emptied is removed at once. So is what belongs to a chat that was left or to an account that was signed out, ten seconds later. What belongs to an account that
   isn't running, or whose protocol was disconnected, stays.
 - Nothing of a throwaway account (`temporary`) is kept: no draft, no unsent message, no mark. Details says "throwaway" beside it. Only a name that you gave to somebody stays, as it is
@@ -371,7 +384,7 @@ Sentence case, contractions, no exclamation marks. Say "chat" for direct chats a
 | Ctrl+, and Ctrl+/ | Settings, keyboard list |
 | Enter, Shift+Enter | Send, new line (swapped by the setting: Ctrl+Enter sends, Enter is a new line) |
 | Up, in an empty composer | Edit your last message, if `can` has `edit` |
-| Shift+Tab, in the composer | To the messages. Then Up/Down moves, R reply, T thread, E edit, Del delete, C copy, Enter the picture, Menu the menu, Esc back |
+| Shift+Tab, in the composer | To the messages. Then Up/Down moves, R reply, T thread, E edit, Del delete, C copy, Enter shows the picture, plays or saves, Menu the menu, Esc back |
 | Up/Down, Enter, Menu, in the list | Move, open, row menu. In Spaces, Left/Right close and open |
 | Esc | The first that applies: close the menu or dialog, stop editing or replying, clear the search, close the panel, go back (narrow), go to the newest message |
 
@@ -391,7 +404,7 @@ All in the local clone and in what Basecamp 0.4.2 ships:
   `LogosLink`, `LogosDialog`, `LogosWarningDialog` (leave, delete), `LogosNotice`, `LogosToast`, `LogosStateView`, `LogosSpinner`, `LogosInfoButton`,
   `LogosToolTip`, `LogosCopyableText`, `LogosCopyButton`, `LogosTextArea`, `LogosTextField`, `LogosComboBox`, `LogosScrollBar`.
 - Ours, in `qml/HurdlingCats/`: `Avatar`, `Glyph`, `Tints`, `ChatRow`, `TreeRow`, `CountBadge`, `StatusLine`, `Timeline`, `MessageSearch`, `MessageRow`,
-  `Picture`, `PictureView`, `Composer`, `DetailsPanel`, `ThreadPanel`, `AccountPicker`, `VerifiedMark`. `Chip` goes.
+  `Picture`, `PictureView`, `FileCard`, `Composer`, `DetailsPanel`, `ThreadPanel`, `AccountPicker`, `VerifiedMark`. `Chip` goes.
   `LogosListRow` is too tall (52 to 64) for the sidebar.
 - `LogosIcons` has info, more, search, copy, close, back, arrows, check, warning, trash and refresh. Ship our own SVGs for plus, pin, mute, reply, thread,
   react, arrow-down, send, chat, channel, person, group, pencil, envelope, archive, clock, two checks, check in a ring, paperclip and lock in `qml/icons/`: 20 by 20, white, strokes
@@ -408,7 +421,7 @@ Same order in each, on one `LogosFormLayout` page with headings, so that the sec
 | Security | Is this device trusted; how messages are kept on this computer | Recovery key, verified or not, keyring warning; later emoji verification and device list | "Messages are kept here without real encryption." |
 | Privacy | What others learn from you | "Send read receipts" (on). Off sends private ones | "Hide where you write from" (off), and under it whether it is in force, never more than the network's node confirms. Say that no read receipts exist |
 | Network | Where it connects | Homeserver | Network, with "Everyone you talk to must be on the same one." |
-| Limits | What will surprise you, in two or three sentences | Videos and other files show as names only; one account | If somebody restarted Logos' own app, what you send is lost until they write; groups and pictures only with Hurdling Cats users; changes to a group take about two minutes; separate from the Logos Chat app's account |
+| Limits | What will surprise you, in two or three sentences | Videos and other files show as names only; one account | If somebody restarted Logos' own app, what you send is lost until they write; groups, pictures, files and voice messages only with Hurdling Cats users; changes to a group take about two minutes; separate from the Logos Chat app's account |
 | Leave | Sign out, and what is lost | As now | "Delete all ended chats"; stopping the account |
 
 For later apps: **Signal** needs linking by QR code, the linked device's name and safety numbers.
@@ -447,7 +460,7 @@ Hub:
 11. Settings apps: the common order, "Connected" state, Matrix read receipts, Logos limits and deleting ended chats.
 
 **Later:**
-- Avatars, files, pasting and dropping a picture, saving one, link opening. Desktop notifications and a count on Basecamp's icon: neither turned up in Basecamp's source. Raise it upstream.
+- Files and voice messages in Matrix and Signal. Avatars, pasting and dropping a picture, link opening. Desktop notifications and a count on Basecamp's icon: neither turned up in Basecamp's source. Raise it upstream.
 - "Mark space as read", sending from an ended chat straight into a new one, `@` completion (needs mentions in `Send`), a full emoji picker, search further back
   and in threads (needs a contract method).
 

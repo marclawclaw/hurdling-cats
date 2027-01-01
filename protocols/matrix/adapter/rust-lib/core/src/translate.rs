@@ -184,9 +184,13 @@ pub(crate) fn body(content: &TimelineItemContent) -> (Body, bool) {
             }
             MsgLikeKind::Redacted => Body::Deleted,
             MsgLikeKind::UnableToDecrypt(_) => Body::Locked,
-            MsgLikeKind::Sticker(s) => {
-                Body::Media { kind: "sticker".into(), name: s.content().body.clone(), caption: None, image: picture(content).map(|p| p.1), file: None }
-            }
+            MsgLikeKind::Sticker(s) => Body::Media {
+                kind: "sticker".into(),
+                name: s.content().body.clone(),
+                caption: None,
+                image: picture(content).map(|p| p.1),
+                file: None,
+            },
             MsgLikeKind::Poll(_) => unsupported("a poll"),
             MsgLikeKind::LiveLocation(_) => unsupported("a live location"),
             MsgLikeKind::Other(_) => unsupported("a custom event"),

@@ -173,7 +173,7 @@ impl Sounds {
         let source = move |room: &mut [u8]| {
             let mut at = lock(&next);
             let part = &speech[*at..speech.len().min(*at + room.len() / 2)];
-            room.chunks_exact_mut(2).zip(part).for_each(|(to, s)| to.copy_from_slice(&s.to_le_bytes()));
+            room.as_chunks_mut().0.iter_mut().zip(part).for_each(|(to, s)| *to = s.to_le_bytes());
             *at += part.len();
             part.len() * 2
         };
@@ -218,7 +218,7 @@ fn no_microphone() -> Error {
 
 impl Heard {
     fn add(&mut self, data: &[u8]) {
-        let new = data.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]));
+        let new = data.as_chunks().0.iter().map(|s| i16::from_le_bytes(*s));
         let loudest = new.clone().map(i16::unsigned_abs).max().unwrap_or(0);
         self.level = (u32::from(loudest) * 100 / 32_768) as u8;
         let room = self.room.saturating_sub(self.speech.len());

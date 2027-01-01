@@ -135,8 +135,8 @@ list, and any of it across module boundaries.
 | Group | Methods |
 |---|---|
 | Info | `provider_info`: interface version, protocol name, settings app name |
-| Read | `accounts`, `conversations`, `window(conversation, before, limit)`, `members`, `spaces`, `threads`. `image(conversation, key)` fetches a picture |
-| Write | `act`: send, with a picture or not, retry, edit, delete, react, start a thread, mark read or unread |
+| Read | `accounts`, `conversations`, `window(conversation, before, limit)`, `members`, `spaces`, `threads`. `image(conversation, key)` fetches a picture or a file |
+| Write | `act`: send, with a picture, a file or a voice message or without, retry, edit, delete, react, start a thread, mark read or unread |
 | Start | `open_chat(address)`, `accept_invite`, `leave`, `create_group(name)`, `invite(conversation, addresses)`, `invite_link(conversation)`. A conversation says in `invites` which of the two it takes, if any, and an account in `new_groups` what a group it makes will take: addresses in Logos Chat and Matrix, a link in Freenet, when it is there |
 | Run a group | `manage(conversation, change)`: rename, who may invite, make or unmake an admin, remove somebody. What is possible now is in the `can` of the conversation and of each member, and a conversation says in `leaving` what `leave` does to it. So far the mock has all of it and Matrix all but reading a group after leaving it; the others offer none |
 | Events | `changed(conversation)`, `conversations_changed(account)`, `accounts_changed`. What needs attention is part of an account's state |
@@ -179,16 +179,19 @@ Thin translation, but these behaviours shape it:
   group protocol is newer. `tests/interop/run.py` in the fork checks it.
 - **Changes to a group are slow:** about two minutes to apply in GroupV3, and another member's change can win. Show them as
   pending, and say so when one didn't happen.
-- **Replies, reactions and pictures only reach our fork**, and apps that know its message envelope. Logos' released app
+- **Replies, reactions, pictures, files and voice messages only reach our fork**, and apps that know its message envelope. Logos' released app
   would show garbled text, so they aren't offered in a chat with it (`Conversation::text_only`).
 - **Several identities**, also throwaway ones, in one module. They share one network node, so they can be linked.
 - **Hiding where one writes from** is one setting for all of them, because there is one node. Nothing is sent while it
   can't be honoured.
-- **Small pictures only**, and no edits. A message over about 3 KB doesn't fit Logos' mixnet and goes
+- **Small pictures, files and voice messages only**, and no edits. A message over about 3 KB doesn't fit Logos' mixnet and goes
   outside it, which shows the other servers more about who sends. So a picture is made to fit 40 KB and sent in up to
   35 pieces of 1,200 bytes, with the piece format of LIP 243 ([nim-segmentation](https://github.com/logos-messaging/nim-segmentation)) in
-  our fork's typed messages (`core/src/pieces.rs`). This is our own addition. A picture with a lost piece says how many came. There are no spare pieces yet: add them if
-  measurements on the public networks show losses. Large pictures would need Logos Storage, which shows the sender's
+  our fork's typed messages (`core/src/pieces.rs`). This is our own addition: Logos
+  has no message type for any of them. The content types are `application/x-hurdling-cats-image` and
+  `application/x-hurdling-cats-file`, and a voice message is a file with a duration. Versions of Hurdling Cats that don't know the second
+  show nothing. A picture with a lost piece says how many came. There are no spare pieces yet: add them if
+  measurements on the public networks show losses. Anything larger would need Logos Storage, which shows the sender's
   IP address, so they wait.
 - **Network.** `delivery_module` 0.4 needs its RLN modules installed on every network, and `logos.test`
   also needs an RLN membership. Develop on `logos.dev`, which runs without RLN.
@@ -259,7 +262,8 @@ libraries, and its relay model stresses different parts of the contract. None ha
 - Use `"backend": "module"`. The older `ui-host` backend is deprecated.
 - **Media:** Basecamp blocks network access and out-of-folder files for QML apps, so pictures come
   through the modules, as data URLs that Basecamp's own `SandboxImages` shows. The hub makes each one anew, in a
-  size and format Basecamp takes; see [ui/DESIGN.md](ui/DESIGN.md).
+  size and format Basecamp takes. It also records and plays voice messages, as Basecamp takes Qt's media player from
+  apps; see [ui/DESIGN.md](ui/DESIGN.md).
 
 ## Milestones
 

@@ -1298,7 +1298,10 @@ fn what_the_last_version_kept_still_shows() {
     w.start();
     until("open", || w.online());
     let key = w.window(&bob)[0].key.clone();
-    assert_eq!(w.message(&bob, &key).body, Body::Media { kind: "image".into(), name: "cat.png".into(), caption: None, image: None, file: None });
+    assert_eq!(
+        w.message(&bob, &key).body,
+        Body::Media { kind: "image".into(), name: "cat.png".into(), caption: None, image: None, file: None }
+    );
     assert_eq!(w.image(&bob, &key).unwrap_err().code, Code::NotPossible);
     w.arrive(BOB, t + 1, DataMessage { attachments: vec![w.server.photo("new.jpg", b"a cat")], ..Default::default() });
     assert_eq!(w.image(&bob, &w.newest_photo(&bob)).unwrap(), b"a cat");
