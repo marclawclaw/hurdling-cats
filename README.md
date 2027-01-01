@@ -37,6 +37,8 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
   encrypted messages stay unreadable. Emoji verification hasn't been tried with Element yet.
 - Reading a chat sends read receipts, unless you make them private in Matrix Settings.
 - Images and files show as their name only. One account at a time.
+- In a group, "Admin" is whoever may change what others may do. Matrix knows levels between that and nothing, such as
+  moderators: they count as members here. In many groups nobody can remove another admin or take that role back.
 - To leave, use "Log out" in Matrix Settings. "Remove anyway" can leave the session open on the server.
 - Module names aren't signed in Basecamp, so any module you install could pose as Hurdling Cats.
 

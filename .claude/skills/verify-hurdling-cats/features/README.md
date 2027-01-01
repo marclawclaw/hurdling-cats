@@ -55,7 +55,8 @@ Leave out how it is built. Never weaken a journey to make it pass: a journey tha
 - [Ratspeak](./ratspeak.md): making an address, a server, writing first, a reaction, somebody who is away, unread, after a restart.
 - [Signal](./signal.md): linking with the QR code, reading, answering, a group, writing on the phone, after a restart, unlinking.
 - [Matrix groups](./matrix-groups.md): making a group, an invite that fails, inviting later, talking.
+- [Running a group](./manage-group.md): renaming it, who can invite, admins, removing somebody, leaving it, being removed.
 - [Invitation links](./invite-link.md): getting a link to a group, copying it, another one, a new chat from a pasted one that is refused.
 - [Logos Chat groups](./logos-groups.md): making a group with somebody, seeing them join, talking.
 
-Not mapped yet: search, message menus (edit, delete, react), details and naming people, settings, leaving a chat, disconnecting an account.
+Not mapped yet: search, message menus (edit, delete, react), naming people, settings, disconnecting an account.
