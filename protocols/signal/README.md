@@ -43,6 +43,7 @@ Best with an account that you can afford to have trouble with. Signal doesn't su
 ## What is missing
 
 - History from before linking, and after linking again. Videos, voice messages and other files are names only.
+- A picture that takes more than 65 seconds to upload fails: libsignal-service-rs waits no longer.
 - Bold, spoilers and other formatting are lost. Stories and calls don't show; stickers, polls and messages to
   view once show only as a line that says so.
 - Disappearing messages are deleted on time, or at the next start if the adapter wasn't running.
