@@ -1,17 +1,19 @@
 //! What goes to and comes from Signal's servers, and nothing else, so that tests can put their own here.
 //! `Live` has run against Signal's mock server (see `../../../../test-server`), and never against Signal.
 
-use crate::translate::Timer;
-use futures_util::{Stream, future};
+use crate::{interface::contract::MAX_IMAGE, translate::Timer};
+use futures_util::{AsyncReadExt as _, Stream, future};
 use presage::{
     Error, Manager,
     libsignal_service::{
+        attachment_cipher::decrypt_in_place,
         configuration::SignalServers,
         content::ContentBody,
         prelude::{MessageSenderError, ProfileKey, ProtobufMessage as _, Uuid},
         protocol::{Aci, ServiceId},
         provisioning::ProvisioningError,
-        push_service::ServiceError,
+        push_service::{PushService, ServiceError},
+        sender::{AttachmentSpec, AttachmentUploadError},
     },
     manager::Registered,
     model::messages::Received,
@@ -20,8 +22,12 @@ use presage::{
 };
 use presage_store_sqlite::{SqliteStore, SqliteStoreError};
 use reqwest_websocket::HandshakeError;
+use sha2::{Digest as _, Sha256};
 use std::pin::Pin;
-use tokio::sync::oneshot;
+use tokio::{sync::oneshot, task::spawn_blocking};
+
+/// The most that is read for a picture. Padded and encrypted, a file is up to a twentieth longer.
+const MAX_DOWNLOAD: usize = MAX_IMAGE + MAX_IMAGE / 10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Trouble {
@@ -33,6 +39,8 @@ pub enum Trouble {
     Outdated,
     /// The person has no Signal account any more.
     NoSuchPerson,
+    /// A file is larger than what we take.
+    TooLarge,
     Other(String),
 }
 
@@ -59,6 +67,10 @@ pub trait Line: Clone + 'static {
     async fn name(&self, person: Uuid, key: ProfileKey) -> Result<Option<String>, Trouble>;
     /// The timers in a list of contacts that the phone sent.
     async fn timers(&self, contacts: &AttachmentPointer) -> Result<Vec<Timer>, Trouble>;
+    /// Downloads a picture.
+    async fn fetch(&self, picture: &AttachmentPointer) -> Result<Vec<u8>, Trouble>;
+    /// Uploads a file. `described` is its pointer without where it is, which the answer has.
+    async fn upload(&self, described: &AttachmentPointer, file: Vec<u8>) -> Result<AttachmentPointer, Trouble>;
     async fn unlink(&self) -> Result<(), Trouble>;
 }
 
@@ -115,6 +127,40 @@ impl Line for Manager<SqliteStore, Registered> {
         timers(&self.get_attachment(contacts).await.map_err(trouble)?)
     }
 
+    /// Not with presage's `get_attachment`, which reads however much there is before it looks at it.
+    async fn fetch(&self, picture: &AttachmentPointer) -> Result<Vec<u8>, Trouble> {
+        let mut service = PushService::new(SignalServers::Production, None, "presage-rs");
+        let answer = service.get_attachment(picture).await.map_err(|e| match &e {
+            ServiceError::Http(e) if e.status().is_some_and(|s| matches!(s.as_u16(), 403 | 404 | 410)) => {
+                Trouble::Other("the picture is no longer there. Signal keeps them for some weeks only.".into())
+            }
+            e => service_trouble(e).unwrap_or_else(|| Trouble::Other(e.to_string())),
+        })?;
+        let mut file = Vec::new();
+        answer.stream.take(MAX_DOWNLOAD as u64 + 1).read_to_end(&mut file).await.map_err(|_| no_server())?;
+        if file.len() > MAX_DOWNLOAD {
+            return Err(Trouble::TooLarge);
+        }
+        let picture = picture.clone();
+        // Messages arrive on this thread.
+        spawn_blocking(move || decrypt(&picture, file)).await.unwrap_or_else(|e| Err(Trouble::Other(e.to_string())))
+    }
+
+    async fn upload(&self, described: &AttachmentPointer, file: Vec<u8>) -> Result<AttachmentPointer, Trouble> {
+        let spec = AttachmentSpec {
+            content_type: described.content_type().into(),
+            length: file.len(),
+            file_name: described.file_name.clone(),
+            width: described.width,
+            height: described.height,
+            ..Default::default()
+        };
+        self.upload_attachment(spec, file).await.map_err(trouble)?.map_err(|e| match &e {
+            AttachmentUploadError::ServiceError(e) => service_trouble(e).unwrap_or_else(|| Trouble::Other(e.to_string())),
+            AttachmentUploadError::IoError(_) => no_server(),
+        })
+    }
+
     async fn unlink(&self) -> Result<(), Trouble> {
         self.unlink_self().await.map_err(trouble)
     }
@@ -142,8 +188,24 @@ fn timers(mut file: &[u8]) -> Result<Vec<Timer>, Trouble> {
     Ok(timers)
 }
 
-fn trouble(e: Error<SqliteStoreError>) -> Trouble {
-    let service = |e: &ServiceError| match e {
+/// Only what the sender's pointer describes, without the padding.
+fn decrypt(picture: &AttachmentPointer, mut file: Vec<u8>) -> Result<Vec<u8>, Trouble> {
+    let damaged = || Trouble::Other("the picture is damaged.".into());
+    let key = picture.key().try_into().map_err(|_| damaged())?;
+    if Sha256::digest(&file)[..] != *picture.digest() {
+        return Err(damaged());
+    }
+    decrypt_in_place(key, &mut file).map_err(|_| damaged())?;
+    file.truncate(picture.size() as usize);
+    Ok(file)
+}
+
+fn no_server() -> Trouble {
+    Trouble::Other("the server can't be reached.".into())
+}
+
+fn service_trouble(e: &ServiceError) -> Option<Trouble> {
+    match e {
         ServiceError::Unauthorized => Some(Trouble::Unlinked),
         ServiceError::DeprecatedVersion => Some(Trouble::Outdated),
         // How connecting to receive is refused.
@@ -151,23 +213,29 @@ fn trouble(e: Error<SqliteStoreError>) -> Trouble {
             match status.as_u16() {
                 401 | 403 => Some(Trouble::Unlinked),
                 499 => Some(Trouble::Outdated),
-                _ => Some(Trouble::Other("the server can't be reached.".into())),
+                _ => Some(no_server()),
             }
         }
-        ServiceError::WsError(_) | ServiceError::WsClosing { .. } | ServiceError::IO(_) | ServiceError::Timeout { .. } => {
-            Some(Trouble::Other("the server can't be reached.".into()))
-        }
+        ServiceError::WsError(_)
+        | ServiceError::WsClosing { .. }
+        | ServiceError::IO(_)
+        | ServiceError::Timeout { .. }
+        | ServiceError::Http(_) => Some(no_server()),
+        ServiceError::AttachmentTooLarge => Some(Trouble::TooLarge),
         ServiceError::DeviceLimitReached { max, .. } => {
             Some(Trouble::Other(format!("Signal allows {max} linked devices. Remove one on your phone first.")))
         }
         _ => None,
-    };
+    }
+}
+
+fn trouble(e: Error<SqliteStoreError>) -> Trouble {
     match &e {
         Error::NoProvisioningMessageReceived
         | Error::ProvisioningError(ProvisioningError::MissingMessage | ProvisioningError::WsClosing | ProvisioningError::WsError { .. }) => Some(Trouble::Expired),
-        Error::ProvisioningError(ProvisioningError::ServiceError(e)) | Error::ServiceError(e) => service(e),
+        Error::ProvisioningError(ProvisioningError::ServiceError(e)) | Error::ServiceError(e) => service_trouble(e),
         Error::MessageSenderError(e) => match &**e {
-            MessageSenderError::ServiceError(e) => service(e),
+            MessageSenderError::ServiceError(e) => service_trouble(e),
             MessageSenderError::NotFound { .. } => Some(Trouble::NoSuchPerson),
             _ => None,
         },
@@ -178,7 +246,7 @@ fn trouble(e: Error<SqliteStoreError>) -> Trouble {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use presage::proto::contact_details::Avatar;
+    use presage::{libsignal_service::attachment_cipher::encrypt_in_place, proto::contact_details::Avatar};
 
     #[test]
     fn a_refused_connection_says_why() {
@@ -188,6 +256,20 @@ mod tests {
         };
         assert_eq!([refused(401), refused(403), refused(499)], [Trouble::Unlinked, Trouble::Unlinked, Trouble::Outdated]);
         assert!(matches!(refused(500), Trouble::Other(_)));
+    }
+
+    #[test]
+    fn a_picture_is_what_its_pointer_describes() {
+        let key = [7; 64];
+        // Senders pad it, so that its length tells less.
+        let mut file = b"a cat\0\0\0".to_vec();
+        encrypt_in_place([1; 16], key, &mut file);
+        let digest = Some(Sha256::digest(&file).to_vec());
+        let pointer = AttachmentPointer { key: Some(key.into()), size: Some(5), digest, ..Default::default() };
+        assert_eq!(decrypt(&pointer, file.clone()).unwrap(), b"a cat");
+        assert!(decrypt(&pointer, file[1..].to_vec()).is_err());
+        assert!(decrypt(&AttachmentPointer { key: Some(vec![8; 64]), ..pointer.clone() }, file.clone()).is_err());
+        assert!(decrypt(&AttachmentPointer { digest: None, ..pointer }, file).is_err());
     }
 
     #[test]

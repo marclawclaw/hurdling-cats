@@ -1,6 +1,7 @@
 //! The adapter over a stand-in for Signal's servers, and the real stores. Messages arrive as the protobufs
 //! Signal's apps send.
 
+use base64::{Engine as _, prelude::BASE64_STANDARD as BASE64};
 use futures_util::StreamExt as _;
 use hurdling_cats_signal::{
     Events,
@@ -14,7 +15,7 @@ use presage::{
     libsignal_service::{
         content::{ContentBody, Metadata, sync_message},
         groups_v2::Role,
-        prelude::{Content, ProfileKey, Uuid},
+        prelude::{AttachmentIdentifier, Content, ProfileKey, Uuid},
         protocol::{Aci, ServiceId},
     },
     model::{
@@ -31,7 +32,7 @@ use presage::{
 };
 use presage_store_sqlite::{OnNewIdentity, SqliteConnectOptions, SqliteStore};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     fs,
     path::{Path, PathBuf},
     result::Result,
@@ -80,6 +81,12 @@ struct Server {
     phone_off: Mutex<bool>,
     /// Receipts arrive before the answer to sending.
     fast_receipts: Mutex<bool>,
+    /// What was uploaded, by name, or can be fetched, and how often that was done.
+    files: Mutex<HashMap<String, Vec<u8>>>,
+    fetched: AtomicU64,
+    /// Files wait until this is false.
+    slow_files: Mutex<bool>,
+    refuse_uploading: Mutex<Option<Trouble>>,
     /// Connecting has presage write to its store while messages arrive, as it does with new keys.
     writes_keys: Mutex<bool>,
 }
@@ -87,6 +94,19 @@ struct Server {
 impl Server {
     fn arrive(&self, from: Uuid, ts: u64, body: impl Into<ContentBody>) {
         self.arriving.lock().unwrap().as_ref().unwrap().send(Received::Content(content(from, ts, body).into())).unwrap();
+    }
+
+    /// Puts a picture where it can be fetched.
+    fn photo(&self, name: &str, file: &[u8]) -> AttachmentPointer {
+        self.files.lock().unwrap().insert(name.into(), file.into());
+        AttachmentPointer {
+            content_type: Some("image/jpeg".into()),
+            file_name: Some(name.into()),
+            size: Some(file.len() as u32),
+            width: Some(4),
+            height: Some(3),
+            ..at(name)
+        }
     }
 }
 
@@ -196,9 +216,43 @@ impl Line for FakeLine {
         Ok(self.0.timers.lock().unwrap().clone())
     }
 
+    async fn fetch(&self, picture: &AttachmentPointer) -> Result<Vec<u8>, Trouble> {
+        self.0.fetched.fetch_add(1, SeqCst);
+        while *self.0.slow_files.lock().unwrap() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let Some(AttachmentIdentifier::CdnKey(name)) = &picture.attachment_identifier else { panic!("{picture:?}") };
+        self.0.files.lock().unwrap().get(name).cloned().ok_or(Trouble::Other("the picture is no longer there.".into()))
+    }
+
+    async fn upload(&self, described: &AttachmentPointer, file: Vec<u8>) -> Result<AttachmentPointer, Trouble> {
+        while *self.0.slow_files.lock().unwrap() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        if let Some(trouble) = self.0.refuse_uploading.lock().unwrap().clone() {
+            return Err(trouble);
+        }
+        let name = format!("upload {}", self.0.files.lock().unwrap().len());
+        self.0.files.lock().unwrap().insert(name.clone(), file);
+        let AttachmentPointer { attachment_identifier, key, digest, .. } = at(&name);
+        Ok(AttachmentPointer { attachment_identifier, key, digest, ..described.clone() })
+    }
+
     async fn unlink(&self) -> Result<(), Trouble> {
         self.0.unlinked.fetch_add(1, SeqCst);
         self.0.refuse_sending.lock().unwrap().clone().map_or(Ok(()), Err)
+    }
+}
+
+/// Where a file is, and its key, which holds its name.
+fn at(name: &str) -> AttachmentPointer {
+    let mut key = format!("the key of {name}").into_bytes();
+    key.resize(64, 0);
+    AttachmentPointer {
+        attachment_identifier: Some(AttachmentIdentifier::CdnKey(name.into())),
+        key: Some(key),
+        digest: Some(vec![1; 32]),
+        ..Default::default()
     }
 }
 
@@ -342,6 +396,21 @@ impl World {
         self.act(chat, Action::Send { text: text.into(), reply_to: None, request: format!("{text}{}", now_ms()), image: None }).unwrap()
     }
 
+    fn send_photo(&self, chat: &str, text: &str, file: &[u8]) -> String {
+        self.act(chat, photo(text, file)).unwrap()
+    }
+
+    fn image(&self, chat: &str, key: &str) -> hurdling_cats_signal::interface::contract::Result<Vec<u8>> {
+        self.a().image(&id(ME), chat, key).map(|file| BASE64.decode(file).unwrap())
+    }
+
+    /// The newest message with a picture.
+    fn newest_photo(&self, chat: &str) -> String {
+        let shown = |m: &Message| matches!(m.body, Body::Media { image: Some(_), .. });
+        until("a picture", || self.window(chat).iter().any(shown));
+        self.window(chat).into_iter().rfind(shown).unwrap().key
+    }
+
     /// Puts a message from Bob into presage's store, as if the adapter had stopped before it took it. Answers how many
     /// were there. `None` where the key is in a keyring.
     fn leave_behind(&self, ts: u64, m: DataMessage) -> Option<usize> {
@@ -355,6 +424,31 @@ impl World {
             store.save_message(&bobs, content(BOB, ts, m)).await.unwrap();
             presage::store::Store::close(&store).await.unwrap();
             Some(before)
+        })
+    }
+
+    /// Opens the account's file of chats. `None` where its key is in a keyring.
+    fn chats(&self) -> Option<rusqlite::Connection> {
+        let secret = self.dir.files().into_iter().find(|f| f.ends_with("key")).map(|f| fs::read(f).unwrap())?;
+        let db = rusqlite::Connection::open(self.dir.files().into_iter().find(|f| f.ends_with("chats.db")).unwrap()).unwrap();
+        db.pragma_update(None, "key", format!("x'{}'", hex(&secret))).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        Some(db)
+    }
+
+    /// Whether these bytes are anywhere in the chats.
+    fn keeps(&self, bytes: &[u8]) -> bool {
+        let Some(db) = self.chats() else { return false };
+        let columns: Vec<(String, String)> = db
+            .prepare("SELECT t.name, c.name FROM sqlite_master t, pragma_table_info(t.name) c WHERE t.type = 'table'")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        columns.iter().any(|(table, column)| {
+            let sql = format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE instr(CAST({column} AS BLOB), ?))");
+            db.query_row(&sql, [bytes], |r| r.get(0)).unwrap()
         })
     }
 
@@ -417,6 +511,16 @@ fn text(body: &str) -> DataMessage {
     DataMessage { body: Some(body.into()), ..Default::default() }
 }
 
+fn photo(text: &str, file: &[u8]) -> Action {
+    static N: AtomicU64 = AtomicU64::new(0);
+    Action::Send {
+        text: text.into(),
+        reply_to: None,
+        request: format!("photo {}", N.fetch_add(1, SeqCst)),
+        image: Some(NewImage { name: "cat.png".into(), mime: "image/png".into(), width: 4, height: 3, data: BASE64.encode(file) }),
+    }
+}
+
 fn in_group(m: DataMessage) -> DataMessage {
     DataMessage { group_v2: Some(GroupContextV2 { master_key: Some(GROUP.to_vec()), revision: Some(3), group_change: None }), ..m }
 }
@@ -469,7 +573,8 @@ fn conformance() {
         w.arrive(BOB, now - 5000 + n, text(&format!("hello {n}")));
         w.arrive(EVE, now - 5000 + n, in_group(text(&format!("kitten {n}"))));
     }
-    until("all there", || w.window(&id(BOB)).len() == 20 && w.window(&group()).len() == 20);
+    w.arrive(BOB, now - 4000, DataMessage { attachments: vec![w.server.photo("cat.jpg", b"cat")], ..text("look") });
+    until("all there", || w.window(&id(BOB)).len() == 22 && w.window(&group()).len() == 20);
     conformance::reading(w.a()).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     for chat in [id(BOB), group()] {
         conformance::sending(w.a(), &id(ME), &chat).unwrap_or_else(|e| panic!("{chat}: {}", e.join("\n")));
@@ -916,6 +1021,279 @@ fn a_message_with_several_files_is_one_message() {
 }
 
 #[test]
+fn pictures_from_others() {
+    let mut w = World::linked();
+    let (bob, t) = (id(BOB), now_ms() - 60_000);
+    let code = |w: &World, key: &str| w.image(&bob, key).unwrap_err().code;
+    w.arrive(BOB, t, DataMessage { attachments: vec![w.server.photo("cat.jpg", b"a cat")], ..text("look") });
+    let key = w.newest_photo(&bob);
+    let image = Some(Size { width: 4, height: 3 });
+    assert_eq!(w.message(&bob, &key).body, Body::Media { kind: "image".into(), name: "cat.jpg".into(), caption: None, image });
+    assert_eq!(w.texts(&bob), ["look", "<image cat.jpg>"]);
+    assert_eq!(code(&w, &w.window(&bob)[0].key), Code::NotPossible);
+    assert_eq!(code(&w, &format!("{bob}.1")), Code::NotFound);
+    assert_eq!(w.image(&id(EVE), &key).unwrap_err().code, Code::NotFound);
+
+    // Two ask at once, and the rest goes on meanwhile.
+    *w.server.slow_files.lock().unwrap() = true;
+    std::thread::scope(|s| {
+        let asked: Vec<_> = (0..2).map(|_| s.spawn(|| w.image(&bob, &key))).collect();
+        until("asked", || w.server.fetched.load(SeqCst) == 1);
+        w.arrive(BOB, t + 1, text("and?"));
+        w.reads(&bob, &["look", "<image cat.jpg>", "and?"]);
+        w.say(&bob, "nice");
+        until("sent", || w.sent().len() == 1);
+        *w.server.slow_files.lock().unwrap() = false;
+        asked.into_iter().for_each(|a| assert_eq!(a.join().unwrap().unwrap(), b"a cat"));
+    });
+    // Signal forgets it, and we don't.
+    w.server.files.lock().unwrap().clear();
+    w.start();
+    until("open", || w.online());
+    assert_eq!(w.image(&bob, &key).unwrap(), b"a cat");
+    assert_eq!(w.server.fetched.load(SeqCst), 1);
+
+    // One that can't be fetched now may be later.
+    let photo = w.server.photo("late.jpg", b"another cat");
+    let file = w.server.files.lock().unwrap().remove("late.jpg").unwrap();
+    w.arrive(BOB, t + 2, DataMessage { attachments: vec![AttachmentPointer { width: None, height: None, ..photo }], ..Default::default() });
+    until("there", || w.texts(&bob).iter().any(|t| t == "<image late.jpg>"));
+    let key = w.newest_photo(&bob);
+    assert!(matches!(w.message(&bob, &key).body, Body::Media { image: Some(Size { width: 0, height: 0 }), .. }));
+    assert_eq!(code(&w, &key), Code::Failed);
+    w.server.files.lock().unwrap().insert("late.jpg".into(), file);
+    assert_eq!(w.image(&bob, &key).unwrap(), b"another cat");
+}
+
+#[test]
+fn pictures_that_are_not_shown() {
+    let w = World::linked();
+    let (bob, t) = (id(BOB), now_ms() - 60_000);
+    let large = vec![0; MAX_IMAGE + 1];
+    // Larger than it says, as it turns out.
+    let liar = AttachmentPointer { size: Some(5), ..w.server.photo("liar.jpg", &large) };
+    w.arrive(BOB, t, DataMessage { attachments: vec![liar], ..Default::default() });
+    assert_eq!(w.image(&bob, &w.newest_photo(&bob)).unwrap_err().code, Code::NotPossible);
+    assert!(!w.keeps(&[0; 1000]));
+
+    let named = |name: &str| AttachmentPointer { file_name: Some(name.into()), ..w.server.photo(name, b"a cat") };
+    let hidden = [
+        AttachmentPointer { size: Some(MAX_IMAGE as u32 + 1), ..named("large.jpg") },
+        AttachmentPointer { attachment_identifier: None, ..named("nowhere.jpg") },
+        AttachmentPointer { key: None, ..named("locked.jpg") },
+        AttachmentPointer { content_type: Some("application/pdf".into()), ..named("cat.pdf") },
+    ];
+    w.arrive(BOB, t + 1, DataMessage { attachments: hidden.to_vec(), ..Default::default() });
+    w.arrive(BOB, t + 2, DataMessage { attachments: vec![named("once.jpg")], is_view_once: Some(true), ..Default::default() });
+    until("all", || w.window(&bob).len() == 6);
+    let before = w.server.fetched.load(SeqCst);
+    for m in &w.window(&bob)[1..] {
+        assert!(!matches!(m.body, Body::Media { image: Some(_), .. }), "{:?}", m.body);
+        assert_eq!(w.image(&bob, &m.key).unwrap_err().code, Code::NotPossible);
+    }
+    assert_eq!(w.server.fetched.load(SeqCst), before);
+    assert!(!w.keeps(b"the key of once.jpg"));
+}
+
+#[test]
+fn a_picture_goes_with_its_message() {
+    use presage::proto::{AddressableMessage, ConversationIdentifier, addressable_message::Author, conversation_identifier::Identifier};
+    let w = World::linked();
+    let (bob, t) = (id(BOB), now_ms() - 60_000);
+    let (file, pointer) = (b"bytes of a cat".as_slice(), b"the key of cat.jpg".as_slice());
+    let send = |ts, m: DataMessage| w.arrive(BOB, ts, DataMessage { attachments: vec![w.server.photo("cat.jpg", file)], ..m });
+    let fetched = |chat: &str| {
+        let key = w.newest_photo(chat);
+        assert_eq!(w.image(chat, &key).unwrap(), file);
+        assert!(w.chats().is_none() || w.keeps(file) && w.keeps(pointer));
+        key
+    };
+    let gone = |how: &str, chat: &str, key: &str| {
+        until(how, || w.image(chat, key).is_err());
+        until(how, || !w.keeps(file) && !w.keeps(pointer));
+    };
+    let from_phone = |content| w.arrive(ME, now_ms(), sync(content));
+    let conversation = || Some(ConversationIdentifier { identifier: Some(Identifier::ThreadServiceId(id(BOB))) });
+    let addressed = |ts| vec![AddressableMessage { author: Some(Author::AuthorServiceId(id(BOB))), sent_timestamp: Some(ts) }];
+    let delete = |ts| DataMessage { delete: Some(Delete { target_sent_timestamp: Some(ts) }), ..Default::default() };
+
+    send(t, DataMessage::default());
+    let key = fetched(&bob);
+    w.arrive(BOB, t + 1, delete(t));
+    gone("taken back", &bob, &key);
+    assert_eq!(w.window(&bob)[0].body, Body::Deleted);
+
+    send(t + 2, text("with text"));
+    let key = fetched(&bob);
+    w.arrive(BOB, t + 3, delete(t + 2));
+    gone("taken back with its text", &bob, &key);
+
+    send(t + 4, DataMessage::default());
+    let key = fetched(&bob);
+    from_phone(sync_message::Content::DeleteForMe(sync_message::DeleteForMe {
+        message_deletes: vec![sync_message::delete_for_me::MessageDeletes { conversation: conversation(), messages: addressed(t + 4) }],
+        ..Default::default()
+    }));
+    gone("removed on the phone", &bob, &key);
+
+    send(t + 5, DataMessage::default());
+    let key = fetched(&bob);
+    from_phone(sync_message::Content::DeleteForMe(sync_message::DeleteForMe {
+        conversation_deletes: vec![sync_message::delete_for_me::ConversationDelete {
+            conversation: conversation(),
+            most_recent_messages: addressed(t + 5),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    gone("chat removed on the phone", &bob, &key);
+
+    let left = chat_id(&Thread::Group(LEFT));
+    let to_left = GroupContextV2 { master_key: Some(LEFT.to_vec()), revision: Some(3), group_change: None };
+    send(t + 6, DataMessage { group_v2: Some(to_left), ..Default::default() });
+    let key = fetched(&left);
+    w.a().leave(&id(ME), &left).unwrap();
+    gone("chat forgotten", &left, &key);
+
+    let soon = || DataMessage { expire_timer: Some(1), expire_timer_version: Some(2), ..Default::default() };
+    send(t + 7, soon());
+    let key = fetched(&bob);
+    w.act(&bob, Action::MarkRead { key: key.clone() });
+    gone("disappeared", &bob, &key);
+
+    // Also when the download ends after the message did.
+    send(t + 8, soon());
+    let key = w.newest_photo(&bob);
+    *w.server.slow_files.lock().unwrap() = true;
+    std::thread::scope(|s| {
+        let before = w.server.fetched.load(SeqCst);
+        let asked = s.spawn(|| w.image(&bob, &key));
+        until("asked", || w.server.fetched.load(SeqCst) > before);
+        w.act(&bob, Action::MarkRead { key: key.clone() });
+        until("disappeared", || w.window(&bob).iter().all(|m| m.key != key));
+        *w.server.slow_files.lock().unwrap() = false;
+        assert_eq!(asked.join().unwrap().unwrap_err().code, Code::NotFound);
+    });
+    gone("disappeared while it loaded", &bob, &key);
+}
+
+#[test]
+fn pictures_we_send() {
+    let w = World::linked();
+    let (bob, me, t) = (id(BOB), id(ME), now_ms() - 1000);
+    w.a().open_chat(&me, &bob).unwrap();
+    w.a().open_chat(&me, &me).unwrap();
+    assert!(w.a().accounts().unwrap()[0].sends_images);
+    w.arrive(EVE, t, in_group(text("meow?")));
+    w.reads(&group(), &["meow?"]);
+    let theirs = w.window(&group())[0].key.clone();
+    let data = |n: usize| {
+        let (to, ContentBody::DataMessage(m), ts) = w.sent()[n].clone() else { panic!() };
+        (to, m, ts)
+    };
+
+    // With text: one message, of two rows.
+    let Action::Send { text: words, request, image, .. } = photo("look", b"a cat") else { panic!() };
+    let answer = Action::Send { text: words, request, image, reply_to: Some(theirs) };
+    let key = w.act(&group(), answer.clone()).unwrap();
+    assert_eq!(w.texts(&group()), ["meow?", "look", "<image cat.png>"]);
+    until("sent", || w.window(&group()).iter().skip(1).all(|m| m.sent == Some(Sent::Accepted)));
+    let (to, m, ts) = data(0);
+    assert_eq!((to, m.timestamp, m.body.as_deref(), m.quote.unwrap().id), (Thread::Group(GROUP), Some(ts), Some("look"), Some(t)));
+    let [a] = &m.attachments[..] else { panic!() };
+    let as_told = (a.content_type(), a.file_name(), a.width(), a.height(), a.size());
+    assert_eq!(as_told, ("image/png", "cat.png", 4, 3, 5));
+    assert_eq!(a.attachment_identifier, Some(AttachmentIdentifier::CdnKey("upload 0".into())));
+    assert_eq!(w.server.files.lock().unwrap()["upload 0"], b"a cat");
+    assert_eq!(w.image(&group(), &w.newest_photo(&group())).unwrap(), b"a cat");
+    assert_eq!(w.server.fetched.load(SeqCst), 0);
+    // Asked again.
+    assert_eq!(w.act(&group(), answer).unwrap(), key);
+
+    // An edit of the text says the picture again, as it would be gone for others.
+    w.act(&group(), Action::Edit { key: key.clone(), text: "look!".into() });
+    until("edited", || w.sent().len() == 2);
+    let ContentBody::EditMessage(e) = w.sent()[1].1.clone() else { panic!() };
+    assert_eq!(e.data_message.unwrap().attachments, m.attachments);
+    w.act(&group(), Action::Delete { key });
+    until("deleted", || w.sent().len() == 3 && w.texts(&group()) == ["meow?", "Deleted"]);
+    assert_eq!(data(2).1.delete.unwrap().target_sent_timestamp, Some(ts));
+    assert!(!w.keeps(b"a cat"));
+
+    // Without text, to a person and to ourselves.
+    for chat in [&bob, &me] {
+        let before = w.sent().len();
+        let key = w.send_photo(chat, " ", b"a cat");
+        assert_eq!(w.message(chat, &key).can, [Can::Reply, Can::React, Can::Delete]);
+        until("sent", || w.message(chat, &key).sent == Some(Sent::Accepted));
+        let (to, m, _) = data(before);
+        assert_eq!((to, m.body, m.attachments.len()), (Thread::Contact(sid(if *chat == bob { BOB } else { ME })), None, 1));
+        w.act(chat, Action::Delete { key });
+        until("deleted", || w.sent().len() == before + 2 && w.texts(chat) == ["Deleted"]);
+    }
+
+    let refused = |action| w.a().act(&me, &bob, action).unwrap_err().code;
+    assert_eq!(refused(Action::Send { text: " ".into(), reply_to: None, request: "x".into(), image: None }), Code::Invalid);
+    assert_eq!(refused(photo("empty", b"")), Code::Invalid);
+    assert_eq!(refused(photo("large", &vec![0; MAX_IMAGE + 1])), Code::Invalid);
+    assert_eq!(w.texts(&bob), ["Deleted"]);
+}
+
+#[test]
+fn a_picture_that_failed_can_be_sent_again() {
+    let w = World::linked();
+    let bob = id(BOB);
+    w.a().open_chat(&id(ME), &bob).unwrap();
+    for (n, refuse) in [&w.server.refuse_uploading, &w.server.refuse_sending].into_iter().enumerate() {
+        *refuse.lock().unwrap() = Some(Trouble::Other("no".into()));
+        let key = w.send_photo(&bob, "", b"a cat");
+        until("failed", || w.message(&bob, &key).sent == Some(Sent::Failed { retry: true }));
+        assert_eq!(w.sent().len(), n);
+        *refuse.lock().unwrap() = None;
+        w.act(&bob, Action::Retry { key: key.clone() });
+        until("accepted", || w.message(&bob, &key).sent == Some(Sent::Accepted));
+        let (_, ContentBody::DataMessage(m), ts) = w.sent()[n].clone() else { panic!() };
+        assert_eq!((key, m.attachments.len()), (format!("{}.{ts}", id(ME)), 1));
+    }
+}
+
+#[test]
+fn a_picture_deleted_while_it_uploads_is_not_sent() {
+    let w = World::linked();
+    let bob = id(BOB);
+    w.a().open_chat(&id(ME), &bob).unwrap();
+    *w.server.slow_files.lock().unwrap() = true;
+    let key = w.send_photo(&bob, "", b"a cat");
+    sleep(Duration::from_millis(100));
+    w.act(&bob, Action::Delete { key });
+    *w.server.slow_files.lock().unwrap() = false;
+    until("deleted", || !w.sent().is_empty() && !w.keeps(b"a cat"));
+    assert!(matches!(&w.sent()[..], [(_, ContentBody::DataMessage(m), _)] if m.delete.is_some()));
+}
+
+#[test]
+fn what_the_last_version_kept_still_shows() {
+    let mut w = World::linked();
+    let Some(db) = w.chats() else { return };
+    let (bob, t) = (id(BOB), now_ms() - 1000);
+    w.arrive(BOB, t, text("hello"));
+    w.reads(&bob, &["hello"]);
+    w.adapter = None;
+    // As it was before pictures could be shown.
+    let old = r#"{"type":"media","value":{"kind":"image","name":"cat.png","media":""}}"#;
+    db.execute_batch("DROP TABLE pictures").unwrap();
+    db.execute("UPDATE messages SET body = ?", [old]).unwrap();
+    drop(db);
+    w.start();
+    until("open", || w.online());
+    let key = w.window(&bob)[0].key.clone();
+    assert_eq!(w.message(&bob, &key).body, Body::Media { kind: "image".into(), name: "cat.png".into(), caption: None, image: None });
+    assert_eq!(w.image(&bob, &key).unwrap_err().code, Code::NotPossible);
+    w.arrive(BOB, t + 1, DataMessage { attachments: vec![w.server.photo("new.jpg", b"a cat")], ..Default::default() });
+    assert_eq!(w.image(&bob, &w.newest_photo(&bob)).unwrap(), b"a cat");
+}
+
+#[test]
 fn a_failed_message_can_be_sent_again() {
     let w = World::linked();
     let bob = id(BOB);
@@ -954,7 +1332,7 @@ fn what_is_written_offline_goes_out_later() {
     *w.server.arriving.lock().unwrap() = None;
     until("offline", || matches!(w.a().accounts().unwrap()[0].state, AccountState::Offline(_)));
     let first = w.say(&bob, "first");
-    let second = w.say(&bob, "second");
+    let second = w.send_photo(&bob, "second", b"a cat");
     sleep(Duration::from_millis(200));
     assert!(w.message(&bob, &first).sent == Some(Sent::Queued) && w.sent().is_empty());
     // Not even a restart loses them, and they keep their order.
@@ -962,15 +1340,16 @@ fn what_is_written_offline_goes_out_later() {
     until("offline", || w.a().accounts().unwrap().iter().any(|a| matches!(a.state, AccountState::Offline(_))));
     *w.server.refuse_receiving.lock().unwrap() = None;
     until("sent", || w.message(&bob, &second).sent == Some(Sent::Accepted));
-    let texts: Vec<_> = w
+    let sent: Vec<_> = w
         .sent()
         .into_iter()
         .map(|(_, b, _)| match b {
-            ContentBody::DataMessage(m) => m.body,
-            _ => None,
+            ContentBody::DataMessage(m) => (m.body.unwrap(), m.attachments.len()),
+            other => panic!("{other:?}"),
         })
         .collect();
-    assert_eq!(texts, [Some("first".into()), Some("second".into())]);
+    assert_eq!(sent, [("first".into(), 0), ("second".into(), 1)]);
+    assert_eq!(w.server.files.lock().unwrap().values().collect::<Vec<_>>(), [b"a cat"]);
 }
 
 #[test]
@@ -982,6 +1361,8 @@ fn it_is_encrypted_and_still_there_after_a_restart() {
     w.reads(&bob, &["marmalade"]);
     let key = w.say(&bob, "tortoiseshell");
     until("accepted", || w.message(&bob, &key).sent == Some(Sent::Accepted));
+    w.send_photo(&bob, "", b"a picture of a tortoiseshell");
+    until("uploaded", || w.sent().len() == 2);
     let look = |w: &World| {
         for file in w.dir.files() {
             let bytes = fs::read(&file).unwrap();
@@ -1000,21 +1381,15 @@ fn it_is_encrypted_and_still_there_after_a_restart() {
         assert_eq!(before, 0, "presage keeps a second copy");
         w.start();
         until("open", || w.online());
-        w.reads(&bob, &["marmalade", "left behind", "tortoiseshell"]);
+        w.reads(&bob, &["marmalade", "left behind", "tortoiseshell", "<image cat.png>"]);
     }
 }
 
 #[test]
 fn a_message_that_cannot_be_saved_is_tried_again() {
     let mut w = World::linked();
-    let Some(secret) = w.dir.files().into_iter().find(|f| f.ends_with("key")).map(|f| fs::read(f).unwrap()) else { return };
-    let chats = w.dir.files().into_iter().find(|f| f.ends_with("chats.db")).unwrap();
-    let sql = |sql: &str| {
-        let db = rusqlite::Connection::open(&chats).unwrap();
-        db.pragma_update(None, "key", format!("x'{}'", hex(&secret))).unwrap();
-        db.busy_timeout(Duration::from_secs(5)).unwrap();
-        db.execute_batch(sql).unwrap();
-    };
+    let Some(db) = w.chats() else { return };
+    let sql = |sql: &str| db.execute_batch(sql).unwrap();
     let (bob, t) = (id(BOB), now_ms() - 100);
     sql("CREATE TRIGGER full BEFORE INSERT ON messages WHEN NEW.body LIKE '%unlucky%' BEGIN SELECT RAISE(ABORT, 'disk full'); END");
     w.arrive(BOB, t, text("unlucky"));

@@ -8,8 +8,9 @@ use crate::{
         contract::{Code, Error, Result},
     },
     secrets::Key,
-    translate::{Event, Name, New, Quoted, Timer},
+    translate::{Event, Name, New, Part, Picture, Quoted, Timer},
 };
+use presage::{libsignal_service::prelude::ProtobufMessage as _, proto::AttachmentPointer};
 use rusqlite::{Connection, OptionalExtension as _, Row as SqlRow, params, types::Type};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -85,6 +86,8 @@ CREATE TABLE IF NOT EXISTS messages (
   UNIQUE (chat, author, ts, part));
 CREATE INDEX IF NOT EXISTS by_time ON messages (chat, at, id);
 CREATE INDEX IF NOT EXISTS by_expiry ON messages (expires) WHERE expires IS NOT NULL;
+CREATE TABLE IF NOT EXISTS pictures (
+  message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE, pointer BLOB NOT NULL, file BLOB);
 CREATE TABLE IF NOT EXISTS revisions (
   chat TEXT NOT NULL, author TEXT NOT NULL, revision INTEGER NOT NULL, ts INTEGER NOT NULL,
   PRIMARY KEY (chat, author, revision)) WITHOUT ROWID;
@@ -139,6 +142,12 @@ fn row(r: &SqlRow) -> rusqlite::Result<Row> {
     })
 }
 
+fn picture(r: &SqlRow) -> rusqlite::Result<(i64, Picture)> {
+    let pointer = AttachmentPointer::decode(r.get_ref(1)?.as_blob()?)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(1, Type::Blob, e.into()))?;
+    Ok((r.get(0)?, Picture { pointer, file: r.get(2)? }))
+}
+
 impl Chats {
     pub fn open(path: &Path, key: &Key) -> Result<Self> {
         let db = Connection::open(path).map_err(failed)?;
@@ -146,6 +155,8 @@ impl Chats {
         db.pragma_update(None, "key", format!("x'{}'", hex::encode(key))).map_err(failed)?;
         db.pragma_update(None, "journal_mode", "wal").map_err(failed)?;
         db.pragma_update(None, "secure_delete", true).map_err(failed)?;
+        // A picture goes with its message.
+        db.pragma_update(None, "foreign_keys", true).map_err(failed)?;
         db.execute_batch(SCHEMA).map_err(failed)?;
         Ok(Self(Mutex::new(db)))
     }
@@ -234,26 +245,68 @@ impl Chats {
     }
 
     /// Adds a message of ours and has it sent. Answers its timestamp, which no other message has.
-    pub fn say(&self, chat: &str, me: &str, text: String, quote: Option<Quoted>) -> Result<u64> {
+    pub fn say(&self, chat: &str, me: &str, parts: Vec<Part>, quote: Option<Quoted>) -> Result<u64> {
         let mut db = self.db();
         let tx = db.transaction().map_err(failed)?;
         let last: i64 = tx.query_row("SELECT coalesce(max(ts), 0) FROM messages WHERE mine", [], |r| r.get(0)).map_err(failed)?;
         let revision: i64 =
             tx.query_row("SELECT coalesce(max(revision), 0) FROM revisions WHERE author = ?", [me], |r| r.get(0)).map_err(failed)?;
         let ts = now_ms().max(last.max(revision) as u64 + 1);
-        let new = New {
-            name: Name { author: me.into(), ts },
-            bodies: vec![Body::text(text)],
-            quote,
-            mentions_me: false,
-            expire: None,
-            expire_from: None,
-            news: false,
-        };
+        let new =
+            New { name: Name { author: me.into(), ts }, parts, quote, mentions_me: false, expire: None, expire_from: None, news: false };
         add(&tx, chat, me, &new, Some(Sent::Queued), ts).map_err(failed)?;
         put(&tx, chat, &Job::Message { ts }).map_err(failed)?;
         tx.commit().map_err(failed)?;
         Ok(ts)
+    }
+
+    /// The picture of a row. `None` once the row is gone.
+    pub fn picture(&self, row: i64) -> Result<Option<Picture>> {
+        self.db()
+            .prepare_cached("SELECT message, pointer, file FROM pictures WHERE message = ?")
+            .map_err(failed)?
+            .query_row([row], picture)
+            .optional()
+            .map(|p| p.map(|(_, picture)| picture))
+            .map_err(failed)
+    }
+
+    /// The pictures of a message, by row.
+    pub fn pictures(&self, chat: &str, name: &Name) -> Result<Vec<(i64, Picture)>> {
+        self.db()
+            .prepare_cached(
+                "SELECT message, pointer, file FROM pictures JOIN messages ON id = message WHERE chat = ? AND author = ? AND ts = ?
+                ORDER BY part",
+            )
+            .map_err(failed)?
+            .query_map(params![chat, name.author, int(name.ts)], picture)
+            .map_err(failed)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(failed)
+    }
+
+    /// How many bytes the files of a message's pictures have.
+    pub fn weight(&self, chat: &str, name: &Name) -> Result<u64> {
+        self.db()
+            .query_row(
+                "SELECT coalesce(sum(length(file)), 0) FROM pictures JOIN messages ON id = message WHERE chat = ? AND author = ? AND ts = ?",
+                params![chat, name.author, int(name.ts)],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n as u64)
+            .map_err(failed)
+    }
+
+    /// Keeps a picture's file, unless its message is gone.
+    pub fn keep_file(&self, row: i64, file: &[u8]) -> Result<()> {
+        self.db().execute("UPDATE pictures SET file = ? WHERE message = ?", params![file, row]).map(drop).map_err(failed)
+    }
+
+    pub fn keep_pointer(&self, row: i64, pointer: &AttachmentPointer) -> Result<()> {
+        self.db()
+            .execute("UPDATE pictures SET pointer = ? WHERE message = ?", params![pointer.encode_to_vec(), row])
+            .map(drop)
+            .map_err(failed)
     }
 
     pub fn post(&self, chat: &str, job: &Job) -> Result<()> {
@@ -449,10 +502,10 @@ fn add(db: &Connection, chat: &str, me: &str, new: &New, sent: Option<Sent>, at:
     let unread = new.news && !mine;
     let expires = new.expire.zip(new.expire_from).map(|(t, from)| int(from.saturating_add(u64::from(t) * 1000)));
     let mut added = false;
-    for (part, body) in (0u32..).zip(&new.bodies) {
+    for (part, Part { body, picture }) in (0u32..).zip(&new.parts) {
         let first = part == 0;
-        added |=
-            db.prepare_cached(
+        let row = db
+            .prepare_cached(
                 "INSERT OR IGNORE INTO messages
             (chat, at, author, ts, part, mine, body, quote, reactions, sent, unread, mention, expire, expires)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)",
@@ -471,7 +524,17 @@ fn add(db: &Connection, chat: &str, me: &str, new: &New, sent: Option<Sent>, at:
                 unread && first && new.mentions_me,
                 new.expire,
                 expires,
-            ])? > 0;
+            ])?;
+        if row > 0 {
+            added = true;
+            if let Some(p) = picture {
+                db.prepare_cached("INSERT INTO pictures VALUES (?, ?, ?)")?.execute(params![
+                    db.last_insert_rowid(),
+                    p.pointer.encode_to_vec(),
+                    p.file
+                ])?;
+            }
+        }
     }
     Ok(added)
 }
@@ -514,6 +577,7 @@ fn take_back(db: &Connection, chat: &str, name: &Name) -> rusqlite::Result<bool>
         "UPDATE messages SET body = ?, quote = 'null', reactions = '[]', unread = 0, mention = 0 WHERE id = ?",
         params![json(&Body::Deleted), row.id],
     )?;
+    db.execute("DELETE FROM pictures WHERE message = ?", [row.id])?;
     db.execute("DELETE FROM revisions WHERE chat = ? AND author = ? AND ts = ?", params![chat, name.author, ts])?;
     Ok(true)
 }
