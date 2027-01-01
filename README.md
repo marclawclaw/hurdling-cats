@@ -54,6 +54,8 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
 - "Handed to the network" doesn't mean it arrived. Logos Chat doesn't report failed sends either.
 - Message history is stored by Logos Chat itself, under a key derived from the file's path. Treat it as
   unencrypted.
+- **Pictures only work with people who use Hurdling Cats**, and arrive small, at most 40 KB, because that is what fits
+  through Logos' mixnet. Somebody on Logos' own Chat app gets many lines of garbled text instead. Don't send them any.
 - Both people must be on the same network. This app starts on `logos.dev`; the stock Chat app defaults to
   `logos.test`.
 - Hurdling Cats uses [φ Chat Module](https://github.com/marclawclaw/logos-chat-module), our fork of Logos' own, with an

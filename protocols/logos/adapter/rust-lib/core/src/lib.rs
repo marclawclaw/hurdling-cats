@@ -6,6 +6,7 @@
 
 mod adapter;
 pub mod chat;
+mod pieces;
 mod saved;
 
 pub use adapter::{Adapter, Events, Settings, Waits, PRESETS};

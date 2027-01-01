@@ -1,8 +1,9 @@
 //! The adapter over a stand-in for chat_module.
 
+use base64::prelude::{Engine, BASE64_STANDARD};
 use hurdling_cats_interface::contract::*;
 use hurdling_cats_interface::{conformance, Body, Older, Sent};
-use hurdling_cats_logos::chat::{self, Chat, Conversation as Convo, Fail, Member, Message};
+use hurdling_cats_logos::chat::{self, Chat, Conversation as Convo, Fail, Member, Message, Typed};
 use hurdling_cats_logos::{Adapter, Events, Waits};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -56,6 +57,9 @@ struct Fake {
     added: Mutex<Vec<Vec<String>>>,
     /// When each message was handed over.
     sent_at: Mutex<Vec<Instant>>,
+    typed: Mutex<Vec<(String, Typed)>>,
+    /// How many typed messages go before one is refused.
+    typed_left: Mutex<Option<u32>>,
     clock: AtomicU64,
 }
 
@@ -80,6 +84,23 @@ impl Fake {
         c.message_count += 1;
         c.last_activity_ms = m.timestamp_ms;
         messages.push(m);
+    }
+
+    /// As if the pieces of a picture that another adapter sent came in this order.
+    fn arrive(&self, id: &str, pieces: &[Typed]) {
+        for m in pieces {
+            self.record(id, Typed { from_self: false, sender: Some(BOB.into()), timestamp_ms: self.now(), ..m.clone() });
+        }
+    }
+
+    fn record(&self, id: &str, m: Typed) {
+        let mut typed = self.typed.lock().unwrap();
+        let seq = typed.len() as i64 + 1;
+        typed.push((id.into(), Typed { seq, ..m }));
+    }
+
+    fn all_typed(&self, id: &str) -> Vec<Typed> {
+        self.typed.lock().unwrap().iter().filter(|(c, _)| c == id).map(|(_, m)| m.clone()).collect()
     }
 
     /// Another session of chat_module: what there was is history.
@@ -215,6 +236,17 @@ impl Chat for Fake {
         } else {
             Ok(())
         }
+    }
+    fn send_typed(&self, id: &str, content_type: &str, payload_base64: &str) -> chat::Result<()> {
+        if let Some(left) = self.typed_left.lock().unwrap().as_mut() {
+            *left = left.checked_sub(1).ok_or(Fail::Unreachable)?;
+        }
+        let m = Typed { from_self: true, content_type: content_type.into(), payload_base64: payload_base64.into(), ..Default::default() };
+        self.record(id, Typed { timestamp_ms: self.now(), ..m });
+        Ok(())
+    }
+    fn typed(&self, id: &str, after: i64) -> chat::Result<Vec<Typed>> {
+        Ok(self.all_typed(id).into_iter().filter(|m| m.seq > after).take(7).collect())
     }
     fn delete(&self, id: &str) -> chat::Result<()> {
         if self.undeletable.lock().unwrap().as_deref() == Some(id) {
@@ -931,4 +963,132 @@ fn a_clock_that_was_set_back_changes_neither_where_answers_go_nor_what_was_read(
     assert_eq!(find(&a, DIRECT).unread, 1);
     a.act(ME, DIRECT, say("answer", "r")).unwrap();
     until("sent", || fake.texts("theirs").contains(&"answer".to_string()));
+}
+
+/// A file of this many bytes, which is sent as it is.
+fn picture(bytes: usize, text: &str, request: &str) -> Action {
+    let data = BASE64_STANDARD.encode((0..bytes).map(|i| (i * i % 251) as u8).collect::<Vec<_>>());
+    let image = NewImage { name: "cat.jpg".into(), mime: "image/jpeg".into(), width: 4, height: 3, data };
+    Action::Send { text: text.into(), reply_to: None, request: request.into(), image: Some(image) }
+}
+
+/// The messages that are pictures.
+fn pictures(a: &Adapter, conversation: &str) -> Vec<hurdling_cats_interface::Message> {
+    let all = a.window(ME, conversation, None, 200).unwrap().messages;
+    all.into_iter().filter(|m| matches!(m.body, Body::Media { .. })).collect()
+}
+
+/// What goes out for a picture.
+fn pieces_of(bytes: usize, text: &str) -> Vec<Typed> {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir(&format!("pieces-{bytes}-{text}")));
+    let key = a.act(ME, DIRECT, picture(bytes, text, "r")).unwrap().unwrap();
+    until("sent", || sent(&a, DIRECT, &key) == Sent::HandedOff);
+    fake.all_typed("direct")
+}
+
+#[test]
+fn a_picture_arrives_in_any_order() {
+    let mut pieces = pieces_of(40 << 10, "look");
+    assert!(pieces.len() > 30);
+    pieces.reverse();
+    let last = pieces.split_off(pieces.len() - 1);
+    let fake = fake();
+    let (a, heard) = open(&fake, &dir("arrives"));
+    fake.arrive("direct", &pieces);
+    fake.arrive("direct", &pieces[..3]);
+    a.changed(Some("direct"));
+    until("begun", || pictures(&a, DIRECT).len() == 1);
+    let part = pictures(&a, DIRECT).remove(0);
+    let Body::Media { name, image: None, .. } = &part.body else { panic!("{:?}", part.body) };
+    assert_eq!(name, &format!("{} of {} parts arrived", pieces.len(), pieces.len() + 1));
+    assert_eq!(a.image(ME, DIRECT, &part.key).unwrap_err().code, Code::NotPossible);
+    assert_eq!(find(&a, DIRECT).unread, 1);
+    heard.0.lock().unwrap().clear();
+    fake.arrive("direct", &last);
+    a.changed(Some("direct"));
+    until("whole", || a.image(ME, DIRECT, &part.key).is_ok());
+    let whole = pictures(&a, DIRECT).remove(0);
+    assert_eq!((&whole.key, whole.sender.address.as_str(), whole.sender.me), (&part.key, BOB, false));
+    let Body::Media { name, caption, image: Some(size), .. } = &whole.body else { panic!("{:?}", whole.body) };
+    assert_eq!((name.as_str(), caption.as_deref(), size.width, size.height), ("cat.jpg", Some("look"), 4, 3));
+    let Action::Send { image: Some(was), .. } = picture(40 << 10, "", "") else { unreachable!() };
+    assert_eq!(a.image(ME, DIRECT, &whole.key).unwrap(), was.data);
+    assert!(heard.0.lock().unwrap().contains(&format!("changed {DIRECT}")));
+    assert_eq!((find(&a, DIRECT).unread, find(&a, DIRECT).preview.as_deref()), (1, Some("look")));
+    a.act(ME, DIRECT, Action::MarkRead { key: whole.key }).unwrap();
+    assert_eq!(find(&a, DIRECT).unread, 0);
+}
+
+#[test]
+fn a_picture_that_was_cut_short_is_sent_again_without_a_second_one() {
+    let (here, dir) = (fake(), dir("cut-short"));
+    *here.typed_left.lock().unwrap() = Some(5);
+    let (a, _) = open(&here, &dir);
+    let key = a.act(ME, DIRECT, picture(12_000, "", "r")).unwrap().unwrap();
+    assert_eq!(a.act(ME, DIRECT, picture(12_000, "", "r")).unwrap().unwrap(), key);
+    until("failed", || sent(&a, DIRECT, &key) == Sent::Failed { retry: true });
+    *here.typed_left.lock().unwrap() = None;
+    a.act(ME, DIRECT, Action::Retry { key: key.clone() }).unwrap();
+    until("sent", || sent(&a, DIRECT, &key) == Sent::HandedOff);
+    assert_eq!(pictures(&a, DIRECT).len(), 1);
+    // The other side puts all that came together.
+    let there = fake();
+    let (b, _) = open(&there, &self::dir("cut-short-there"));
+    there.arrive("direct", &here.all_typed("direct"));
+    b.changed(Some("direct"));
+    until("there", || pictures(&b, DIRECT).first().is_some_and(|m| b.image(ME, DIRECT, &m.key).is_ok()));
+    assert_eq!(pictures(&b, DIRECT).len(), 1);
+    // After a restart of ours too, under the same key.
+    drop(a);
+    let (a, _) = open(&here, &dir);
+    until("read back", || pictures(&a, DIRECT).len() == 1);
+    assert_eq!((&pictures(&a, DIRECT)[0].key, sent(&a, DIRECT, &key)), (&key, Sent::HandedOff));
+}
+
+#[test]
+fn a_picture_that_a_restart_cut_short_says_so() {
+    let fake = fake();
+    for m in &pieces_of(12_000, "")[..4] {
+        fake.record("direct", Typed { timestamp_ms: fake.now(), ..m.clone() });
+    }
+    let (a, _) = open(&fake, &dir("restart-short"));
+    until("read", || pictures(&a, DIRECT).len() == 1);
+    assert_eq!(pictures(&a, DIRECT)[0].sent, Some(Sent::Failed { retry: false }));
+}
+
+#[test]
+fn a_picture_in_a_group_says_when_somebody_has_it_all() {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir("group-picture"));
+    let key = a.act(ME, "group", picture(3000, "", "r")).unwrap().unwrap();
+    until("sent", || sent(&a, "group", &key) == Sent::HandedOff);
+    assert_eq!(fake.all_typed("group").len(), 3);
+    fake.typed.lock().unwrap().iter_mut().for_each(|(_, m)| m.delivered = true);
+    // It is asked on a slow timer, so start again.
+    drop(a);
+    let (a, _) = open(&fake, &dir("group-picture"));
+    until("delivered", || pictures(&a, "group").first().is_some_and(|m| m.sent == Some(Sent::Delivered)));
+}
+
+#[test]
+fn a_typed_message_of_another_kind_is_ignored() {
+    let fake = fake();
+    let (a, _) = open(&fake, &dir("other-kind"));
+    let odd = |content_type: &str, payload: &str| Typed {
+        content_type: content_type.into(),
+        payload_base64: payload.into(),
+        ..Default::default()
+    };
+    fake.arrive(
+        "direct",
+        &[
+            odd("image/webp", "AAAA"),
+            odd("application/x-hurdling-cats-image", "no base64!"),
+            odd("application/x-hurdling-cats-image", "AAAA"),
+        ],
+    );
+    fake.receive("direct", "after", fake.now());
+    a.changed(Some("direct"));
+    until("read", || shown(&a, DIRECT) == ["after"]);
 }
