@@ -54,6 +54,7 @@ Leave out how it is built. Never weaken a journey to make it pass: a journey tha
 - [Search](./search.md): finding a message by its words, old ones and in Matrix, going to it, no match, what a search doesn't mark as read.
 - [Spaces and threads](./spaces-and-threads.md): the Spaces tab, a channel, a thread and an answer in it.
 - [After a restart](./restart.md): chats, history and sending after quitting, and bringing back an account that isn't running.
+- [A quick restart](./quick-restart.md): a message that was sent just before its adapter crashed, and came back at once.
 - [Drafts and unsent messages](./kept.md): after quitting while a message couldn't be sent, one was on its way, and another was half written.
 - [Logos Chat](./logos-chat.md): starting an account, writing first, being written to, going on in the same chat after a restart.
 - [Freenet](./freenet.md): adding the account, another node, making a River room, inviting with a link, talking, taking an invitation, after a restart.

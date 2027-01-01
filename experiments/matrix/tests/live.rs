@@ -55,7 +55,7 @@ fn an_encrypted_chat_survives_a_restart() {
     alice.see(&chat, "that bob read it", |m| m.key == hello && m.sent == Some(Sent::Delivered));
 
     // Everything that can be done to a message, seen from the other side.
-    let reply = Action::Send { text: "a reply".into(), reply_to: Some(seen.key.clone()), request: "r".into(), image: None };
+    let reply = Action::Send { text: "a reply".into(), reply_to: Some(seen.key.clone()), request: "r".into(), run: bob.run(), image: None };
     let key = bob.act(&chat, reply.clone());
     assert_eq!(bob.act(&chat, reply), key, "the same request sent twice");
     let got = alice.see_text(&chat, "a reply");
@@ -549,7 +549,7 @@ fn a_message_the_server_refuses_and_a_room_that_may_only_be_read() {
     assert_eq!(bob.adapter.invite(&bob.me, &news, &["@carol:localhost".into()]).unwrap_err().code, Code::NotPossible);
     let heard = bob.see_text(&news, "hear ye");
     assert_eq!(heard.can, []);
-    let send = Action::Send { text: "me too".into(), reply_to: None, request: "x".into(), image: None };
+    let send = Action::Send { text: "me too".into(), reply_to: None, request: "x".into(), run: bob.run(), image: None };
     assert_eq!(bob.adapter.act(&bob.me, &news, send).unwrap_err().code, Code::NotPossible);
     conformance::closed_offer_nothing(&bob.adapter).unwrap();
 }
@@ -591,7 +591,10 @@ fn threads_are_conversations_of_their_own() {
     assert_eq!(alice.window(&thread).read_to, Some(reply.key.clone()));
     bob.see(&thread, "that alice read it", |m| m.sent == Some(Sent::Delivered));
 
-    alice.act(&thread, Action::Send { text: "thank you".into(), reply_to: Some(reply.key.clone()), request: "r".into(), image: None });
+    alice.act(
+        &thread,
+        Action::Send { text: "thank you".into(), reply_to: Some(reply.key.clone()), request: "r".into(), run: alice.run(), image: None },
+    );
     let answer = bob.see_text(&thread, "thank you");
     assert!(answer.reply_to.is_some_and(|q| q.key.is_some()), "a reply in a thread lost what it replies to");
     for d in [&bob, &bob2] {
@@ -716,6 +719,7 @@ fn pictures_go_both_ways() {
         text: "in the box".into(),
         reply_to: Some(question.key.clone()),
         request: "cat".into(),
+        run: alice.run(),
         image: attach("cat.png", &cat),
     };
     let started = Instant::now();
@@ -734,13 +738,14 @@ fn pictures_go_both_ways() {
     // Without words, and in a thread.
     let thread = bob.act(&chat, Action::Thread { key: seen.key.clone() }).unwrap();
     let paw = picture(SECRET, 5000);
-    let send = |request: &str, text: &str, file: &[u8]| Action::Send {
+    let send = |who: &Device, request: &str, text: &str, file: &[u8]| Action::Send {
         text: text.into(),
         reply_to: None,
         request: request.into(),
+        run: who.run(),
         image: attach("paw.png", file),
     };
-    bob.act(&thread, send("paw", "", &paw));
+    bob.act(&thread, send(&bob, "paw", "", &paw));
     let got = alice.see(&thread, "the picture in the thread", |m| shows(m, "paw.png", None));
     assert!(image(&alice, &thread, &got.key) == paw, "another file arrived in the thread");
     assert!(!alice.window(&chat).messages.iter().any(|m| shows(m, "paw.png", None)), "the chat shows what is in its thread");
@@ -748,12 +753,16 @@ fn pictures_go_both_ways() {
 
     let refused = |key: &str| alice.adapter.image(&alice.me, &chat, key).unwrap_err().code;
     assert_eq!((refused("nothing"), refused(&question.key)), (Code::NotFound, Code::NotPossible));
-    let too_large = alice.adapter.act(&alice.me, &chat, send("large", "", &picture(SECRET, MAX_IMAGE + 1)));
+    let too_large = alice.adapter.act(&alice.me, &chat, send(&alice, "large", "", &picture(SECRET, MAX_IMAGE + 1)));
     assert_eq!(too_large.unwrap_err().code, Code::Invalid);
     assert_eq!(
         alice
             .adapter
-            .act(&alice.me, &chat, Action::Send { text: " ".into(), reply_to: None, request: "empty".into(), image: None })
+            .act(
+                &alice.me,
+                &chat,
+                Action::Send { text: " ".into(), reply_to: None, request: "empty".into(), run: alice.run(), image: None }
+            )
             .unwrap_err()
             .code,
         Code::Invalid
@@ -778,14 +787,15 @@ fn pictures_go_both_ways() {
 fn pictures_without_the_server() {
     let (alice, bob) = (Device::log_in("offline-alice", "alice"), Device::log_in("offline-bob", "bob"));
     let chat = group(&alice, &bob, "offline");
-    let send = |request: &str, file: &[u8]| Action::Send {
+    let send = |who: &Device, request: &str, file: &[u8]| Action::Send {
         text: request.into(),
         reply_to: None,
         request: request.into(),
+        run: who.run(),
         image: attach("cat.png", file),
     };
     let cat = picture("a cat", 100_000);
-    bob.act(&chat, send("seen before", &cat));
+    bob.act(&chat, send(&bob, "seen before", &cat));
     let before = alice.see(&chat, "bob's picture", |m| shows(m, "cat.png", Some("seen before")));
     assert!(image(&alice, &chat, &before.key) == cat);
     read_all(&alice, &chat);
@@ -797,9 +807,9 @@ fn pictures_without_the_server() {
     alice.see(&chat, "bob's picture again", |m| m.key == before.key);
     assert!(image(&alice, &chat, &before.key) == cat, "a picture that was seen isn't there offline");
     let started = Instant::now();
-    let wrong = alice.act(&chat, send("wrong one", &picture("a cat", 1 << 20))).unwrap();
+    let wrong = alice.act(&chat, send(&alice, "wrong one", &picture("a cat", 1 << 20))).unwrap();
     println!("send: {:?}", started.elapsed());
-    let right = alice.act(&chat, send("right one", &cat)).unwrap();
+    let right = alice.act(&chat, send(&alice, "right one", &cat)).unwrap();
     for key in [&wrong, &right] {
         assert_eq!(alice.see(&chat, "it queued", |m| m.key == *key).sent, Some(Sent::Queued));
     }
@@ -821,7 +831,13 @@ fn a_picture_that_the_server_refuses() {
     let (alice, bob) = (Device::log_in_at("refused-alice", "alice", &proxy), Device::log_in("refused-bob", "bob"));
     let chat = group(&alice, &bob, "refused");
     let cat = picture("a cat", 5000);
-    let send = |text: &str| Action::Send { text: text.into(), reply_to: None, request: text.into(), image: attach("cat.png", &cat) };
+    let send = |text: &str| Action::Send {
+        text: text.into(),
+        reply_to: None,
+        request: text.into(),
+        run: alice.run(),
+        image: attach("cat.png", &cat),
+    };
     // The upload is refused, and then it isn't.
     let key = alice.act(&chat, send("a cat")).unwrap();
     let failed = alice.see(&chat, "that it failed", |m| m.key == key && m.sent == Some(Sent::Failed { retry: true }));
@@ -987,7 +1003,7 @@ fn spaces_hold_what_is_joined_and_what_could_be() {
         assert!(alice.window(open).messages.is_empty());
     }
     assert_eq!(alice.conversation(&lobby).unwrap().name, "lobby");
-    let send = Action::Send { text: "hi".into(), reply_to: None, request: "x".into(), image: None };
+    let send = Action::Send { text: "hi".into(), reply_to: None, request: "x".into(), run: alice.run(), image: None };
     assert_eq!(alice.adapter.act(&alice.me, &lobby, send).unwrap_err().code, Code::NotPossible);
     for c in alice.adapter.conversations(&alice.me).unwrap() {
         read_all(&alice, &c.id);

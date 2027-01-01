@@ -35,7 +35,9 @@ fn replies_survive_the_wire() {
     assert_eq!(read::<u32>("nonsense").unwrap_err().code, Code::Failed);
     assert_eq!(argument::<Action>("{}").unwrap_err().code, Code::Invalid);
     // A reply left out is allowed, so a hand-written request can be short.
-    assert!(argument::<Action>(r#"{"type":"send","text":"hi","request":"1"}"#).is_ok());
+    assert!(argument::<Action>(r#"{"type":"send","text":"hi","request":"1","run":"r"}"#).is_ok());
+    // What it is meant for is not.
+    assert!(argument::<Action>(r#"{"type":"send","text":"hi","request":"1"}"#).is_err());
     // Bodies that an adapter kept before messages had pictures.
     let old = r#"{"type":"media","value":{"kind":"image","name":"cat.png","media":""}}"#;
     assert!(matches!(serde_json::from_str(old), Ok(Body::Media { image: None, .. })));
@@ -43,8 +45,8 @@ fn replies_survive_the_wire() {
 
 #[test]
 fn versions() {
-    assert!(compatible("0.5.9"));
-    for v in ["0.3.0", "0.4.0", "1.5.0", "1", ""] {
+    assert!(compatible("0.6.9"));
+    for v in ["0.3.0", "0.5.0", "1.6.0", "1", ""] {
         assert!(!compatible(v), "{v}");
     }
 }

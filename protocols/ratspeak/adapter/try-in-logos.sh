@@ -69,7 +69,8 @@ hub connect_adapter "\"$A\"" >/dev/null
 place=$(jq -nc --arg m $A --arg c "$address" '{module: $m, account: "ratspeak", conversation: $c} | tojson')
 until_true "listed by the hub" 'any(.[].accounts[]; .state.type == "online")' hub adapters
 hub open_chat "$(str $A)" '"ratspeak"' "$(str "$address")" | jq -e .ok >/dev/null || fail "open_chat"
-hub act "$place" "$(jq -nc '{type: "send", text: "hello Pia", reply_to: null, request: "r1"} | tojson')" | jq -e .ok >/dev/null || fail "send"
+run=$(hub adapters | jq -r '.ok[].accounts[0].run')
+hub act "$place" "$(jq -nc --arg r "$run" '{type: "send", text: "hello Pia", reply_to: null, request: "r1", run: $r} | tojson')" | jq -e .ok >/dev/null || fail "send"
 until_true "delivered" '.messages[-1] | .body.value.plain == "hello Pia" and .sent.type == "delivered"' hub window "$place" '""' 5
 me=$(set_up settings | jq -r .ok.address)
 hers api_conversation "{\"destHash\":\"$me\"}" | jq -e '.[-1].content == "hello Pia"' >/dev/null || fail "Pia has no message"

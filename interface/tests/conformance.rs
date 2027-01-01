@@ -19,6 +19,7 @@ enum Fault {
     EmptyForUnknownAccount,
     OffersWhereClosed,
     SendsAgain,
+    TakesAnyRun,
     ActsWithoutOffering,
     OffersWithoutActing,
     EditDoesNothing,
@@ -151,6 +152,7 @@ impl Provider for Broken {
                 static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 request.push_str(&N.fetch_add(1, std::sync::atomic::Ordering::Relaxed).to_string());
             }
+            (Fault::TakesAnyRun, Action::Send { run, .. }) => *run = suite::run_of(&self.mock, account),
             (Fault::OffersWithoutActing, Action::Edit { .. }) => {
                 return Err(Error::new(Code::NotPossible, "no"));
             }
@@ -318,6 +320,7 @@ macro_rules! catches_sending {
 }
 
 catches_sending! {
+    takes_any_run: TakesAnyRun, send_to_another_run, "another run: wanted Unavailable";
     sends_again: SendsAgain, send_once, "the same request";
     acts_without_offering: ActsWithoutOffering, can_matches_act, "but it succeeded";
     offers_without_acting: OffersWithoutActing, can_matches_act, "which can offers";

@@ -236,7 +236,7 @@ TestCase {
         const place = bridge.chatList[0].place
         app.store.outbox = { [JSON.stringify(Object.values(place))]: [
             { request: "r", place: place, text: "", replyTo: null, chat: app.store.selectedKey, parent: null, lost: "cat.png",
-              state: "failed", note: "Not sent: no", attempts: 0, due: 0, key: null, epoch: -1 }] }
+              state: "failed", note: "Not sent: no", attempts: 0, due: 0, key: null, run: null }] }
         tryVerify(() => all("pendingState").some(t => t.text.indexOf("Not sent: no. cat.png wasn't kept.") === 0))
         verify(!one("sendAgain").visible && one("discard").visible)
     }

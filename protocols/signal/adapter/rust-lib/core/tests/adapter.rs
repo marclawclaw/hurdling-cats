@@ -388,16 +388,24 @@ impl World {
         self.a().window(&id(ME), chat, None, 50).map(|w| w.messages).unwrap_or_default()
     }
 
+    fn run(&self) -> String {
+        conformance::run_of(self.a(), &id(ME))
+    }
+
     fn act(&self, chat: &str, action: Action) -> Option<String> {
         self.a().act(&id(ME), chat, action).unwrap()
     }
 
     fn say(&self, chat: &str, text: &str) -> String {
-        self.act(chat, Action::Send { text: text.into(), reply_to: None, request: format!("{text}{}", now_ms()), image: None }).unwrap()
+        self.act(
+            chat,
+            Action::Send { text: text.into(), reply_to: None, request: format!("{text}{}", now_ms()), run: self.run(), image: None },
+        )
+        .unwrap()
     }
 
     fn send_photo(&self, chat: &str, text: &str, file: &[u8]) -> String {
-        self.act(chat, photo(text, file)).unwrap()
+        self.act(chat, photo(self, text, file)).unwrap()
     }
 
     fn image(&self, chat: &str, key: &str) -> hurdling_cats_signal::interface::contract::Result<Vec<u8>> {
@@ -511,12 +519,13 @@ fn text(body: &str) -> DataMessage {
     DataMessage { body: Some(body.into()), ..Default::default() }
 }
 
-fn photo(text: &str, file: &[u8]) -> Action {
+fn photo(w: &World, text: &str, file: &[u8]) -> Action {
     static N: AtomicU64 = AtomicU64::new(0);
     Action::Send {
         text: text.into(),
         reply_to: None,
         request: format!("photo {}", N.fetch_add(1, SeqCst)),
+        run: w.run(),
         image: Some(NewImage { name: "cat.png".into(), mime: "image/png".into(), width: 4, height: 3, data: BASE64.encode(file) }),
     }
 }
@@ -742,7 +751,9 @@ fn what_we_send() {
     w.arrive(EVE, t, in_group(text("meow?")));
     w.reads(&g, &["meow?"]);
     let theirs = w.window(&g)[0].key.clone();
-    let key = w.act(&g, Action::Send { text: "meow".into(), reply_to: Some(theirs.clone()), request: "1".into(), image: None }).unwrap();
+    let key = w
+        .act(&g, Action::Send { text: "meow".into(), reply_to: Some(theirs.clone()), request: "1".into(), run: w.run(), image: None })
+        .unwrap();
     until("accepted", || w.message(&g, &key).sent == Some(Sent::Accepted));
     w.act(&g, Action::Edit { key: key.clone(), text: "purr".into() });
     w.act(&g, Action::Edit { key: key.clone(), text: "purr!".into() });
@@ -925,7 +936,7 @@ fn nothing_is_sent_before_the_timer_is_known() {
     assert!(w.a().settings().account.unwrap().waiting);
     let bob = w.a().open_chat(&id(ME), &id(BOB)).unwrap();
     let send = |chat: &str, text: &str| {
-        w.a().act(&id(ME), chat, Action::Send { text: text.into(), reply_to: None, request: text.into(), image: None })
+        w.a().act(&id(ME), chat, Action::Send { text: text.into(), reply_to: None, request: text.into(), run: w.run(), image: None })
     };
     assert!(matches!(w.conversation(&bob).state, ConversationState::ReadOnly(why) if why.contains("your phone")));
     assert_eq!(send(&bob, "too early").unwrap_err().code, Code::NotPossible);
@@ -1193,8 +1204,8 @@ fn pictures_we_send() {
     };
 
     // With text: one message, of two rows.
-    let Action::Send { text: words, request, image, .. } = photo("look", b"a cat") else { panic!() };
-    let answer = Action::Send { text: words, request, image, reply_to: Some(theirs) };
+    let Action::Send { text: words, request, run, image, .. } = photo(&w, "look", b"a cat") else { panic!() };
+    let answer = Action::Send { text: words, request, run, image, reply_to: Some(theirs) };
     let key = w.act(&group(), answer.clone()).unwrap();
     assert_eq!(w.texts(&group()), ["meow?", "look", "<image cat.png>"]);
     until("sent", || w.window(&group()).iter().skip(1).all(|m| m.sent == Some(Sent::Accepted)));
@@ -1233,9 +1244,9 @@ fn pictures_we_send() {
     }
 
     let refused = |action| w.a().act(&me, &bob, action).unwrap_err().code;
-    assert_eq!(refused(Action::Send { text: " ".into(), reply_to: None, request: "x".into(), image: None }), Code::Invalid);
-    assert_eq!(refused(photo("empty", b"")), Code::Invalid);
-    assert_eq!(refused(photo("large", &vec![0; MAX_IMAGE + 1])), Code::Invalid);
+    assert_eq!(refused(Action::Send { text: " ".into(), reply_to: None, request: "x".into(), run: w.run(), image: None }), Code::Invalid);
+    assert_eq!(refused(photo(&w, "empty", b"")), Code::Invalid);
+    assert_eq!(refused(photo(&w, "large", &vec![0; MAX_IMAGE + 1])), Code::Invalid);
     assert_eq!(w.texts(&bob), ["Deleted"]);
 }
 
@@ -1454,7 +1465,7 @@ fn a_device_signal_no_longer_knows() {
     until("attention", || matches!(&w.a().accounts().unwrap()[0].state, AccountState::Attention(why) if why.contains("link it again")));
     // What there is can still be read.
     assert!(w.window(&bob)[0].can.is_empty());
-    let send = Action::Send { text: "x".into(), reply_to: None, request: "x".into(), image: None };
+    let send = Action::Send { text: "x".into(), reply_to: None, request: "x".into(), run: w.run(), image: None };
     assert_eq!(w.a().act(&id(ME), &bob, send).unwrap_err().code, Code::NotPossible);
     w.a().unlink(false).unwrap();
     until("gone", || w.a().settings().account.is_none() && w.a().settings().busy.is_none());

@@ -122,7 +122,19 @@ impl Person {
     pub fn answer(&self, id: &str, text: &str, to: Option<&str>) -> String {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let request = format!("r{}", COUNT.fetch_add(1, Ordering::Relaxed));
-        self.act(ACCOUNT, id, Action::Send { text: text.into(), reply_to: to.map(Into::into), request, image: None }).unwrap().unwrap()
+        self.act(
+            ACCOUNT,
+            id,
+            Action::Send {
+                text: text.into(),
+                reply_to: to.map(Into::into),
+                request,
+                run: conformance::run_of(&**self, ACCOUNT),
+                image: None,
+            },
+        )
+        .unwrap()
+        .unwrap()
     }
 
     pub fn react(&self, id: &str, key: &str, emoji: &str, on: bool) {

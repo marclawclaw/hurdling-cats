@@ -105,7 +105,8 @@ impl Case {
             (4, ..) => {
                 let text = format!("m{}", self.texts + 1);
                 let request = format!("{} {text}", self.room);
-                tokio::task::block_in_place(|| act(Action::Send { text: text.clone(), reply_to: None, request, image: None }));
+                let run = me.adapter.accounts().unwrap()[0].run.clone();
+                tokio::task::block_in_place(|| act(Action::Send { text: text.clone(), reply_to: None, request, run, image: None }));
                 self.texts += 1;
                 self.awaited = Some(text);
             }

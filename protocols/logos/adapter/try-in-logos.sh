@@ -34,8 +34,11 @@ until_true() { # seconds, what, jq condition, then a command that answers a repl
 }
 str() { jq -nc --arg s "$1" '$s'; }
 place() { jq -nc --arg m $A --arg a "${address[$1]}" --arg c "$2" '{module: $m, account: $a, conversation: $c} | tojson'; }
-message() { jq -nc --arg t "$1" '{type: "send", text: $t, reply_to: null, request: $t} | tojson'; }
-say() { ok "$1" act "$(place "$1" "$2")" "$(message "$3")" | jq -r .; }
+message() { # who, text
+  jq -nc --arg r "$(ok "$1" adapters | jq -r --arg m $A '.[] | select(.module == $m).accounts[0].run')" --arg t "$2" \
+    '{type: "send", text: $t, reply_to: null, request: $t, run: $r} | tojson'
+}
+say() { ok "$1" act "$(place "$1" "$2")" "$(message "$1" "$3")" | jq -r .; }
 window() { ask "$1" window "$(place "$1" "$2")" '""' 50; }
 reads() { until_true 120 "$1 reads '$3'" "any(.messages[]; .body.value.plain? == \"$3\")" window "$1" "$2"; }
 chats() { ask "$1" conversations; }

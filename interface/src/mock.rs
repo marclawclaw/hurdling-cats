@@ -62,6 +62,7 @@ pub struct Mock {
 
 struct State {
     config: Config,
+    run: String,
     conversations: Vec<Conv>,
     /// (conversation, request) to the key that `Send` answered.
     requests: HashMap<(String, String), String>,
@@ -319,6 +320,7 @@ impl State {
     }
 
     fn act(&mut self, account: &str, conversation: &str, action: Action) -> Result<(Option<String>, bool)> {
+        action.meant_for(&self.run)?;
         let at = self.index(account, conversation)?;
         if let Action::Send { request, .. } = &action
             && let Some(key) = self.requests.get(&(conversation.into(), request.clone()))
@@ -336,7 +338,7 @@ impl State {
         };
         let c = &self.conversations[at];
         match action {
-            Action::Send { text, reply_to, request, image } => {
+            Action::Send { text, reply_to, request, image, .. } => {
                 if !joined {
                     return Err(not_possible());
                 }
@@ -480,6 +482,7 @@ impl Provider for Mock {
             state: AccountState::Online,
             new_groups: s.config.invites,
             sends_images: true,
+            run: s.run.clone(),
         }])
     }
 
@@ -703,6 +706,7 @@ fn now_ms() -> u64 {
 fn seed(config: Config) -> State {
     let mut s = State {
         config,
+        run: new_run(),
         conversations: Vec::new(),
         requests: HashMap::new(),
         next_key: 0,
