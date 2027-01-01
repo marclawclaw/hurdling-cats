@@ -175,10 +175,22 @@ The info button says: "This network doesn't tell Hurdling Cats whether a message
 
 **Composer:** `LogosTextArea`, one to five lines, and Send. The placeholder says who is speaking: "Message Alice as fry". If the protocol has more than one
 account, "as fry" also stays above the field while you type. The sender is fixed by the chat; to write as another account, open that account's chat. Drafts
-are kept per chat and per thread while the app runs, never on disk.
+are kept per chat and per thread. See "What survives quitting".
 
 **In place of the composer.** Invited: "You're invited to this chat.", Accept, Decline. Joinable: "You haven't joined this channel.", Join. Read-only and
 ended: the adapter's reason, and on an ended direct chat the button "Continue in a new chat".
+
+## What survives quitting
+Drafts, and every message that isn't sent, for whatever reason. The hub keeps them in a file of their own, encrypted, with the key in the system keyring, or in a
+file beside it if there is no keyring. What was typed over a sent message isn't kept.
+- After a restart their rows say "Draft: …" and "Not sent", as before. In the chat, the draft is in the field, and the message has its old reason, "Send again" and
+  "Discard". Nothing is sent by itself.
+- A message that was on its way says "Closed while sending. It may or may not have been sent." Each one has the warning that sending again may repeat it, because
+  adapters forget what they have sent when they stop.
+- If the message that it answers can't be found any more, it says so, and "Send again" sends it without the quote.
+- What is sent, discarded or emptied is removed at once. So is what belongs to a chat that was left or to an account that was signed out. What belongs to an account that
+  isn't running, or whose protocol was disconnected, stays.
+- If nothing can be kept, such as with a locked keyring, everything else works, and sending waits for nothing. Settings > Chats says so.
 
 ## Ended chats
 A chat is ended when nothing new can ever arrive in it **[C3]**, as with a Logos group after a restart. A read-only channel is not.
@@ -250,8 +262,9 @@ person; after a failure, the reason and "Try again". The link is gone when the d
 **Settings**, `LogosSections`:
 - *Accounts.* A card per adapter: protocol, state, and per account its name, address with a copy button (if it has one), state. Buttons "Open settings" and, in `⋯`,
   "Disconnect…". Page button "Add account". "Reconnect" when one isn't running. The module name is small print.
-- *Chats.* "Send with" (Enter / Ctrl+Enter), "Mark chats read when I see them" (on), "Show message previews in the list" (on). A third section, *Keyboard*, is
-  the table below.
+- *Chats.* "Send with" (Enter / Ctrl+Enter), "Mark chats read when I see them" (on), "Show message previews in the list" (on), and a line without a switch, "Drafts and
+  unsent messages": "Kept on this computer when you quit, encrypted", or "…, without real encryption: there is no system keyring for the key", or "Lost when you quit:
+  <reason>". A third section, *Keyboard*, is the table below.
 
 ## First run and more accounts
 With nothing connected, one `LogosStateView` fills the app, with no empty panes. "Add account" opens Basecamp's chooser, then the protocol's settings app.
@@ -356,6 +369,7 @@ Hub:
   named ones and `name_person(module, address, name)` sets one, so names also show on senders and members.
 - **[H2]** `Mark` for spaces: pinned, muted, name.
 - **[H3]** `ui_state()` and `set_ui_state(json)`, up to 64 KB: open spaces, last tab and account, the three settings. No message text.
+- `kept()` and `set_kept(text)`, up to 1 MB, encrypted: drafts and unsent messages.
 
 ## Order of work
 **Now**, each step usable by itself:
@@ -383,6 +397,5 @@ Hub:
 2. Channels show no unread number, only bold text. Muted chats still show `@1` on their row, but never on a tab.
 3. The account you send as is always visible only if a protocol has several accounts; else only in the placeholder. PLAN.md says always.
 4. No avatars until images work.
-5. Drafts are lost when the app closes, rather than written to disk unencrypted. Decided: keep them, encrypted on disk.
-   Not built yet.
+5. Drafts and unsent messages are on disk, encrypted, rather than lost when the app closes.
 6. Thread replies never show in the chat itself.
