@@ -14,6 +14,8 @@ LogosDialog {
     readonly property bool canMakeGroups: store.adapters.some(function (a) {
         return a.accounts.some(function (x) { return x.new_groups !== "none" })
     })
+    // Somebody's link that this starts a chat from, as Logic.asked has it. Null where the person types an address.
+    property var link: null
     property bool busy: false
     property string error: ""
     // Marks the request whose answer still matters.
@@ -22,9 +24,26 @@ LogosDialog {
     // With the key of the account that was chosen here.
     signal groupRequested(string from)
     signal codeRequested(var place)
+    signal linkPasted(var link)
 
     // Starts with an address typed elsewhere, or none.
     function begin(to) {
+        var pasted = Logic.readLink(to || "")
+        if (pasted)
+            return linkPasted(pasted)
+        link = null
+        prepare(to)
+    }
+
+    // Starts with somebody's link, as Logic.asked has it. There is an account for it.
+    function follow(link_) {
+        link = link_
+        prepare(link.to)
+        // Not on the button that says yes.
+        no.forceActiveFocus()
+    }
+
+    function prepare(to) {
         address.text = to || ""
         name.text = ""
         error = ""
@@ -57,7 +76,7 @@ LogosDialog {
         })
     }
 
-    title: "New chat"
+    title: link ? "Start this chat?" : "New chat"
     focus: true
     preferredWidth: 440
     onClosed: {
@@ -65,6 +84,7 @@ LogosDialog {
         busy = false
         // It may be an invitation, which is a secret.
         address.text = ""
+        link = null
     }
 
     component Label: LogosText {
@@ -74,17 +94,45 @@ LogosDialog {
 
     body: ColumnLayout {
         spacing: Theme.spacing.small
+        LogosText {
+            objectName: "linkSays"
+            visible: !!root.link
+            Layout.fillWidth: true
+            Layout.bottomMargin: Theme.spacing.small
+            wrapMode: Text.Wrap
+            text: root.link ? "You opened a link to chat with " + (root.link.name ? "somebody who calls themselves " + root.link.name : "somebody")
+                              + " on " + Logic.clean(root.link.protocol) + ". Anybody can make such a link, with any name in it. Go on if you trust where you got it."
+                            : ""
+        }
         AccountPicker {
             id: picker
             name: "accountPicker"
+            protocol: root.link ? root.link.protocol : ""
             store: root.store
             enabled: !root.busy
         }
-        Label { text: root.from && root.from.address === "" ? "Invitation or address" : "Address" }
+        Label { text: root.from && root.from.address === "" ? "Invitation or address" : root.link ? "Their address" : "Address" }
+        LogosCopyableText {
+            objectName: "linkAddress"
+            visible: !!root.link
+            Layout.fillWidth: true
+            text: root.link ? root.link.to : ""
+            copyText: text
+            textItem.wrapMode: TextEdit.WrapAnywhere
+            textItem.font.family: Theme.typography.mono
+        }
         LogosTextField {
             id: address
             objectName: "addressField"
+            visible: !root.link
             Layout.fillWidth: true
+            onTextChanged: {
+                var pasted = root.opened && !root.link ? Logic.readLink(text) : null
+                if (pasted) {
+                    root.close()
+                    root.linkPasted(pasted)
+                }
+            }
             placeholderText: root.from ? root.from.hint : ""
             enabled: !root.busy
             Keys.onReturnPressed: root.start()
@@ -116,7 +164,7 @@ LogosDialog {
             text: "Starting the chat. This can take a minute."
         }
         Rectangle {
-            visible: own.visible || root.canMakeGroups
+            visible: own.visible || more.visible
             Layout.fillWidth: true
             Layout.topMargin: Theme.spacing.small
             Layout.preferredHeight: 1
@@ -128,7 +176,7 @@ LogosDialog {
             Label { Layout.fillWidth: true; text: "Your address, to give to others" }
             LogosLink {
                 objectName: "newChatCode"
-                text: "Show as QR code"
+                text: "QR code or link"
                 labelItem.font.pixelSize: Theme.typography.secondaryText
                 onActivated: root.codeRequested({ module: root.from.module, account: root.from.account })
             }
@@ -136,15 +184,16 @@ LogosDialog {
         LogosCopyableText {
             id: own
             objectName: "ownAddress"
-            visible: text !== ""
+            visible: text !== "" && !root.link
             Layout.fillWidth: true
             text: root.from ? Logic.clean(root.from.address) : ""
             copyText: root.from ? root.from.address : ""
             textItem.wrapMode: TextEdit.WrapAnywhere
         }
         LogosLink {
+            id: more
             objectName: "makeGroup"
-            visible: root.canMakeGroups
+            visible: root.canMakeGroups && !root.link
             text: "Make a group instead"
             labelItem.font.pixelSize: Theme.typography.secondaryText
             onActivated: {
@@ -156,6 +205,8 @@ LogosDialog {
 
     rightActions: [
         LogosButton {
+            id: no
+            objectName: "newChatCancel"
             text: "Cancel"
             compact: true
             onClicked: root.close()

@@ -15,10 +15,14 @@ LogosDialog {
     property var place: null
     readonly property var adapter: place ? store.adapter(place.module) : null
     readonly property var account: store.account(place)
+    property bool copied: false
     readonly property string address: account ? account.address : ""
+
+    signal copyRequested(string text)
 
     function show(place_) {
         place = place_
+        copied = false
         if (address !== "")
             open()
     }
@@ -62,9 +66,24 @@ LogosDialog {
             color: Theme.palette.textSecondary
             text: "Give it to people who should be able to write to you. A phone's camera reads it from the code, as plain text to put in a new chat."
         }
+        LogosText {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: Theme.palette.textSecondary
+            text: "For people with Hurdling Cats, a link is easier: it opens a chat with you. It has your address and your name in it."
+        }
     }
 
     rightActions: [
+        LogosButton {
+            objectName: "codeLink"
+            text: root.copied ? "Link copied" : "Copy link"
+            compact: true
+            onClicked: {
+                root.copyRequested(Logic.contactLink(root.account, root.adapter.info.protocol))
+                root.copied = true
+            }
+        },
         LogosButton { objectName: "codeClose"; text: "Close"; compact: true; onClicked: root.close() }
     ]
 }

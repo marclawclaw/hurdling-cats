@@ -492,6 +492,22 @@ TestCase {
         compare(texts([a("running", ["connecting", "attention"])]), ["Matrix (@0): connecting…", "Matrix (@1) needs attention"])
     }
 
+    // --- links into this app ---
+
+    function test_only_links_that_make_sense_are_taken() {
+        const good = { protocol: "P", address: "@zoe", name: "Zoë" }
+        const link = p => Logic.link("chat.contact.add", p)
+        compare(Logic.readLink(link(good)), { intent: "chat.contact.add", to: "@zoe", protocol: "P", name: "Zoë" })
+        compare(Logic.asked("chat.contact.add", { protocol: "P", address: "@zoe" }).name, "")
+        compare(Logic.asked("chat.contact.add", Object.assign({}, good, { name: "x".repeat(500) })).name.length, 60)
+        for (const bad of [{}, { protocol: "P" }, { address: "@zoe" }, { protocol: "P", address: 5 }, { protocol: "P", address: " " },
+                           { protocol: "\u200b", address: "@zoe" }, { protocol: "P", address: "@zoe\u202e" }, { protocol: "P", address: "x".repeat(9000) }])
+            compare([Logic.asked("chat.contact.add", bad), Logic.readLink(link(bad))], [null, null], JSON.stringify(bad))
+        for (const text of ["", "@zoe", "basecamp://intent/chat.contact.add", "basecamp://intent/chat.contact.add?p=!!", "basecamp://intent/chat.contact.add?p=abcd",
+                            Logic.link("toString", good), "https://x.example/?" + link(good), link(good) + "&p=x"])
+            compare(Logic.readLink(text), null, text)
+    }
+
     // --- what survives quitting ---
 
     function test_only_what_fits_is_kept_and_messages_go_first() {

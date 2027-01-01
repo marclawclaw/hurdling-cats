@@ -16,12 +16,17 @@ Rectangle {
     readonly property alias store: store
     readonly property bool narrow: !shell.twoPane
     property bool showSettings: false
-    readonly property bool dialogOpen: newChatDialog.opened || groupDialog.opened || inviteLinkDialog.opened || confirmDialog.opened || renameDialog.opened || askDialog.opened
+    readonly property bool dialogOpen: newChatDialog.opened || groupDialog.opened || inviteLinkDialog.opened || confirmDialog.opened || renameDialog.opened || askDialog.opened || accountDialog.opened
                                        || infoDialog.opened || myCodeDialog.opened || verifyDialog.opened || pictureView.opened
     readonly property bool ready: store.loaded && store.adaptersLoaded
     readonly property bool usable: ready && store.adapters.length > 0
     // The hub has had long enough to answer.
     property bool late: false
+    // Somebody's link, until a dialog shows it. It waits for what is open to close, and for the account it needs to be added.
+    property var link: null
+    property bool askedForAccount: false
+    readonly property bool free: ready && !dialogOpen
+    onFreeChanged: Qt.callLater(followLink)
     property int patience: 10000
 
     implicitWidth: 1100
@@ -32,6 +37,40 @@ Rectangle {
         settings.show(section)
         showSettings = true
         settings.forceActiveFocus()
+    }
+
+    function takeLink(link_) {
+        link = link_
+        askedForAccount = false
+        followLink()
+    }
+
+    function followLink() {
+        if (!link || !free)
+            return
+        var theirs = store.adapters.filter(function (a) { return a.info.protocol === link.protocol && a.accounts.length > 0 })
+        if (!theirs.length) {
+            if (askedForAccount)
+                return
+            askedForAccount = true
+            var protocol = Logic.named(link.protocol).slice(0, 40)
+            return accountDialog.ask("Add a " + protocol + " account first",
+                                     "You opened a link to chat with " + (link.name || "somebody") + " on " + protocol
+                                     + ", and you have no account there yet. Once you have added one, this goes on.",
+                                     "Add account", function () { store.addAccount() })
+        }
+        var now = link
+        link = null
+        var there = store.conversations.find(function (l) {
+            return l.conversation.kind === "direct" && l.conversation.peer === now.to && !Logic.isEnded(l)
+                   && theirs.some(function (a) { return a.module === l.place.module })
+        })
+        if (there) {
+            showSettings = false
+            store.open(there.place)
+        } else {
+            newChatDialog.follow(now)
+        }
     }
 
     function closeSettings() {
@@ -111,6 +150,8 @@ Rectangle {
         id: store
         bridge: root.bridge
         onNoticed: function (text) { toast.show(text) }
+        onLinkOpened: function (link) { root.takeLink(link) }
+        onAdaptersChanged: Qt.callLater(root.followLink)
         onWriting: Qt.callLater(conversation.focusComposer)
         onSelectedKeyChanged: shell.detailOpen = !!selected
         onPanelChanged: {
@@ -408,6 +449,7 @@ Rectangle {
         parent: root
         store: store
         onGroupRequested: function (from) { groupDialog.begin(null, from) }
+        onLinkPasted: function (link) { root.takeLink(link) }
         onCodeRequested: function (place) { myCodeDialog.show(place) }
     }
 
@@ -435,6 +477,13 @@ Rectangle {
 
     RenameDialog { id: renameDialog; parent: root }
     AskDialog { id: askDialog; objectName: "askDialog"; parent: root }
+    AskDialog {
+        id: accountDialog
+        objectName: "accountDialog"
+        parent: root
+        // Without a yes, the link is done with.
+        onClosed: if (done) root.link = null
+    }
     InfoDialog { id: infoDialog; parent: root }
     PictureView { id: pictureView; parent: root; store: store }
 
@@ -450,5 +499,6 @@ Rectangle {
         id: myCodeDialog
         parent: root
         store: store
+        onCopyRequested: function (text) { clipboard.copyText(text) }
     }
 }

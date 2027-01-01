@@ -17,6 +17,16 @@
       "intent": "chat.adapter.register",
       "params": [{ "name": "module", "type": "string", "required": true }],
       "handoff": true
+    },
+    {
+      "intent": "chat.contact.add",
+      "params": [
+        { "name": "protocol", "type": "string", "required": true },
+        { "name": "address", "type": "string", "required": true },
+        { "name": "name", "type": "string", "required": false }
+      ],
+      "handoff": true,
+      "web": true
     }
   ],
   "nix": {

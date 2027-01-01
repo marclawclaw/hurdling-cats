@@ -90,6 +90,8 @@ Item {
     signal writing()
     // The drafts from before quitting are there.
     signal draftsLoaded()
+    // Somebody's link was opened, as Logic.asked has it.
+    signal linkOpened(var link)
 
     property int _generation: 0
     // Counts what was last asked to be in the panel.
@@ -1088,7 +1090,11 @@ Item {
     // --- connecting adapters ---
 
     function handleIntent(requestId, intent, params, requester) {
-        if (intent !== "chat.adapter.register") {
+        var link = Logic.asked(intent, params)
+        if (link) {
+            bridge.respond(requestId, true, {}, "")
+            linkOpened(link)
+        } else if (intent !== "chat.adapter.register") {
             bridge.respond(requestId, false, null, "bad_request")
         } else if (registering || (confirm && !confirm.refusal)) {
             bridge.respond(requestId, false, null, "failed")

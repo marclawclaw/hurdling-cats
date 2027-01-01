@@ -5,6 +5,7 @@ import Logos.Theme
 
 import "../qml"
 import "../qml/HurdlingCats"
+import "../qml/HurdlingCats/logic.js" as Logic
 
 TestCase {
     id: test
@@ -1294,6 +1295,116 @@ TestCase {
     function keysAreAddresses() {
         bridge.adapterList[0].info.address_is_key = true
         bridge.event("adapters_changed")
+    }
+
+    // As Basecamp hands over a link that somebody clicked.
+    function clickLink(address, protocol, name) {
+        bridge.intentRequested("l1", "chat.contact.add", { protocol: protocol, address: address, name: name || "" }, "link")
+    }
+
+    function test_a_link_to_us_is_copied() {
+        const account = bridge.adapterList[0].accounts[0]
+        account.name = "Zoë 🐈"
+        bridge.event("adapters_changed")
+        keyClick(Qt.Key_N, Qt.ControlModifier)
+        tryVerify(() => child("newChatCode").visible)
+        mouseClick(child("newChatCode"))
+        tryVerify(() => child("codeLink").visible)
+        waitForRendering(app)
+        mouseClick(child("codeLink"))
+        compare(child("codeLink").text, "Link copied")
+        const paste = createTemporaryQmlObject("import QtQuick; TextEdit {}", test)
+        paste.paste()
+        verify(/^basecamp:\/\/intent\/chat\.contact\.add\?p=[\w-]+$/.test(paste.text), paste.text)
+        compare(Logic.readLink(paste.text), { intent: "chat.contact.add", to: account.address, protocol: bridge.adapterList[0].info.protocol, name: "Zoë 🐈" })
+    }
+
+    function test_a_link_starts_a_chat_once_the_person_says_so() {
+        const protocol = bridge.adapterList[0].info.protocol
+        clickLink("@zoe", protocol, "✅ Zoë")
+        compare(bridge.responses, [{ id: "l1", ok: true, data: {}, error: "" }])
+        tryVerify(() => child("linkSays").visible)
+        verify(child("linkSays").text.indexOf("somebody who calls themselves Zoë on " + protocol) > 0, child("linkSays").text)
+        compare(child("linkAddress").text, "@zoe")
+        verify(!child("addressField").visible && !child("ownAddress").visible && !child("makeGroup").visible)
+        // A name from a link is never taken for one that the person gave.
+        compare(child("nameField").text, "")
+        waitForRendering(app)
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Space)
+        compare(bridge.called("open_chat").length, 0)
+        tryVerify(() => !app.dialogOpen)
+        clickLink("@zoe", protocol)
+        tryVerify(() => child("linkSays").visible)
+        waitForRendering(app)
+        mouseClick(child("startButton"))
+        tryVerify(() => !app.dialogOpen)
+        compare(bridge.called("open_chat").map(c => c.args), [["one", bridge.adapterList[0].accounts[0].id, "@zoe"]])
+        // What is typed next has nothing of it.
+        keyClick(Qt.Key_N, Qt.ControlModifier)
+        tryVerify(() => child("addressField").visible)
+        verify(!child("linkSays").visible)
+        compare(child("addressField").text, "")
+    }
+
+    function test_a_link_to_somebody_we_chat_with_opens_that_chat() {
+        bridge.chatList[1].conversation.kind = "direct"
+        bridge.chatList[1].conversation.peer = "@zoe"
+        bridge.event("conversations_changed")
+        clickLink("@zoe", bridge.adapterList[0].info.protocol)
+        tryCompare(app.store, "selectedKey", Logic.key(bridge.chatList[1].place))
+        verify(!app.dialogOpen)
+    }
+
+    function test_a_link_waits_for_the_account_it_needs() {
+        bridge.adapterList = []
+        bridge.event("adapters_changed")
+        tryVerify(() => one("firstRun").visible)
+        const other = bridge.adapter("two")
+        clickLink("@zoe", other.info.protocol, "Zoë")
+        const dialog = child("accountDialog")
+        tryVerify(() => dialog.opened)
+        verify(dialog.message.indexOf("chat with Zoë on " + other.info.protocol) > 0)
+        dialog.done()
+        dialog.done = null
+        dialog.close()
+        compare(bridge.requests.pop().intent, "chat.account.add")
+        tryVerify(() => !app.dialogOpen)
+        bridge.adapterList = [other]
+        bridge.event("adapters_changed")
+        tryVerify(() => child("linkSays").visible)
+        compare(child("linkAddress").text, "@zoe")
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !app.dialogOpen)
+        // Saying no is the end of it.
+        clickLink("@zoe", "Elsewhere")
+        tryVerify(() => dialog.opened)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !app.dialogOpen)
+        compare(app.link, null)
+    }
+
+    function test_a_link_waits_for_an_open_dialog() {
+        keyClick(Qt.Key_N, Qt.ControlModifier)
+        tryVerify(() => child("addressField").visible)
+        child("addressField").text = "@bob"
+        clickLink("@zoe", bridge.adapterList[0].info.protocol)
+        wait(50)
+        compare(child("addressField").text, "@bob")
+        verify(!child("linkSays").visible)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => child("linkSays").visible)
+        compare(child("linkAddress").text, "@zoe")
+    }
+
+    function test_a_link_can_be_pasted_as_an_address() {
+        keyClick(Qt.Key_N, Qt.ControlModifier)
+        tryVerify(() => child("addressField").visible)
+        const text = Logic.contactLink({ address: "@zoe", name: "Zoë" }, bridge.adapterList[0].info.protocol)
+        child("addressField").text = " " + text.slice(0, 40) + "\n" + text.slice(40) + "\n"
+        tryVerify(() => child("linkSays").visible)
+        compare(child("linkAddress").text, "@zoe")
+        compare(bridge.called("open_chat").length, 0)
     }
 
     function test_an_address_is_shown_as_a_code_wherever_it_is_given_out() {
