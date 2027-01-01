@@ -10,7 +10,6 @@ Item {
     // Basecamp's `logos`, or a stand-in for it in tests.
     property var bridge: null
 
-    readonly property string hubModule: "hurdling_cats_module"
     readonly property string selfApp: "hurdling_cats_ui"
     readonly property int pageSize: 50
     property int retryDelay: 2000
@@ -97,6 +96,8 @@ Item {
     signal called()
     // The drafts from before quitting are there.
     signal draftsLoaded()
+    // Somebody's link was opened, as Logic.asked has it.
+    signal linkOpened(var link)
 
     property int _generation: 0
     // Counts what was last asked to be in the panel.
@@ -140,10 +141,53 @@ Item {
 
     // --- calls ---
 
+    // The app's own backend, which passes on what we ask of the hub, and has the links that Basecamp was given.
+    property var backend: null
+    property int _asked: 0
+    // By the number of the call, what waits for its reply.
+    property var _waiting: ({})
+
     function call(method, args, done, timeout) {
-        bridge.callModuleAsync(hubModule, method, args, function (payload) {
-            done(Logic.reply(payload))
-        }, timeout || 15000)
+        if (!backend)
+            return done(Logic.failure("unavailable", "Hurdling Cats isn't running"))
+        var id = ++_asked
+        _waiting[id] = done
+        backend.ask(id, method, JSON.stringify(args), timeout || 15000)
+    }
+
+    function _answered(id, reply) {
+        var done = _waiting[id]
+        delete _waiting[id]
+        if (done)
+            done(Logic.reply(reply))
+    }
+
+    function _start() {
+        if (backend || !bridge || !bridge.isViewModuleReady(selfApp))
+            return
+        backend = bridge.module(selfApp)
+        alerts.start()
+        refreshAll()
+        _loadKept()
+        _takeLink()
+    }
+
+    Connections {
+        target: store.backend
+
+        function onAnswered(id, reply) { store._answered(id, reply) }
+        function onLinkChanged() { store._takeLink() }
+
+        function onHappened(event, place) {
+            if (event === "adapters_changed")
+                store.refreshAll()
+            else if (event === "conversations_changed")
+                store.refreshConversations()
+            else if (event === "changed")
+                store.refreshPlace(JSON.parse(place))
+            else if (event === "notification_clicked")
+                store.alerts.clicked(place)
+        }
     }
 
     // Calls that wait for a protocol's network.
@@ -1113,10 +1157,24 @@ Item {
         })
     }
 
-    // --- connecting adapters ---
+    // --- what comes from outside the app ---
+
+    function _takeLink() {
+        if (!backend.link)
+            return
+        var asked = JSON.parse(backend.link)
+        backend.linkTaken()
+        var link = Logic.asked(asked.intent, asked.params)
+        if (link)
+            linkOpened(link)
+    }
 
     function handleIntent(requestId, intent, params, requester) {
-        if (intent !== "chat.adapter.register") {
+        var link = Logic.asked(intent, params)
+        if (link) {
+            bridge.respond(requestId, true, {}, "")
+            linkOpened(link)
+        } else if (intent !== "chat.adapter.register") {
             bridge.respond(requestId, false, null, "bad_request")
         } else if (registering || (confirm && !confirm.refusal)) {
             bridge.respond(requestId, false, null, "failed")
@@ -1321,35 +1379,21 @@ Item {
         target: store.bridge
         ignoreUnknownSignals: true
 
-        function onModuleEventReceived(module, event, data) {
-            if (module !== store.hubModule)
-                return
-            if (event === "adapters_changed") {
-                store.refreshAll()
-            } else if (event === "conversations_changed") {
-                store.refreshConversations()
-            } else if (event === "changed") {
-                var place = null
-                try { place = JSON.parse(data[0]) } catch (e) { return }
-                store.refreshPlace(place)
-            } else if (event === "notification_clicked") {
-                store.alerts.clicked(data[0])
-            }
-        }
-
         function onIntentRequested(requestId, intent, params, requesterName) {
             store.handleIntent(requestId, intent, params, requesterName)
         }
+
+        function onViewModuleReadyChanged(module, ready) {
+            if (module !== store.selfApp)
+                return
+            if (ready)
+                return store._start()
+            // It stopped, so nobody answers any more. Basecamp says to open the app again.
+            store.backend = null
+            for (var id in store._waiting)
+                store._answered(id, '{"error":"unavailable"}')
+        }
     }
 
-    Component.onCompleted: {
-        if (!bridge)
-            return
-        ;["adapters_changed", "conversations_changed", "changed", "notification_clicked"].forEach(function (e) {
-            bridge.onModuleEvent(hubModule, e)
-        })
-        alerts.start()
-        refreshAll()
-        _loadKept()
-    }
+    Component.onCompleted: _start()
 }

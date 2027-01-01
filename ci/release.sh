@@ -124,6 +124,7 @@ legal() { # directory
   {
     echo "The packages contain this code by others. Crates under the MPL-2.0 are unchanged; their source is at"
     echo "https://crates.io/crates/<name>/<version>/download. matrix-sdk is changed, as its HURDLING-CATS.md says."
+    echo "Every package also has OpenSSL, under the Apache-2.0, and Boost, under the BSL-1.0, both unchanged."
     while read -r name dir; do
       [[ -f $dir/rust-lib/Cargo.lock ]] || continue
       vendor=$(from "$dir" vendor) sdk=$(from "$dir" sdk)
@@ -132,7 +133,7 @@ legal() { # directory
     done < <(released)
     # For the crates that come without a text of their own.
     texts=$(tool spdx-license-list-data.text)/text
-    for name in MIT Apache-2.0 BSD-3-Clause ISC Zlib MPL-2.0 LGPL-3.0-only GPL-3.0-only LGPL-2.1-only; do printf '\n######## The text of %s\n' "$name"; cat "$texts/$name.txt"; done
+    for name in MIT Apache-2.0 BSL-1.0 BSD-3-Clause ISC Zlib MPL-2.0 LGPL-3.0-only GPL-3.0-only LGPL-2.1-only; do printf '\n######## The text of %s\n' "$name"; cat "$texts/$name.txt"; done
   } >"$out/THIRD-PARTY-LICENCES.txt"
   while read -r name dir; do
     whole=$(cut -d/ -f1,2 <<<"$dir")
