@@ -176,7 +176,13 @@ Thin translation, but these behaviours shape it:
 - **Groups don't work with Logos' released chat module, 0.4.1.** Our fork follows Logos' development version, whose
   group protocol is newer. `tests/interop/run.py` in the fork checks it.
 - **Group adds are slow:** about two minutes to apply in GroupV3. Show them as pending.
-- **Text only.** No media, edits or reactions in the 0.4 API.
+- **Small pictures only**, and no edits or reactions. A message over about 3 KB doesn't fit Logos' mixnet and goes
+  outside it, which shows the other servers more about who sends. So a picture is made to fit 40 KB and sent in up to
+  35 pieces of 1,200 bytes, with the piece format of LIP 243 ([nim-segmentation](https://github.com/logos-messaging/nim-segmentation)) in
+  our fork's typed messages (`core/src/pieces.rs`). This is our own addition: Logos' own app shows a line of garbled
+  text for each piece. A picture with a lost piece says how many came. There are no spare pieces yet: add them if
+  measurements on the public networks show losses. Large pictures would need Logos Storage, which shows the sender's
+  IP address, so they wait.
 - **Network.** `delivery_module` 0.4 needs its RLN modules installed on every network, and `logos.test`
   also needs an RLN membership. Develop on `logos.dev`, which runs without RLN.
 - **Pin exact commits** of the fork: upstream's API still changes.

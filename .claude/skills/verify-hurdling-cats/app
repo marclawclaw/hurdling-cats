@@ -40,6 +40,7 @@
                                 With 0 0 it is a file that is no picture
   app pick <name>               choose that picture in the dialog for files that is open, by typing its path
   app picture <user> <name> [text] [group]   with Matrix or Signal: they send that picture, with a text or without
+                                With Logos Chat and PEER=phi, <user> is peer
   app pictured <user> [text]    until they got one picture from alice, with this text. Puts it with the evidence, and
                                 fails if it says anything of a camera or a place
   app matrix <user> <method> <path> [json]   any other request to the homeserver as one of them
@@ -74,7 +75,7 @@ several on screen, @2 at the end takes the second from the top. Only what is in 
 {server} in any argument is the test homeserver's address, {peer} the peer's in Logos Chat or Ratspeak, {node} the
 peer's Freenet or Ratspeak node's. RUN=<name> names the run ("main" if not given): runs with different names don't touch each other.
 """
-import base64, datetime, json, os, re, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, time, urllib.parse, urllib.request
+import base64, datetime, json, os, random, re, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -425,6 +426,8 @@ def start(what=""):
         if what == "ratspeak":
             ratspeak_start(run, node_port)
         for name in PACKAGES | MORE[what]:
+            if name == "chat_module":  # Only the peer's.
+                continue
             package, = (BUILDS / name).glob("*.lgx")
             sh(exe("lgpm"), "--modules-dir", f"{root}/profile/modules", "--ui-plugins-dir", f"{root}/profile/plugins",
                "--allow-unsigned", "--file", str(package), "install", env=environment(run))
@@ -629,6 +632,89 @@ def heard(run, user, text):
     return got[0]
 
 
+# --- pictures in Logos Chat, written from LIP 243 and not from our adapter's code ---------------------
+
+PIECE = "application/x-hurdling-cats-image"
+
+
+def keccak256(data):
+    """Keccak with its first padding, which hashlib lacks: its SHA-3 pads otherwise."""
+    lanes, rate, mask = [0] * 25, 136, (1 << 64) - 1
+    turn = lambda v, n: ((v << n % 64) | (v >> (64 - n % 64))) & mask if n % 64 else v
+    data = bytearray(data) + b"\x01" + bytes(-(len(data) + 1) % rate)
+    data[-1] |= 0x80
+    for block in range(0, len(data), rate):
+        for i, lane in enumerate(struct.unpack_from("<17Q", data, block)):
+            lanes[i] ^= lane
+        lfsr = 1
+        for _ in range(24):
+            c = [lanes[x] ^ lanes[x + 5] ^ lanes[x + 10] ^ lanes[x + 15] ^ lanes[x + 20] for x in range(5)]
+            lanes = [lanes[i] ^ c[(i + 4) % 5] ^ turn(c[(i + 1) % 5], 1) for i in range(25)]
+            x, y, last = 1, 0, lanes[1]
+            for t in range(24):
+                x, y = y, (2 * x + 3 * y) % 5
+                lanes[x + 5 * y], last = turn(last, (t + 1) * (t + 2) // 2), lanes[x + 5 * y]
+            lanes = [lanes[i] ^ (~lanes[i // 5 * 5 + (i + 1) % 5] & mask & lanes[i // 5 * 5 + (i + 2) % 5]) for i in range(25)]
+            for j in range(7):
+                if lfsr & 1:
+                    lanes[0] ^= 1 << ((1 << j) - 1)
+                lfsr = (lfsr << 1) ^ (0x171 if lfsr & 0x80 else 0)
+    return struct.pack("<4Q", *lanes[:4])
+
+
+def varint(n):
+    out = b""
+    while n > 127:
+        out, n = out + bytes([n & 127 | 128]), n >> 7
+    return out + bytes([n])
+
+
+def pieces_of(whole, size=1200):
+    parts, field = [whole[i:i + size] for i in range(0, len(whole), size)], lambda n, v: varint(n << 3) + varint(v) if v else b""
+    data = lambda n, v: varint(n << 3 | 2) + varint(len(v)) + v
+    return [data(1, keccak256(whole)) + field(2, len(whole)) + field(3, i) + field(4, len(parts)) + data(7, part) for i, part in enumerate(parts)]
+
+
+def fields(message):
+    at, out = 0, {}
+    def number():
+        nonlocal at
+        n = shift = 0
+        while True:
+            byte, at = message[at], at + 1
+            n, shift = n | (byte & 127) << shift, shift + 7
+            if byte < 128:
+                return n
+    while at < len(message):
+        tag = number()
+        value = number()
+        if tag & 7 == 2:
+            value, at = message[at:at + value], at + value
+        out[tag >> 3] = value
+    return out
+
+
+def joined(run):
+    """What is described and the file, for each whole picture that the peer got from us."""
+    sets, out = {}, []
+    for chat in ask_peer(run, "list_conversations"):
+        after = 0
+        while more := ask_peer(run, "get_typed_messages", chat["convo_id"], str(after)):
+            after = more[-1]["seq"]
+            for m in more:
+                if m["content_type"] == PIECE and not m["from_self"]:
+                    piece = fields(base64.b64decode(m["payload_base64"]))
+                    sets.setdefault((piece[1], piece[4]), {})[piece.get(3, 0)] = piece[7]
+    for (digest, count), pieces in sets.items():
+        whole = b"".join(pieces[i] for i in sorted(pieces))
+        if len(pieces) == count:
+            if keccak256(whole) != digest:
+                raise Failed("the pieces of a picture don't make what their hash says")
+            about, file = whole.split(b"\n", 1)
+            out.append((json.loads(about), file))
+    return out
+
+
 def pictures(run):
     return Path(run["root"], "home/Pictures")
 
@@ -676,6 +762,14 @@ def media(run, user, path, body=None, kind=None):
 def picture(run, user, name, text="", group=None):
     path = pictures(run) / name
     width, height = map(int, path.with_suffix(".size").read_text().split())
+    if user == "peer":
+        about = {"name": name, "mime": "image/jpeg" if path.suffix == ".jpg" else "image/png", "width": width, "height": height, "caption": text, "id": str(time.time_ns())}
+        chat = max((c for c in ask_peer(run, "list_conversations") if not c["history_only"]), key=lambda c: c["last_activity_ms"])["convo_id"]
+        pieces = pieces_of(json.dumps(about).encode() + b"\n" + path.read_bytes())
+        random.shuffle(pieces)  # The mixnet does that too.
+        for piece in pieces:
+            ask_peer(run, "send_typed_message", chat, "json:" + json.dumps({"content_type": PIECE, "payload_base64": base64.b64encode(piece).decode()}))
+        return f"{len(pieces)} pieces"
     if "signal" in run:
         return ask_phone(run, "picture", who=user, file=str(path), text=text or None, group=group, width=width, height=height)
     file, kind = path.read_bytes(), "image/jpeg" if path.suffix == ".jpg" else f"image/{path.suffix[1:]}"
@@ -687,6 +781,8 @@ def picture(run, user, name, text="", group=None):
 
 def pictured(run, user, text=""):
     def test():
+        if user == "peer":
+            return [file for about, file in joined(run) if about.get("caption", "") == text]
         if "signal" in run:
             return [base64.b64decode(f) for f in ask_phone(run, "pictured", who=user, text=text, files=True)]
         path = f"/_matrix/client/v3/rooms/{urllib.parse.quote(run['room'])}/messages?dir=b&limit=50"

@@ -289,6 +289,8 @@ Rectangle {
                           + "the other person restarted, what you send is lost until they write.\n\n"
                           + "Groups only work with people who use Hurdling Cats, not yet with Logos' own Chat app. Every restart "
                           + "ends your groups. Ask a member to invite you again.\n\n"
+                          + "Pictures only work with people who use Hurdling Cats too. Somebody on Logos' own Chat app gets "
+                          + "many lines of garbled text instead. Pictures arrive small, at most 40 KB.\n\n"
                           + "Nobody is told whether you read their messages. Messages are kept on this computer without "
                           + "real encryption.\n\n"
                           + "This account is separate from the one in Logos' own Chat app."
