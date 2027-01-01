@@ -427,6 +427,12 @@ TestCase {
         verify(bridge.kept.indexOf("later") > 0)
     }
 
+    function test_the_last_words_before_quitting_are_written_down() {
+        draft(0, "later")
+        Qt.application.aboutToQuit()
+        verify(bridge.kept.indexOf("later") > 0)
+    }
+
     function test_a_message_that_failed_comes_back_and_waits_for_the_person() {
         store.open(place(0))
         bridge.failures = { act: "not_possible" }

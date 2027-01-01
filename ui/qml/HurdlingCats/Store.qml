@@ -432,6 +432,15 @@ Item {
         keep()
     }
 
+    // The last words before quitting, if the hub still gets them.
+    Connections {
+        target: Qt.application
+        function onAboutToQuit() {
+            if (saveDrafts.running)
+                store.keep()
+        }
+    }
+
     Timer {
         id: saveDrafts
         interval: 500
