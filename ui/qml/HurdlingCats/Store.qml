@@ -739,9 +739,14 @@ Item {
                 entry.due = Date.now() + retryDelay * entry.attempts
             } else {
                 entry.state = "failed"
+                // A restarted adapter may have new keys for its messages.
+                var unquoted = r.error.code === "not_found" && entry.replyTo && index.byKey[entry.chat]
                 entry.note = r.error.code === "unavailable"
                         ? "No answer. It may or may not have been sent."
+                        : unquoted ? "Not sent: the message it answers can't be found. Sent again, it goes without the quote."
                         : "Not sent: " + Logic.clean(r.error.message)
+                if (unquoted)
+                    entry.replyTo = null
                 keep()
             }
             _outboxTouched()

@@ -447,6 +447,17 @@ TestCase {
         compare(unsent(0), [])
     }
 
+    function test_an_answer_to_a_message_that_is_gone_can_still_be_sent() {
+        store.open(place(0))
+        bridge.failures = { act: "not_found" }
+        store.send(store.main, "yes!", "m1")
+        verify(/can't be found.*without the quote/.test(unsent(0)[0].note), unsent(0)[0].note)
+        bridge.failures = {}
+        store.sendAgain(unsent(0)[0])
+        compare(sends()[1].reply_to, null)
+        compare(unsent(0).filter(e => e.state === "failed"), [])
+    }
+
     function test_a_message_under_way_when_the_app_closed_says_so() {
         store.open(place(0))
         bridge.hold = true
