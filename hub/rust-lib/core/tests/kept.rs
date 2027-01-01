@@ -1,6 +1,6 @@
 //! What people wrote and didn't send: kept encrypted, and never lost to a keyring or a damaged file.
 
-use hurdling_cats_hub::{AdapterEvent, Connector, Hub, Key, Keyring, Pace};
+use hurdling_cats_hub::{AdapterEvent, Connector, Hub, Key, Keyring, Pace, SystemKeyring};
 use hurdling_cats_interface::contract::*;
 use hurdling_cats_interface::hub::*;
 use std::any::Any;
@@ -84,7 +84,11 @@ impl Dir {
     }
 
     fn start(&self, keyring: &TestKeyring) -> Hub {
-        Hub::start(&self.0, Box::new(Nobody), Box::new(keyring.clone()), Pace::default(), Box::new(|_| {}))
+        self.start_with(keyring.clone())
+    }
+
+    fn start_with(&self, keyring: impl Keyring) -> Hub {
+        Hub::start(&self.0, Box::new(Nobody), Box::new(keyring), Pace::default(), Box::new(|_| {}))
     }
 
     fn files(&self) -> Vec<(PathBuf, Vec<u8>)> {
@@ -146,6 +150,28 @@ fn what_was_written_survives_a_restart_and_nobody_can_read_it_on_disk() {
         assert_eq!((back.text.as_str(), back.key_in), (TEXT, key_in));
         // The key is beside it only if there is nowhere better.
         assert_eq!(dir.0.join("kept.key").exists(), key_in == KeyIn::File);
+    }
+}
+
+/// With a real keyring only under `experiments/matrix/keyring.sh`, which makes one and sets KEYRING. Without it, this is
+/// a computer that has none: whoever runs this is never asked for theirs.
+#[test]
+fn the_systems_own_keyring_is_used_if_there_is_one() {
+    let real = std::env::var_os("KEYRING").is_some();
+    if !real {
+        unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent") }
+    }
+    let dirs = [Dir::new(), Dir::new()];
+    for (dir, said) in dirs.iter().zip(["one", "two"]) {
+        let hub = dir.start_with(SystemKeyring);
+        assert_eq!(text(&hub), "");
+        hub.set_kept(said.into()).unwrap();
+    }
+    // Each has a key of its own.
+    for (dir, said) in dirs.iter().zip(["one", "two"]) {
+        let back = kept(&dir.start_with(SystemKeyring)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((back.text.as_str(), back.key_in), (said, if real { KeyIn::Keyring } else { KeyIn::File }));
+        assert_eq!(dir.0.join("kept.key").exists(), !real);
     }
 }
 
