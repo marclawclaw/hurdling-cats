@@ -1,0 +1,8 @@
+class HurdlingCatsUi
+{
+    PROP(QString link="" READONLY)
+    SLOT(void linkTaken())
+    SLOT(void ask(int id, QString method, QString argsJson, int timeoutMs))
+    SIGNAL(answered(int id, QString reply))
+    SIGNAL(happened(QString event, QString place))
+}

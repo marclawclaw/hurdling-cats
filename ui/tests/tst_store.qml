@@ -24,6 +24,21 @@ TestCase {
     function key(i) { return store.main.rows.get(i).key }
     function sends() { return bridge.called("act").map(c => JSON.parse(c.args[1])).filter(a => a.type.indexOf("send") === 0) }
 
+    function test_what_waits_for_a_backend_that_stops_gets_an_answer() {
+        bridge.hold = true
+        const replies = []
+        store.call("people", [], r => replies.push(r.error.code))
+        bridge.viewModuleReadyChanged("hurdling_cats_ui", false)
+        store.call("people", [], r => replies.push(r.error.code))
+        compare(replies, ["unavailable", "unavailable"])
+        bridge.hold = false
+        bridge.release()
+        compare(replies.length, 2)
+        bridge.viewModuleReadyChanged("hurdling_cats_ui", true)
+        store.call("people", [], r => replies.push(r.ok))
+        compare(replies.length, 3)
+    }
+
     function test_window_is_newest_first_and_grows_backwards() {
         bridge.fill("x", 120)
         store.open(place(0))

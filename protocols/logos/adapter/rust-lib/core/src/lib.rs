@@ -9,6 +9,7 @@ mod changes;
 pub mod chat;
 pub mod community;
 mod errors;
+mod joining;
 mod pieces;
 mod saved;
 

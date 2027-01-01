@@ -31,6 +31,7 @@ Preconditions:
 - **Click it.** The newest is on top. Basecamp comes back, with that chat: `app popup click`, `app wait chatTitle "Cat herders"`, `app wait "text=Who has the key?"`, `app shot clicked`. It is read now, and its notification gone: `app popup "!Cat herders"`. Alice's is still there: `app popup "Alice | 3 new messages"`.
 - **Read the other.** `app click row=Alice`, `app wait "text=The blue door, at nine"`, `app popup "!Alice"`, `app icon 2`, `app shot read`.
 - **Choose to see the text.** `app key ctrl+comma`, `app click "text=Chats"`, `app wait alertsRow`, `app shot setting`, `app click alerts`, `app click "text=Who and what"`, `app shot chosen`, `app hide`, `app pause 1`, `app receive direct "The red door, at ten"`, `app popup "Alice | The red door, at ten"`, `app shot text`.
+- **Quit.** `app popup click`, `app wait chatTitle Alice`, `app click sidebar.app.hurdling_cats_mock_ui`, `app pause 2`, `app receive direct "The green door, at noon"`, `app popup "Alice | "`, `app quit`, `app popup "!Alice"`, `app shot quit`.
 - **Proof.** End the video: `app cut`. `arrived` shows the notification without the text, `clicked` the chat it opened.
 
 ## Gotchas
@@ -38,4 +39,5 @@ Preconditions:
 - The program that shows notifications is mako, and the number on the icon is only read from the bus: no desktop draws it here. Say so. KDE Plasma and Ubuntu's dock draw it; plain GNOME, as on Fedora, doesn't.
 - There is no tray in a run, so `app hide` stands in for closing the window into the tray.
 - The notification that is clicked is found by its place at the top right, as no inspector sees it.
+- Not driven: closing only the tab of Hurdling Cats, which takes its notifications away too. Nothing here can click on a tab's cross.
 - Not driven: GNOME's and KDE's own ways of showing them, throwaway identities, muted chats, a desktop without notifications. The tests in `ui/tests/tst_alerts.qml` have the last three.

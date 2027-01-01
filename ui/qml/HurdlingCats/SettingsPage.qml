@@ -199,7 +199,7 @@ ColumnLayout {
                                                 objectName: "accountCode"
                                                 visible: !!account.modelData.address
                                                 Layout.bottomMargin: Theme.spacing.tiny
-                                                text: "Show as QR code"
+                                                text: "QR code or link"
                                                 labelItem.font.pixelSize: Theme.typography.secondaryText
                                                 onActivated: root.codeRequested({ module: card.modelData.module, account: account.modelData.id })
                                             }

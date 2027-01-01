@@ -1,8 +1,10 @@
 //! The only thing the adapter writes to disk: no message text, names of people or keys, and nothing of a temporary
 //! identity.
+//! Of a link to a group it has who used it, and not the code.
 //! chat_module keeps the history itself.
 
-use crate::community::Invitation;
+use crate::community;
+use crate::joining::Invitation;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -15,7 +17,7 @@ pub struct Saved {
     pub preset: Option<String>,
     /// The private networks that were joined.
     #[serde(default)]
-    pub joined: Vec<Invitation>,
+    pub joined: Vec<community::Invitation>,
     /// The id of the one of them that was chosen, if it isn't one of Logos' networks.
     #[serde(default)]
     pub private: Option<String>,
@@ -26,6 +28,9 @@ pub struct Saved {
     pub since: u64,
     /// By conversation id, the time of the newest text seen. By the id and "/pictures", the `seq` of the newest picture.
     pub read: BTreeMap<String, u64>,
+    /// Our links to groups, by the names of their codes.
+    #[serde(default)]
+    pub invitations: BTreeMap<String, Invitation>,
 }
 
 pub fn now_ms() -> u64 {
