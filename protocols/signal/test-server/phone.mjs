@@ -101,13 +101,13 @@ const commands = {
     } }, pniSignatureMessage: null, senderKeyDistributionMessage: null };
     for (const device of await linked()) await (await introduced(person, device)).sendRaw(device, content, options);
   },
-  // The SHA-256 of each picture they got from Alice with this text, or without any.
-  async pictured({ who, text }) {
+  // The SHA-256 of each picture they got from Alice with this text, or without any, or the files in base64.
+  async pictured({ who, text, files }) {
     return got[who].messages
       .filter((m) => from(m, alice) && m.body === (text ?? ''))
       .flatMap((m) => m.dataMessage.attachments)
       .filter((a) => a.contentType?.startsWith('image/'))
-      .map((a) => sha256(download(a)).toString('hex'));
+      .map((a) => (files ? download(a).toString('base64') : sha256(download(a)).toString('hex')));
   },
   // Alice writes on her phone, which tells her other devices.
   async phone({ to, text }) {
