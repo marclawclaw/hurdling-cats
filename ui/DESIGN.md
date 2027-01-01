@@ -432,6 +432,9 @@ Hub:
   named and verified ones, `verify_person(module, address, on)` sets the latter, and `name_person(module, address, name)` sets one, so names also show on senders and members.
 - **[H2]** `Mark` for spaces: pinned, muted, name.
 - **[H3]** `ui_state()` and `set_ui_state(json)`, up to 64 KB: open spaces, last tab and account, the three settings. No message text.
+- `notify`, `withdraw`, `set_count`, `clear_notifications`: notifications of the desktop and the number on Basecamp's icon, over the session bus, as Basecamp
+  0.4.2 has neither for apps. What they say and when is up to `Alerts.qml`: none while the app is in front, none of a muted chat, of a channel only
+  mentions, one for each chat, and of a throwaway identity never a name. The text of a message only if the person chose that.
 - `kept()` and `set_kept(text)`, up to 1 MB, encrypted: drafts and unsent messages.
 
 ## Order of work
@@ -451,7 +454,7 @@ Hub:
 11. Settings apps: the common order, "Connected" state, Matrix read receipts, Logos limits and deleting ended chats.
 
 **Later:**
-- Avatars, files, pasting and dropping a picture, saving one, link opening. Desktop notifications and a count on Basecamp's icon: neither turned up in Basecamp's source. Raise it upstream.
+- Avatars, files, pasting and dropping a picture, saving one, link opening.
 - "Mark space as read", sending from an ended chat straight into a new one, `@` completion (needs mentions in `Send`), a full emoji picker, search further back
   and in threads (needs a contract method).
 

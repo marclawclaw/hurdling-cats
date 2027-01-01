@@ -365,6 +365,8 @@ dependencies = [
  "secret-service",
  "serde",
  "serde_json",
+ "sha2",
+ "zbus",
 ]
 
 [[package]]
