@@ -74,9 +74,9 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
 - **You can use an identity on several computers, and get it back after losing one.** "Save a backup…" in Logos Chat Settings
   writes its key and its messages to a file, locked with a passphrase that you choose. "Use a backup…" on the other computer
   starts it there. Whoever has the file and the passphrase is you, and nobody can open it without the passphrase.
-- **A computer that starts from a backup has to be let back into your chats**, which happens by itself: about three minutes
-  after it starts if another of your computers is on, and about ten if only the people you write with are. What they write
-  before that doesn't reach it. In a group with somebody on an older Hurdling Cats, an admin's app has to let it in, and a chat
+- **A computer that starts from a backup has to be let back into your chats**, which happens by itself: a group does it
+  about three minutes after it starts if another of your computers is on, and else within a quarter of an hour, while another
+  member is online. What they write before that doesn't reach it. A chat with one person goes on as soon as either of you writes. In a group with somebody on an older Hurdling Cats, an admin's app has to let it in, and a chat
   with somebody on Logos' own Chat app has to be started again.
 - A backup of an identity on a private network only opens on that network, so use the network's invitation on the other computer first.
 - Your computers don't share what you read, your drafts and the names you give people. "Delivered" only shows where you

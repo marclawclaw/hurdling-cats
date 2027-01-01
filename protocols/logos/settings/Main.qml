@@ -609,7 +609,7 @@ Rectangle {
                         text: "The identity in it is then on this computer too, and goes on working where it already is. If the one you have "
                               + "here never had a chat, it takes its place.\n\n"
                               + "Your chats show what was written until the backup was made, and go on from when this computer is let in. "
-                              + "That happens by itself: in a few minutes if another computer of yours is running, or else in about ten, "
+                              + "That happens by itself: in a few minutes if another computer of yours is running, or else within a quarter of an hour, "
                               + "when other members are online. What is written in between doesn't show here."
                     }
                     FileDialog {
