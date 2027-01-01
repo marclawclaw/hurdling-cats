@@ -111,7 +111,7 @@ ListView {
             Fact {
                 objectName: "invitersFact"
                 label: "Who can invite"
-                text: invitersRow.visible || !root.chat.inviters ? "" : invitersRow.choices[root.chat.inviters === "admins" ? 1 : 0]
+                text: invitersRow.visible || !root.chat.inviters || root.chat.state.type === "ended" ? "" : invitersRow.choices[root.chat.inviters === "admins" ? 1 : 0]
             }
             Fact {
                 label: "In spaces"
@@ -263,6 +263,8 @@ ListView {
                 visible: member.modelData.role === "admin"
                 text: "Admin"
                 color: Theme.palette.textSecondary
+                // Under each other, though we have no menu.
+                Layout.rightMargin: memberMore.visible ? 0 : memberMore.size + Theme.spacing.small
             }
             LogosIconButton {
                 id: memberMore
