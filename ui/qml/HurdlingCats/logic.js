@@ -156,11 +156,6 @@ function verified(people) {
     return out
 }
 
-// An address in groups of four, to read aloud and compare.
-function blocks(address) {
-    return address.match(/.{1,4}/g) || []
-}
-
 // "" for a chat that has no name of any kind.
 function called(listed) {
     var c = listed.conversation

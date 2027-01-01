@@ -34,6 +34,5 @@ InfoDialog 1.0 InfoDialog.qml
 MyCodeDialog 1.0 MyCodeDialog.qml
 VerifyDialog 1.0 VerifyDialog.qml
 VerifiedMark 1.0 VerifiedMark.qml
-AddressBlocks 1.0 AddressBlocks.qml
 ChatMenu 1.0 ChatMenu.qml
 MenuEntry 1.0 MenuEntry.qml

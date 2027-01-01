@@ -373,7 +373,7 @@ All in the local clone and in what Basecamp 0.4.2 ships:
   `LogosLink`, `LogosDialog`, `LogosWarningDialog` (leave, delete), `LogosNotice`, `LogosToast`, `LogosStateView`, `LogosSpinner`, `LogosInfoButton`,
   `LogosToolTip`, `LogosCopyableText`, `LogosCopyButton`, `LogosTextArea`, `LogosTextField`, `LogosComboBox`, `LogosScrollBar`.
 - Ours, in `qml/HurdlingCats/`: `Avatar`, `Glyph`, `Tints`, `ChatRow`, `TreeRow`, `CountBadge`, `StatusLine`, `Timeline`, `MessageSearch`, `MessageRow`,
-  `Picture`, `PictureView`, `Composer`, `DetailsPanel`, `ThreadPanel`, `AccountPicker`, `VerifiedMark`, `AddressBlocks`. `Chip` goes.
+  `Picture`, `PictureView`, `Composer`, `DetailsPanel`, `ThreadPanel`, `AccountPicker`, `VerifiedMark`. `Chip` goes.
   `LogosListRow` is too tall (52 to 64) for the sidebar.
 - `LogosIcons` has info, more, search, copy, close, back, arrows, check, warning, trash and refresh. Ship our own SVGs for plus, pin, mute, reply, thread,
   react, arrow-down, send, chat, channel, person, group, pencil, envelope, archive, clock, two checks, check in a ring, paperclip and lock in `qml/icons/`: 20 by 20, white, strokes
