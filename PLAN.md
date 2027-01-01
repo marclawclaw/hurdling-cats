@@ -338,7 +338,7 @@ Rust, like chat_module. The UI is QML with a C++ backend.
 |---|---|
 | Logos Chat's restart and lost-message limits make the app look broken | Honest states in the UI; follow the upstream fixes |
 | Matrix's feature set bends the model around itself | Capability flags; the Logos adapter is built alongside |
-| One app holds several identities, so one compromise exposes all of them | Caller checks, encrypted stores, no message copies in the hub |
+| One app holds several identities, so one compromise exposes all of them | Caller checks, encrypted stores, no message copies in the hub but for drafts and unsent messages, which it encrypts |
 | Upstream APIs change often | Exact pins; upstream types never cross the contract |
 
 ## Decided

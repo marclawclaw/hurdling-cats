@@ -29,11 +29,19 @@ Item {
     // How many were new then, while the first of them is further back than what is loaded.
     property int farNew: 0
     property bool seeking: false
+    // The message to go to, while it is further back than what is loaded.
+    property string target: ""
+    // How many messages are loaded at most to get there.
+    readonly property int farthest: 1000
+    // The message that was gone to, for as long as it is marked.
+    property string marked: ""
     // Marked unread by the person while open: nothing is read until it is opened again.
     property bool paused: false
 
     // The view says which message is the newest on screen, "" while it shows none.
     property string newestShown: ""
+    // And which is the oldest, "" if that isn't known.
+    property string oldestShown: ""
     // The newest message that has been on screen, and how many from others came after it.
     property string newestSeen: ""
     property int newBelow: 0
@@ -43,17 +51,36 @@ Item {
     property string _newestThen: ""
     property string _readTo: ""
     property string _sample: ""
+    property int _tries: 0
+    // Went past messages that are new, so that what is on screen doesn't tell what was read.
+    property bool _skipped: false
+    // Went to a found message, and hasn't been at the newest one since.
+    property bool _astray: false
+    // Then something was sent, which goes to the newest message without the person having gone there.
+    property bool _sentPast: false
 
     readonly property var pending: store.outbox[key] || []
 
     // The first messages of a place just opened are there.
     signal opened()
     signal firstNewFound()
+    signal reached(string key)
     signal sending()
+
+    onSending: {
+        _sentPast = _astray
+        _skipped = _skipped || _astray
+    }
 
     function open(at, unreadNow) {
         _generation++
         seekAgain.stop()
+        lookAgain.stop()
+        target = ""
+        marked = ""
+        _skipped = false
+        _astray = false
+        _sentPast = false
         place = at
         messages = []
         rows.clear()
@@ -67,6 +94,7 @@ Item {
         seeking = false
         paused = false
         newestShown = ""
+        oldestShown = ""
         newestSeen = ""
         newBelow = 0
         _unreadThen = unreadNow || 0
@@ -150,8 +178,11 @@ Item {
         arrange()
         _count()
         store.dropSent(key, list)
-        if (first)
+        if (first) {
             opened()
+            // Once this reading is over, as it may take another.
+            Qt.callLater(_lookFor)
+        }
     }
 
     // Looks for the first new message in what is loaded, by where reading stopped or else by how many were
@@ -190,6 +221,7 @@ Item {
                 var startOver = r.ok === undefined && r.error.code === "not_found"
                 if (r.ok !== undefined) {
                     messages = r.ok.messages.concat(messages)
+                    _readTo = _readTo || r.ok.read_to || ""
                     older = !r.ok.messages.length && r.ok.older === "more" ? "start" : r.ok.older
                     error = ""
                     if (farNew)
@@ -199,14 +231,14 @@ Item {
                     // The adapter started over and the keys are new ones.
                     messages = []
                     rows.clear()
-                } else {
+                } else if (target === "") {
                     error = r.error.message
                 }
                 done()
                 if (startOver)
                     refresh()
                 if (then)
-                    then(r.ok !== undefined)
+                    then(r.ok !== undefined, r)
             })
         })
     }
@@ -238,6 +270,69 @@ Item {
         onTriggered: root.goToFirst()
     }
 
+    // Loads back to a message, and says when it is there.
+    function goTo(k) {
+        target = k
+        _tries = 0
+        _lookFor()
+    }
+
+    function _lookFor() {
+        // Comes back here once the first messages are there.
+        if (target === "" || !loaded)
+            return
+        var at = indexOf(target)
+        if (at >= 0) {
+            _skipped = unread > 0 && _firstNew() < at
+            _astray = true
+            _sentPast = false
+            marked = target
+            target = ""
+            markedFor.restart()
+            reached(marked)
+        } else if (older !== "more") {
+            _giveUp("That message is no longer there.")
+        } else if (messages.length >= farthest) {
+            _giveUp("That message is too far back to go to.")
+        } else if (store.isBusy(_job()) || !messages.length) {
+            lookAgain.restart()
+        } else {
+            loadOlder(200, function (ok, r) {
+                if (ok) {
+                    _tries = 0
+                    _lookFor()
+                // Still loading, or the adapter started over.
+                } else if (["unavailable", "not_found"].indexOf(r.error.code) >= 0 && ++_tries < 20) {
+                    lookAgain.restart()
+                } else {
+                    _giveUp("Couldn't load back to that message: " + Logic.clean(r.error.message))
+                }
+            })
+        }
+    }
+
+    // Where the new messages start, as far as it is known.
+    function _firstNew() {
+        return indexOf(Logic.firstNew(messages, _readTo))
+    }
+
+    function _giveUp(why) {
+        target = ""
+        store.noticed(why)
+    }
+
+    Timer {
+        id: lookAgain
+        interval: 250
+        onTriggered: root._lookFor()
+    }
+
+    Timer {
+        id: markedFor
+        interval: 2000
+        onTriggered: root.marked = ""
+    }
+
     onNewestShownChanged: _count()
 
     function _count() {
@@ -252,10 +347,28 @@ Item {
     // Asked every second that the person can see the app. What was on screen the last time too, was read.
     function seen() {
         var was = _sample
-        _sample = newestShown
+        // Nothing is read while it is only passed on the way to another message.
+        _sample = target === "" ? newestShown : ""
+        var at = indexOf(_sample)
+        if (at >= 0 && at === messages.length - 1 && !_sentPast)
+            _astray = false
+        if (_skipped) {
+            // Down at the newest, or where the new ones start, what is on screen tells it again.
+            var first = _firstNew(), top = indexOf(oldestShown)
+            _skipped = unread > 0 && (at < 0 || first >= 0 && at > first && (top < 0 || top > first)
+                                      && (_sentPast || at < messages.length - 1))
+            _sentPast = _sentPast && _skipped
+            return
+        }
         if (!store.ui.markRead || paused || was === "" || newestShown === "")
             return
         markRead(Math.min(indexOf(was), indexOf(newestShown)))
+    }
+
+    // Something was sent here, which reads everything before it, unless new messages were passed over.
+    function sent(k) {
+        if (!_skipped)
+            store.markReadTo(place, k, function (last) { return last === k })
     }
 
     function unseen() {

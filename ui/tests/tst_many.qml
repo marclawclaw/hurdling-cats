@@ -41,6 +41,8 @@ TestCase {
         bridge.chatList = list
         bridge.spaceList = [bridge.space("one", "big", sections)]
         bridge.fill("c1", 200)
+        for (let i = 450; i < 500; ++i)
+            bridge.fill("c" + i, 500)
     }
 
     function took(what, limit, job) {
@@ -77,6 +79,17 @@ TestCase {
         const search = findChild(app, "search")
         for (const text of ["p", "pe", "per", "person4", ""])
             took("search for \"" + text + "\"", 500, () => search.text = text)
+        // Every message of 25,000.
+        search.text = "text"
+        tryCompare(app.store.search, "phase", "done", 20000)
+        compare(app.store.search.found.length, 50)
+        app.store.search.delay = 0
+        took("one more letter for the messages", 1000, () => {
+            search.text = "text 4"
+            tryCompare(app.store.search, "phase", "done", 20000)
+        })
+        took("list all found in a chat", 500, () => app.store.search.toggle(app.store.search.found[0].chat))
+        search.text = ""
         took("an event that moves a chat to the top", 500, () => {
             bridge.chatList[3].conversation.activity_ms = 2e12
             bridge.event("conversations_changed")

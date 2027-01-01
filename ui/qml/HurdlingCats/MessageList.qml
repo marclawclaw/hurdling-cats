@@ -131,6 +131,11 @@ Item {
             for (var up = 1; i < 0 && visible && count && up < height; up += 8)
                 i = indexAt(root.margin, contentY + height - up)
             root.timeline.newestShown = i < 0 ? "" : JSON.parse(model.get(i).json).last
+            var top = -1
+            for (var down = 1; i >= 0 && top < 0 && down < height; down += 8)
+                top = indexAt(root.margin, contentY + down)
+            var oldest = top < 0 ? null : JSON.parse(model.get(top).json)
+            root.timeline.oldestShown = !oldest ? "" : oldest.messages ? oldest.messages[0].key : oldest.key
         }
         function move(by) {
             var i = Math.max(-1, Math.min(count - 1, currentIndex + by))
@@ -168,6 +173,7 @@ Item {
                 Qt.callLater(list.settle)
             }
             function onFirstNewFound() { list.aimAt(root.timeline.newFrom) }
+            function onReached(key) { list.aimAt(key) }
             function onSending() { root.toBottom() }
             // The rows may be the same ones with a newer last message.
             function onMessagesChanged() { Qt.callLater(list.settle) }
@@ -371,7 +377,7 @@ Item {
 
     Rectangle {
         objectName: "farNew"
-        visible: root.timeline.farNew > 0 || root.timeline.seeking
+        visible: root.timeline.farNew > 0 || root.timeline.seeking || root.timeline.target !== ""
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
         anchors.topMargin: Theme.spacing.small
@@ -392,8 +398,8 @@ Item {
             }
             LogosLink {
                 objectName: "goToFirst"
-                enabled: !root.timeline.seeking
-                text: root.timeline.seeking ? "Loading…" : "Go to first"
+                enabled: !root.timeline.seeking && root.timeline.target === ""
+                text: enabled ? "Go to first" : "Loading…"
                 onActivated: root.timeline.goToFirst()
             }
         }

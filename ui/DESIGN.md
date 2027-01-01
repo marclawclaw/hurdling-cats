@@ -87,6 +87,14 @@ One function, `Logic.title`, used everywhere (rows, headers, senders, members, n
 direct chat, in Details, and once per message group in groups and channels. A person you named shows only that name; Details keeps their own name and address.
 If two rows in a list have the same title, both get the short address, or the account if there is no address, after the title.
 
+**Verified** means "I compared this address with the person myself". It is offered only where the adapter says that an address is its owner's public key or a
+hash of it (`info.address_is_key`): elsewhere a server decides whose key an address has, and comparing proves nothing. The mark belongs to module and address,
+never to a name, so nobody gets it by taking a name, and check marks that people put in their own names are left out. It stands beside the name in the header,
+Details, members, the first message of a group and the list, and never beside your own messages. Nobody is told.
+
+*Why by comparing:* Basecamp gives apps no camera, so nothing can be scanned in the app, and it must not say so. Two people read the address to each other, in
+person or on a call. In the chat itself it would prove nothing, as whoever answers there could send an address of their own.
+
 **Naming** is one step: a direct chat with no local name has a "Name this person" link in its header, which opens `RenameDialog`. Names belong to the person,
 so they survive a new chat and show in groups too.
 
@@ -104,6 +112,7 @@ more on every ground. The fill is opaque, a fifth tint, so that holds for the le
 | Not sent; draft; invited; ended (line 2 of a row) | warning, red; pencil, blue; envelope, orange; archive box, grey |
 | Sending; sent, or arrival not confirmed; delivered | clock; one check; two checks, green |
 | Attachment; deleted; can't be read; other things not shown | paperclip; bin; lock; info |
+| Verified | a check in a ring, green, with the word, or a tooltip where there is no room (messages, members, list) |
 | A line under the header (`StatusLine`) | `severity`: info, blue; warning, yellow; error, red. The ground has a faint tint of it |
 | An app or account in Settings | a dot, green if it runs or is online, else yellow |
 
@@ -116,9 +125,20 @@ colour or icon for a protocol.
 With a filter on, a line sits under the search: "Unread only" and a `LogosLink` "Clear".
 
 **Search:** `LogosSearchBar`, 36 high, `shortcutHint: "Ctrl+F"`. While it holds text, results replace the list, from both tabs, under the headings "Chats",
-"Channels", "Spaces", "Earlier chats". It matches local name, own name, address, protocol and space name, not the messages. Names that start with the text
-come first. Enter opens the first, Down moves into the results, Esc clears. If the text could be an address (no spaces, 8 or more characters) and nothing
-matches, the only row is "Start a chat with <text>…".
+"Channels", "Spaces", "Earlier chats". It matches local name, own name, address, protocol and space name, and messages. Names that start with the text
+come first. Enter opens the first, Down moves into the results, Esc clears. If the text could be an address (no spaces, 8 or more characters) and no name
+matches, the last row is "Start a chat with <text>…".
+
+**Found messages** come under these, headed "Messages", from 2 characters and 0.4 s after the last one typed. `MessageSearch` reads the newest 500 messages of
+the 50 chats and channels with the latest activity, one `window` call at a time, and adds what it finds as it goes. It never reads invitations or channels to
+join, marks nothing as read and writes nothing to disk: what it read is forgotten when the search is cleared. It looks for all words, in any order and anywhere
+in a word, without regard to case or accents, in texts and names of files. Replies in threads aren't covered, as each thread is a conversation of its own.
+- A row is as high as a chat's: the chat with its avatar, the time; then the sender, and the text around the first match with what was found in bold.
+- At most 3 of a chat, newest first, then "12 more in Core dev", which opens the rest.
+- The last row is small and says how far it is: "Searching… 12 of 50 chats", then "Searched the newest 500 messages of 50 chats", with "3 of them only in part"
+  and "2 chats couldn't be searched" where so. "No match for <text>" waits for that.
+- A click opens the chat and loads back to the message, a quarter down the pane, on a light ground for 2 seconds. "Loading…" shows at the top on the way. The
+  search stays, for the next one. If it can't be reached, a toast says so: "That message is no longer there."
 
 **Chat row**, 44 high (touch: 52): an avatar (32), then two lines, no chips. The open one has an orange bar (3) on the left, as in Basecamp's sidebar.
 - Line 1: title (14, bold when unread), pin glyph if pinned, mute glyph if muted, time (11, grey).
@@ -175,10 +195,22 @@ The info button says: "This network doesn't tell Hurdling Cats whether a message
 
 **Composer:** `LogosTextArea`, one to five lines, and Send. The placeholder says who is speaking: "Message Alice as fry". If the protocol has more than one
 account, "as fry" also stays above the field while you type. The sender is fixed by the chat; to write as another account, open that account's chat. Drafts
-are kept per chat and per thread while the app runs, never on disk.
+are kept per chat and per thread. See "What survives quitting".
 
 **In place of the composer.** Invited: "You're invited to this chat.", Accept, Decline. Joinable: "You haven't joined this channel.", Join. Read-only and
 ended: the adapter's reason, and on an ended direct chat the button "Continue in a new chat".
+
+## What survives quitting
+Drafts, and every message that isn't sent, for whatever reason. The hub keeps them in a file of their own, encrypted, with the key in the system keyring, or in a
+file beside it if there is no keyring. What was typed over a sent message isn't kept.
+- After a restart their rows say "Draft: …" and "Not sent", as before. In the chat, the draft is in the field, and the message has its old reason, "Send again" and
+  "Discard". Nothing is sent by itself.
+- A message that was on its way says "Closed while sending. It may or may not have been sent." Each one has the warning that sending again may repeat it, because
+  adapters forget what they have sent when they stop.
+- If the message that it answers can't be found any more, it says so, and "Send again" sends it without the quote.
+- What is sent, discarded or emptied is removed at once. So is what belongs to a chat that was left or to an account that was signed out, ten seconds later. What belongs to an account that
+  isn't running, or whose protocol was disconnected, stays.
+- If nothing can be kept, such as with a locked keyring, everything else works, and sending waits for nothing. Settings > Chats says so.
 
 ## Ended chats
 A chat is ended when nothing new can ever arrive in it **[C3]**, as with a Logos group after a restart. A read-only channel is not.
@@ -220,22 +252,30 @@ there is no count.
 | The "New" line | Set when the chat opens, from `Window.read_to` **[C4]**. Stays until you leave the chat |
 | More unread than one window (200) | Opens at the newest, with "312 new · Go to first" at the top, which loads back to it |
 | Reading | `MarkRead` for the newest message that was on screen for 1 second, with the app shown and active. At most once a second. Reading a thread marks only the thread |
+| Go to a found message | Reads only what was on screen. If new messages were passed over, nothing until the person is at the newest, or the first new one is on screen. A mark of unread stays until then |
 | Scrolled up when something arrives | Nothing moves. A button at the bottom right: "3 new", or a down arrow if none are new |
-| Send a message | Goes to the bottom; everything is read |
+| Send a message | Goes to the bottom; everything is read, except new messages that were passed over by going to a found one: they are read once the first of them is on screen |
 | Mark as unread | `MarkUnread { on: true }`. If the chat is open it stays open, and reading pauses until it is opened again. Opening it sends `on: false` |
 | Mark as read, from a row | Reads the newest key with `window(place, "", 1)`, then `MarkRead` |
 | "Mark chats read when I see them" is off | Only sending and "Mark as read" do it |
 
 ## Panels and dialogs
 **Details** (replaces Members), a `LogosSidePanel` with one scrolling page: name with "Name this person" or "Rename for me", and "Calls themselves <name>" if
-that differs; "Address" in full, wrapped, in a `LogosCopyableText` (direct only); "Protocol", "Your account", "Who can read this" (`security`), "In spaces";
+that differs; "Address" in full, wrapped, in a `LogosCopyableText` (direct only), and under it "Verify this person…", or "Verified" and "Remove"; "Protocol", "Your account", "Who can read this" (`security`), "In spaces";
 `LogosListRow` with `LogosSwitch` for "Pinned" and "Muted"; "Members (24)", with a filter field from 20 up, and per member a menu: Message, Name this person…,
-Copy address; "Invite people…" beside "Members" unless the chat's `invites` is `none`; last "Leave…" or "Delete chat…".
+Verify this person… (or Remove the Verified mark), Copy address; "Invite people…" beside "Members" unless the chat's `invites` is `none`; last "Leave…" or "Delete chat…".
 
 **New chat**, `LogosDialog`: "From" (account; hidden if there is one, else the last used), "Address" (`address_hint` as placeholder), "Name, only for you"
-(optional, sets the local name). Under a line: "Your address, to give to others" with a copy button. An account without an address has "Invitation or address"
+(optional, sets the local name). Under a line: "Your address, to give to others" with a copy button and "Show as QR code". An account without an address has "Invitation or address"
 for the first and nothing for the second. Line breaks in a pasted invitation are dropped. Last line, unless every account's `new_groups` is `none`: the link
 "Make a group instead", to New group with the same account. Main button "Start chat".
+
+**Your address as a QR code**, `LogosDialog`: account and protocol, the code (`LogosQrCode`, black on white in both themes) of exactly the address, the address in
+full with a copy button, and what to do with it. "Show as QR code" opens it beside your address in New chat, Settings > Accounts, the empty list and "Verify this
+person". Not for an account without an address, and never for an invitation link: that is a secret, and a code on a screen can be photographed.
+
+**Verify this person**, `LogosDialog`: their address, large, in groups of 4 characters and 4 groups to a line, so that both people see the same lines; then yours in
+the same way, as they want to check you too. Buttons "Cancel", which has the keyboard, and "It matches".
 
 **New group**, `LogosDialog`: "From" (not accounts whose `new_groups` is `none`; hidden if there is one), "Group name", "People, optional" (addresses with spaces
 or commas between them, `address_hint` as placeholder). Main button "Create group". Then the group opens. Once it is made, the same dialog is **Invite people**:
@@ -248,15 +288,16 @@ to invite people with."
 person; after a failure, the reason and "Try again". The link is gone when the dialog closes.
 
 **Settings**, `LogosSections`:
-- *Accounts.* A card per adapter: protocol, state, and per account its name, address with a copy button (if it has one), state. Buttons "Open settings" and, in `⋯`,
+- *Accounts.* A card per adapter: protocol, state, and per account its name, address with a copy button and "Show as QR code" (if it has one), state. Buttons "Open settings" and, in `⋯`,
   "Disconnect…". Page button "Add account". "Reconnect" when one isn't running. The module name is small print.
-- *Chats.* "Send with" (Enter / Ctrl+Enter), "Mark chats read when I see them" (on), "Show message previews in the list" (on). A third section, *Keyboard*, is
-  the table below.
+- *Chats.* "Send with" (Enter / Ctrl+Enter), "Mark chats read when I see them" (on), "Show message previews in the list" (on), and a line without a switch, "Drafts and
+  unsent messages": "Kept on this computer when you quit, encrypted", or "…, without real encryption: there is no system keyring for the key", or "Lost when you quit:
+  <reason>". A third section, *Keyboard*, is the table below.
 
 ## First run and more accounts
 With nothing connected, one `LogosStateView` fills the app, with no empty panes. "Add account" opens Basecamp's chooser, then the protocol's settings app.
 Back here comes the connect dialog, then the Chats tab with "Loading chats…". With no chats yet it says "No chats yet", with "New chat" and the address of every
-account that has one, with a copy button. A second account is the same button in Settings > Accounts, for the same or another protocol. From then on rows name their
+account that has one, with a copy button and "Show as QR code". A second account is the same button in Settings > Accounts, for the same or another protocol. From then on rows name their
 protocol. The settings app says so if its protocol allows only one account.
 
 ## States
@@ -264,7 +305,7 @@ protocol. The settings app says so if its protocol allows only one account.
 |---|---|---|
 | App | hub not answering | `LogosStateView.Loading`: "Starting…"; after 10 s `.Error`: "Hurdling Cats isn't answering." "Try again" |
 | Chats | none, and an account is connecting / none | "Loading chats…" with a spinner / "No chats yet" and the addresses, as above |
-| Spaces, lists | none; filter or search finds nothing | "No spaces" / "Spaces you join show up here."; "Nothing unread" / "No match for <text>" |
+| Spaces, lists | none; filter or search finds nothing | "No spaces" / "Spaces you join show up here."; "Nothing unread" / "No match for <text>" and how far was searched |
 | Main pane | nothing open | "Select a chat" and "Ctrl+F to search" |
 | Messages | `older` is `start` / `gone` / `more` | "Start of the chat" / "Older messages are no longer available." / spinner. The first load shows a spinner after 300 ms |
 | Messages | reading failed | `LogosNotice` Error above the messages, which stay: "Couldn't read the messages. <reason>" "Try again" |
@@ -284,6 +325,8 @@ When there was no answer, keep today's wording: "No answer. It may or may not ha
 | Connect dialog | **Connect Matrix?** / Hurdling Cats will read and send in all Matrix chats, for the accounts it has now and later. / Module: … · Asked by: … / Names aren't signed, so connect only what you installed yourself. / *Cancel* *Connect* |
 | Disconnect | **Disconnect Matrix?** / Its chats leave this list. Your account and its messages stay. / *Cancel* *Disconnect* |
 | Name a person | **Name this person** / Only you see it. Leave it empty to use their own name or address. / *Cancel* *Save*. For the rest: **Rename for me** / Only you see it. Leave it empty to use its own name. |
+| Your address as a code | Give it to people who should be able to write to you. A phone's camera reads it from the code, as plain text to put in a new chat. |
+| Verify a person | **Verify this person** / Is this the address on their own screen? Compare all of it, in person or on a call. Not in this chat, where somebody else could be answering. / *Cancel* *It matches* |
 | Leave | **Leave Core dev?** / You may need an invitation to come back. / *Cancel* *Leave* |
 | Delete an ended chat, a message | **Delete this chat?** / Its messages are removed from this computer. / *Cancel* *Delete*. **Delete this message?** / This can't be undone, and others may have seen it. / *Cancel* *Delete* |
 
@@ -318,11 +361,11 @@ All in the local clone and in what Basecamp 0.4.2 ships:
   `LogosSearchBar`, `LogosListRow` (Details, Settings), `LogosSwitch`, `LogosMenu`, `LogosMenuItem`, `LogosMenuSeparator`, `LogosIconButton`, `LogosButton`,
   `LogosLink`, `LogosDialog`, `LogosWarningDialog` (leave, delete), `LogosNotice`, `LogosToast`, `LogosStateView`, `LogosSpinner`, `LogosInfoButton`,
   `LogosToolTip`, `LogosCopyableText`, `LogosCopyButton`, `LogosTextArea`, `LogosTextField`, `LogosComboBox`, `LogosScrollBar`.
-- Ours, in `qml/HurdlingCats/`: `Avatar`, `Glyph`, `Tints`, `ChatRow`, `TreeRow`, `CountBadge`, `StatusLine`, `Timeline`, `MessageRow`, `Composer`,
-  `DetailsPanel`, `ThreadPanel`, `AccountPicker`. `Chip` goes.
+- Ours, in `qml/HurdlingCats/`: `Avatar`, `Glyph`, `Tints`, `ChatRow`, `TreeRow`, `CountBadge`, `StatusLine`, `Timeline`, `MessageSearch`, `MessageRow`,
+  `Composer`, `DetailsPanel`, `ThreadPanel`, `AccountPicker`, `VerifiedMark`, `AddressBlocks`. `Chip` goes.
   `LogosListRow` is too tall (52 to 64) for the sidebar.
 - `LogosIcons` has info, more, search, copy, close, back, arrows, check, warning, trash and refresh. Ship our own SVGs for plus, pin, mute, reply, thread,
-  react, arrow-down, send, chat, channel, person, group, pencil, envelope, archive, clock, two checks, paperclip and lock in `qml/icons/`: 20 by 20, white, strokes
+  react, arrow-down, send, chat, channel, person, group, pencil, envelope, archive, clock, two checks, check in a ring, paperclip and lock in `qml/icons/`: 20 by 20, white, strokes
   of 1.5. `Icons` names them, with those of `LogosIcons` that a `Glyph` shows.
 
 ## What the settings apps contain
@@ -353,9 +396,10 @@ Contract:
 
 Hub:
 - **[H1]** A direct chat's name is stored by module and `peer`, its pin and mute by module, account and `peer`, none by conversation. `people()` lists the
-  named ones and `name_person(module, address, name)` sets one, so names also show on senders and members.
+  named and verified ones, `verify_person(module, address, on)` sets the latter, and `name_person(module, address, name)` sets one, so names also show on senders and members.
 - **[H2]** `Mark` for spaces: pinned, muted, name.
 - **[H3]** `ui_state()` and `set_ui_state(json)`, up to 64 KB: open spaces, last tab and account, the three settings. No message text.
+- `kept()` and `set_kept(text)`, up to 1 MB, encrypted: drafts and unsent messages.
 
 ## Order of work
 **Now**, each step usable by itself:
@@ -375,14 +419,13 @@ Hub:
 
 **Later:**
 - Images and avatars (spike S3), files, link opening. Desktop notifications and a count on Basecamp's icon: neither turned up in Basecamp's source. Raise it upstream.
-- "Mark space as read", sending from an ended chat straight into a new one, `@` completion (needs mentions in `Send`), a full emoji picker, search in messages
-  (needs a contract method), renaming a group and removing people from it (need contract methods).
+- "Mark space as read", sending from an ended chat straight into a new one, `@` completion (needs mentions in `Send`), a full emoji picker, search further back
+  and in threads (needs a contract method), renaming a group and removing people from it (need contract methods).
 
 ## Choices the owner may want to overturn
 1. The same person on two protocols stays two rows.
 2. Channels show no unread number, only bold text. Muted chats still show `@1` on their row, but never on a tab.
 3. The account you send as is always visible only if a protocol has several accounts; else only in the placeholder. PLAN.md says always.
 4. No avatars until images work.
-5. Drafts are lost when the app closes, rather than written to disk unencrypted. Decided: keep them, encrypted on disk.
-   Not built yet.
+5. Drafts and unsent messages are on disk, encrypted, rather than lost when the app closes.
 6. Thread replies never show in the chat itself.
