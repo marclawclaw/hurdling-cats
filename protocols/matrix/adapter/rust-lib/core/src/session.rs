@@ -391,6 +391,7 @@ impl Session {
             name: self.name.lock().unwrap().clone(),
             state,
             new_groups: Invites::Addresses,
+            temporary: false,
         }
     }
 
@@ -1731,6 +1732,7 @@ impl Session {
                 can: run.map_or(vec![], |l| group_can(l, &self.me)),
                 inviters: levels.as_ref().filter(|_| !direct).and_then(inviters),
                 leaving: Leaving::Gone,
+                changing: vec![],
                 state,
                 invites: if joined && !direct && !room.is_tombstoned() && may_invite { Invites::Addresses } else { Invites::None },
             },

@@ -563,6 +563,7 @@ impl Provider for Mock {
             name: Some("Me".into()),
             state: AccountState::Online,
             new_groups: s.config.invites,
+            temporary: false,
         }])
     }
 
@@ -589,6 +590,7 @@ impl Provider for Mock {
                 can: if c.ours() { vec![GroupCan::Rename, GroupCan::SetInviters] } else { Vec::new() },
                 inviters: (c.kind == Kind::Group).then_some(c.inviters),
                 leaving: if c.kind == Kind::Group { Leaving::Kept } else { Leaving::Gone },
+                changing: Vec::new(),
             })
             .collect())
     }

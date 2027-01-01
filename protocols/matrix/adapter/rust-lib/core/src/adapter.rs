@@ -577,7 +577,7 @@ impl Provider for Adapter {
 
     fn accounts(&self) -> Result<Vec<Account>> {
         let shut =
-            |a: &Known, state| Account { id: a.user.clone(), address: a.user.clone(), name: None, state, new_groups: Invites::Addresses };
+            |a: &Known, state| Account { id: a.user.clone(), address: a.user.clone(), name: None, state, new_groups: Invites::Addresses, temporary: false };
         Ok(match &self.inner.state.lock().unwrap().phase {
             Phase::Empty => vec![],
             Phase::Opening(a) => vec![shut(a, AccountState::Connecting)],

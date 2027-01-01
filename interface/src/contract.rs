@@ -97,6 +97,10 @@ pub struct Account {
     pub state: AccountState,
     /// How people are invited to a group made with `create_group`. `None` where the account can't make one.
     pub new_groups: Invites,
+    /// Made to be thrown away: it ends with the adapter, for good. So nothing about it may be written to disk, here or in the
+    /// hub or the UI. Came after 0.4.0, so an adapter that says nothing has none.
+    #[serde(default)]
+    pub temporary: bool,
 }
 
 /// How people can be invited to a conversation.
@@ -154,7 +158,7 @@ pub struct Conversation {
     pub preview: Option<String>,
     /// How we may invite people here.
     pub invites: Invites,
-    // The next three came after 0.4.0: an adapter that leaves them out offers nothing new.
+    // The rest came after 0.4.0: an adapter that leaves them out offers nothing new.
     /// What we may change about this group now. What we may do with each member is in `Member::can`.
     #[serde(default)]
     pub can: Vec<GroupCan>,
@@ -163,6 +167,10 @@ pub struct Conversation {
     pub inviters: Option<Inviters>,
     #[serde(default)]
     pub leaving: Leaving,
+    /// What was asked for with `manage` and hasn't shown yet, where that takes longer than `manage` does. It leaves this list
+    /// once it shows. If it never does, it leaves it too, and a notice in the conversation says that it didn't work.
+    #[serde(default)]
+    pub changing: Vec<Change>,
 }
 
 /// What `leave` does to a conversation that isn't an invitation and hasn't ended.

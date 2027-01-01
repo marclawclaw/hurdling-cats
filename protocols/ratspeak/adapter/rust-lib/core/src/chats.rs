@@ -98,6 +98,7 @@ impl Chat {
             can: vec![],
             inviters: None,
             leaving: Leaving::Forgotten,
+            changing: vec![],
         }
     }
 

@@ -377,7 +377,7 @@ impl<N: Node> Provider for Adapter<N> {
     }
 
     fn accounts(&self) -> Result<Vec<Account>> {
-        let account = |name, state| Account { id: ACCOUNT.into(), address: String::new(), name, state, new_groups: Invites::Link };
+        let account = |name, state| Account { id: ACCOUNT.into(), address: String::new(), name, state, new_groups: Invites::Link, temporary: false };
         Ok(vec![match &*self.inner.phase.lock().unwrap() {
             Phase::Opening => account(None, AccountState::Connecting),
             Phase::Shut(why) => account(None, AccountState::Attention(why.clone())),
@@ -405,6 +405,7 @@ impl<N: Node> Provider for Adapter<N> {
                 can: vec![],
                 inviters: None,
                 leaving: Leaving::Forgotten,
+                changing: vec![],
                 state,
                 security: if room.private() { "Private room, end-to-end encrypted" } else { "Public room, anyone can read it" }.into(),
                 unread: summary.unread,

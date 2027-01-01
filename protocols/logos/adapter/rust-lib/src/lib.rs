@@ -133,8 +133,20 @@ impl HurdlingCatsLogosModule for Logos {
         self.answer(SETTINGS, |a| a.start(&preset))
     }
 
-    fn set_name(&self, name: String) -> String {
-        self.answer(SETTINGS, |a| a.set_name(&name))
+    fn set_name(&self, account: String, name: String) -> String {
+        self.answer(SETTINGS, |a| a.set_name(&account, &name))
+    }
+
+    fn new_identity(&self, name: String, throwaway: bool) -> String {
+        self.answer(SETTINGS, |a| a.new_identity(&name, throwaway))
+    }
+
+    fn remove_identity(&self, address: String) -> String {
+        self.answer(SETTINGS, |a| a.remove_identity(&address))
+    }
+
+    fn hide(&self, on: bool) -> String {
+        self.answer(SETTINGS, |a| a.hide(on))
     }
 
     fn delete_ended(&self) -> String {

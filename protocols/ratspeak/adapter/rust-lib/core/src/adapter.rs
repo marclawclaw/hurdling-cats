@@ -632,6 +632,7 @@ impl Provider for Adapter {
             name: world.me.as_ref().map(|m| m.name.clone()).filter(|n| !n.is_empty()),
             state: self.inner.state(&world),
             new_groups: Invites::None,
+            temporary: false,
         }])
     }
 

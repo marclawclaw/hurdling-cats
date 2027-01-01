@@ -190,6 +190,7 @@ impl Session {
             name: self.people.lock().unwrap().name(&self.me.id),
             state,
             new_groups: Invites::None,
+            temporary: false,
         }
     }
 
@@ -228,6 +229,7 @@ impl Session {
                     can: vec![],
                     inviters: None,
                     leaving: Leaving::None,
+                    changing: vec![],
                     id,
                 })
             })

@@ -1,5 +1,5 @@
-//! The only thing the adapter writes to disk: no message text, names or keys. chat_module keeps the
-//! history itself.
+//! The only thing the adapter writes to disk: no message text, names or keys, and nothing of a temporary identity.
+//! chat_module keeps the history itself.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -11,6 +11,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub struct Saved {
     /// The network the person chose, once they have started the account here.
     pub preset: Option<String>,
+    /// Whether to send through the mix network or not at all.
+    #[serde(default)]
+    pub hide: bool,
     /// When the adapter first ran: what arrived before counts as read.
     pub since: u64,
     /// By conversation id, the time of the newest message seen.
@@ -36,7 +39,8 @@ impl File {
         (file, saved)
     }
 
-    pub fn write(&self, saved: &Saved) {
+    /// Answers whether it worked.
+    pub fn write(&self, saved: &Saved) -> bool {
         let new = self.0.with_extension("new");
         let written = (|| {
             std::fs::create_dir_all(self.0.parent().unwrap_or(Path::new(".")))?;
@@ -47,8 +51,9 @@ impl File {
             options.open(&new)?.write_all(&serde_json::to_vec(saved)?)?;
             std::fs::rename(&new, &self.0)
         })();
-        if let Err(e) = written {
+        if let Err(e) = &written {
             eprintln!("hurdling_cats_logos: cannot save state: {e}");
         }
+        written.is_ok()
     }
 }
