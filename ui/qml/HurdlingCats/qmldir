@@ -17,6 +17,7 @@ MessageMenus 1.0 MessageMenus.qml
 Composer 1.0 Composer.qml
 StatusLine 1.0 StatusLine.qml
 DetailsPanel 1.0 DetailsPanel.qml
+RenameGroup 1.0 RenameGroup.qml
 ThreadPanel 1.0 ThreadPanel.qml
 ThreadsPanel 1.0 ThreadsPanel.qml
 SettingsPage 1.0 SettingsPage.qml

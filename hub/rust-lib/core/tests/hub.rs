@@ -2,7 +2,7 @@ use hurdling_cats_hub::{AdapterEvent, Connector, Event, Hub, Key, Keyring, Pace}
 use hurdling_cats_interface::contract::*;
 use hurdling_cats_interface::hub::*;
 use hurdling_cats_interface::mock::{self, ACCOUNT, Config, Mock};
-use hurdling_cats_interface::{Body, Message, Sender, Window};
+use hurdling_cats_interface::{Body, Message, Window};
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -93,7 +93,7 @@ impl Provider for Module {
     fn threads(&self, account: &str, conversation: &str) -> Result<Vec<Message>> {
         self.mock()?.threads(account, conversation)
     }
-    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
+    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Member>> {
         self.mock()?.members(account, conversation)
     }
     fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window> {
@@ -120,6 +120,9 @@ impl Provider for Module {
     }
     fn leave(&self, account: &str, conversation: &str) -> Result<()> {
         self.mock()?.leave(account, conversation)
+    }
+    fn manage(&self, account: &str, conversation: &str, change: Change) -> Result<()> {
+        self.mock()?.manage(account, conversation, change)
     }
 }
 
@@ -335,6 +338,30 @@ fn groups_are_made_and_people_invited() {
     invite(&["@carol:mock", "@dave:mock"]).unwrap();
     assert_eq!(s.hub().members(&group).unwrap().len(), 3);
     assert_eq!(s.hub().create_group("other", ACCOUNT, "x").unwrap_err().code, Code::NotFound);
+}
+
+#[test]
+fn a_group_is_run_and_left_to_be_read() {
+    let s = Setup::connected();
+    let group = place(A, "group");
+    let listed = || s.hub().conversations().into_iter().find(|l| l.place == group).map(|l| l.conversation);
+    let admins = || s.hub().members(&group).unwrap().into_iter().filter(|m| m.role == Role::Admin).count();
+    assert_eq!(admins(), 1);
+    s.hub().manage(&group, Change::SetRole { address: "@bob:mock".into(), role: Role::Admin }).unwrap();
+    assert_eq!(admins(), 2);
+    s.hub().manage(&group, Change::SetInviters { who: Inviters::Admins }).unwrap();
+    s.hub().manage(&group, Change::Rename { name: "Cat keepers".into() }).unwrap();
+    eventually("the new rules", || listed().is_some_and(|c| c.name == "Cat keepers" && c.inviters == Some(Inviters::Admins)));
+    let other = s.hub().conversations().into_iter().find(|l| l.place == place(B, "group")).unwrap();
+    assert_eq!(other.conversation.name, "Cat herders");
+    assert_eq!(s.hub().manage(&place(A, "street"), Change::Rename { name: "x".into() }).unwrap_err().code, Code::NotPossible);
+
+    s.hub().leave(&group).unwrap();
+    eventually("ended", || listed().is_some_and(|c| matches!(c.state, ConversationState::Ended(_))));
+    assert!(!s.hub().window(&group, None, 5).unwrap().messages.is_empty());
+    assert_eq!(s.hub().act(&group, send("still there?")).unwrap_err().code, Code::NotPossible);
+    s.hub().leave(&group).unwrap();
+    eventually("deleted", || listed().is_none());
 }
 
 #[test]

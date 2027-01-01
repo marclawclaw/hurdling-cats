@@ -29,6 +29,7 @@
   app pause <s>                 let time pass, to show that something doesn't happen
   app note <text>               a line in the log
   app receive <chat> <text>     somebody writes in a chat of the mock, as if from the network
+  app expel <chat>              somebody removes us from a group of the mock
   app room <user> <name>        bob, carol, dave, erin or frank makes a Matrix room and invites alice, our account
   app join <user> <name>        until alice has invited them to a group of that name, and then they join it
   app say <user> <text>         they write in the last room made or joined with `app join`
@@ -572,12 +573,12 @@ def ffmpeg():
     return str(BUILDS / "ffmpeg-bin/bin/ffmpeg")
 
 
-def receive(run, chat, text):
+def control(run, method, *args):
     # The mock keeps its test controls to its settings app, so the call goes out from there.
     app = inspect(run, "findByProperty", property="adapter", value="hurdling_cats_mock_module").get("matches", [])
     if not app:
         raise Failed("Mock Settings has not been opened in this run")
-    call = f'logos.callModuleAsync("hurdling_cats_mock_module", "receive", ["main", {json.dumps(chat)}, "@alice:mock", {json.dumps(text)}], function (r) {{}}); 1'
+    call = f'logos.callModuleAsync("hurdling_cats_mock_module", {json.dumps(method)}, {json.dumps(args)}, function (r) {{}}); 1'
     inspect(run, "evaluate", objectId=app[0]["id"], expression=call)
 
 
@@ -1085,7 +1086,8 @@ def main():
         elif command == "shot": shot(run, *args)
         elif command == "note": pass
         elif command == "pause": time.sleep(float(args[0]))
-        elif command == "receive": receive(run, *args)
+        elif command == "receive": control(run, "receive", "main", args[0], "@alice:mock", args[1])
+        elif command == "expel": control(run, "expel", "main", *args)
         elif command == "restart": restart(run)
         elif command == "freeze": freeze(run, *args)
         elif command == "unreadable":

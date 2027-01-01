@@ -138,6 +138,7 @@ list, media, and any of it across module boundaries.
 | Read | `accounts`, `conversations`, `window(conversation, before, limit)`, `members`, `spaces`, `threads`. Fetching media waits for S3 |
 | Write | `act`: send, retry, edit, delete, react, start a thread, mark read or unread |
 | Start | `open_chat(address)`, `accept_invite`, `leave`, `create_group(name)`, `invite(conversation, addresses)`, `invite_link(conversation)`. A conversation says in `invites` which of the two it takes, if any, and an account in `new_groups` what a group it makes will take: addresses in Logos Chat and Matrix, a link in Freenet, when it is there |
+| Run a group | `manage(conversation, change)`: rename, who may invite, make or unmake an admin, remove somebody. What is possible now is in the `can` of the conversation and of each member, and a conversation says in `leaving` what `leave` does to it. So far the mock has all of it and Matrix all but reading a group after leaving it; the others offer none |
 | Events | `changed(conversation)`, `conversations_changed(account)`, `accounts_changed`. What needs attention is part of an account's state |
 
 - **Events carry no content.** The signer manager's source notes that the event plane is

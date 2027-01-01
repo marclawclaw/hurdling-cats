@@ -10,6 +10,7 @@
 //!   `accept_invite(place)`, `leave(place)`: as in the contract, with a `Place` as JSON for the account and conversation. `MarkUnread`
 //!   always works: what the protocol can't keep, the hub does
 //! - `open_chat(module, account, address)`, `create_group(module, account, name)`: `Place`
+//! - `manage(place, change)`: as in the contract, with a `Change` as JSON
 //! - `invite(place, addresses)`: as in the contract, with a JSON list of at least one address
 //! - `threads(place)`: as in the contract
 //! - `set_mark(place, mark)`: `null`. In a direct chat it marks the person: every chat with them on that

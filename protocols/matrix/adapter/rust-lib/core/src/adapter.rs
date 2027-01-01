@@ -598,7 +598,7 @@ impl Provider for Adapter {
         self.session(account)?.threads(conversation)
     }
 
-    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
+    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Member>> {
         self.session(account)?.members(conversation)
     }
 
@@ -632,6 +632,10 @@ impl Provider for Adapter {
 
     fn leave(&self, account: &str, conversation: &str) -> Result<()> {
         self.session(account)?.leave(conversation)
+    }
+
+    fn manage(&self, account: &str, conversation: &str, change: Change) -> Result<()> {
+        self.session(account)?.manage(conversation, change)
     }
 }
 

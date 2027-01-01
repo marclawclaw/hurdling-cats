@@ -5,10 +5,12 @@ use crate::contract::*;
 use crate::{Body, Can, Message, Older, Sent, Window, check};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub type Check = std::result::Result<(), String>;
 
+/// How long a change that the protocol took may need to show.
+const PATIENCE: Duration = Duration::from_secs(5);
 /// Stops a walk through history that never reaches its end.
 const MAX_PAGES: usize = 10_000;
 const SMALL_PAGE: u32 = 7;
@@ -27,6 +29,7 @@ pub fn reading(p: &dyn Provider) -> std::result::Result<(), Vec<String>> {
         names(p),
         threads(p),
         refused_groups(p),
+        managing(p),
     ])
 }
 
@@ -219,6 +222,8 @@ pub fn not_found(p: &dyn Provider) -> Check {
     expect_code(p.create_group(UNKNOWN, "conformance"), nf, "create_group on an unknown account")?;
     expect_code(p.invite(UNKNOWN, UNKNOWN, &[UNKNOWN.into()]), nf, "invite on an unknown account")?;
     expect_code(p.invite_link(UNKNOWN, UNKNOWN), nf, "invite_link on an unknown account")?;
+    let rename = || Change::Rename { name: "conformance".into() };
+    expect_code(p.manage(UNKNOWN, UNKNOWN, rename()), nf, "manage on an unknown account")?;
     for a in p.accounts().context("accounts")? {
         let a = a.id.as_str();
         expect_code(p.members(a, UNKNOWN), nf, "members of an unknown conversation")?;
@@ -229,6 +234,7 @@ pub fn not_found(p: &dyn Provider) -> Check {
         expect_code(p.invite_link(a, UNKNOWN), nf, "invite_link to an unknown conversation")?;
         expect_code(p.accept_invite(a, UNKNOWN), nf, "accept_invite of an unknown conversation")?;
         expect_code(p.leave(a, UNKNOWN), nf, "leave of an unknown conversation")?;
+        expect_code(p.manage(a, UNKNOWN, rename()), nf, "manage of an unknown conversation")?;
     }
     for (a, c) in everything(p)? {
         let at = format!("{a}/{}", c.id);
@@ -283,6 +289,64 @@ pub fn refused_groups(p: &dyn Provider) -> Check {
         ensure!(people().context(&what)? == before, "{what}: a bad address, yet somebody was invited");
     }
     Ok(())
+}
+
+/// Only a group we are in can be managed, and only as far as it is offered. Leaving is refused where that is said.
+pub fn managing(p: &dyn Provider) -> Check {
+    for (a, c) in everything(p)? {
+        let (a, at) = (a.as_str(), format!("{a}/{}", c.id));
+        let open = c.state == ConversationState::Joined && c.kind != Kind::Direct;
+        ensure!(open || c.can.is_empty(), "{at}: not a group we are in, yet it offers {:?}", c.can);
+        let members = p.members(a, &c.id).context(format_args!("members {at}"))?;
+        if let Some(m) = members.iter().find(|m| !m.can.is_empty() && (!open || m.me)) {
+            return Err(format!("{at}: offers {:?} with {}, which is ourselves or in no group we are in", m.can, m.address));
+        }
+        let refuse =
+            |change: Change| expect_code(p.manage(a, &c.id, change.clone()), Code::NotPossible, &format!("{at}: {change:?}, not offered"));
+        if c.can.contains(&GroupCan::Rename) {
+            expect_code(p.manage(a, &c.id, Change::Rename { name: " ".into() }), Code::Invalid, &format!("{at}: a blank name"))?;
+        } else {
+            refuse(Change::Rename { name: "conformance".into() })?;
+        }
+        if !c.can.contains(&GroupCan::SetInviters) {
+            refuse(Change::SetInviters { who: Inviters::Admins })?;
+        }
+        // A large group says no more than a few of its members do.
+        for m in members.iter().take(5) {
+            if !m.can.contains(&MemberCan::SetRole) {
+                refuse(Change::SetRole { address: m.address.clone(), role: other(m.role) })?;
+            }
+            if !m.can.contains(&MemberCan::Remove) {
+                refuse(Change::Remove { address: m.address.clone() })?;
+            }
+        }
+        if members.iter().any(|m| m.can.contains(&MemberCan::Remove)) {
+            let change = Change::Remove { address: UNKNOWN.into() };
+            expect_code(p.manage(a, &c.id, change), Code::NotFound, &format!("{at}: removing who isn't there"))?;
+        }
+        if c.leaving == Leaving::None && matches!(c.state, ConversationState::Joined | ConversationState::ReadOnly(_)) {
+            expect_code(p.leave(a, &c.id), Code::NotPossible, &format!("{at}: leave, which it doesn't offer"))?;
+        }
+    }
+    Ok(())
+}
+
+fn other(role: Role) -> Role {
+    if role == Role::Admin { Role::Member } else { Role::Admin }
+}
+
+/// Waits for what the protocol took to show.
+fn shows(what: &str, test: impl Fn() -> std::result::Result<bool, String>) -> Check {
+    let start = Instant::now();
+    while !test()? {
+        ensure!(start.elapsed() < PATIENCE, "{what}: it succeeded, and never showed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+fn listed(p: &dyn Provider, account: &str, conversation: &str) -> std::result::Result<Option<Conversation>, String> {
+    Ok(p.conversations(account).context("conversations")?.into_iter().find(|c| c.id == conversation))
 }
 
 fn unique() -> String {
@@ -410,8 +474,7 @@ pub fn group(p: &dyn Provider, account: &str) -> Check {
     let accounts = p.accounts().context("accounts")?;
     let Some(a) = accounts.iter().find(|a| a.id == account && a.new_groups != Invites::None) else { return Ok(()) };
     let id = p.create_group(account, "conformance").context("create_group, which the account offers")?;
-    let listed = p.conversations(account).context("conversations")?.into_iter().find(|c| c.id == id);
-    let c = listed.ok_or("create_group: the group is not listed")?;
+    let c = listed(p, account, &id)?.ok_or("create_group: the group is not listed")?;
     ensure!(c.kind == Kind::Group && c.state == ConversationState::Joined, "create_group: made {:?}, {:?}", c.kind, c.state);
     ensure!(c.invites == a.new_groups, "create_group: the account says {:?}, the group {:?}", a.new_groups, c.invites);
     let members = p.members(account, &id).context("members of a new group")?;
@@ -423,7 +486,55 @@ pub fn group(p: &dyn Provider, account: &str) -> Check {
         ensure!(!one.link.is_empty() && !one.note.is_empty(), "invite_link: no link, or no note");
         ensure!(one.link != two.link, "invite_link: the same link twice");
     }
-    p.leave(account, &id).context("leave the new group")
+    if c.can.contains(&GroupCan::Rename) {
+        // Twice, as after no answer.
+        for _ in 0..2 {
+            p.manage(account, &id, Change::Rename { name: "conformance, renamed".into() }).context("rename, which the group offers")?;
+        }
+        shows("rename", || Ok(listed(p, account, &id)?.is_some_and(|c| c.name == "conformance, renamed")))?;
+    }
+    if c.can.contains(&GroupCan::SetInviters) {
+        for who in [Inviters::Admins, Inviters::Everyone] {
+            p.manage(account, &id, Change::SetInviters { who }).context("set who may invite, which the group offers")?;
+            shows("who may invite", || Ok(listed(p, account, &id)?.is_some_and(|c| c.inviters == Some(who))))?;
+        }
+    }
+    leave(p, account, &id)
+}
+
+/// Leaves a group as it says it would be left, and nothing stays of it here.
+fn leave(p: &dyn Provider, account: &str, id: &str) -> Check {
+    let leaving = listed(p, account, id)?.ok_or("leave: the group is gone already")?.leaving;
+    p.leave(account, id).context("leave the new group")?;
+    if leaving == Leaving::Kept {
+        let ended = || Ok(listed(p, account, id)?.is_some_and(|c| matches!(c.state, ConversationState::Ended(_))));
+        shows("leave, which keeps the group to be read", ended)?;
+        newest(p, account, id)?;
+        expect_code(p.act(account, id, say("conformance: left", None)), Code::NotPossible, "send to a group that we left")?;
+        p.leave(account, id).context("delete the group that we left")?;
+    }
+    shows("leave", || Ok(listed(p, account, id)?.is_none()))
+}
+
+/// In a new group, gives somebody the admin role, takes it away and puts them out, as far as it is offered. They are invited, so
+/// it isn't part of `sending`. `person` is an address that `invite` takes.
+pub fn members_managed(p: &dyn Provider, account: &str, person: &str) -> Check {
+    let id = p.create_group(account, "conformance").context("create_group")?;
+    p.invite(account, &id, &[person.into()]).context("invite")?;
+    let them = || p.members(account, &id).context("members").map(|all| all.into_iter().find(|m| m.address == person));
+    shows("invite", || Ok(them()?.is_some()))?;
+    for role in [Role::Admin, Role::Member] {
+        if them()?.is_some_and(|m| m.role != role && m.can.contains(&MemberCan::SetRole)) {
+            let change = Change::SetRole { address: person.into(), role };
+            p.manage(account, &id, change).context("set a role, which the member offers")?;
+            shows("a role", || Ok(them()?.is_some_and(|m| m.role == role)))?;
+        }
+    }
+    if them()?.is_some_and(|m| m.can.contains(&MemberCan::Remove)) {
+        p.manage(account, &id, Change::Remove { address: person.into() }).context("remove, which the member offers")?;
+        shows("remove", || Ok(them()?.is_none()))?;
+    }
+    leave(p, account, &id)
 }
 
 /// Adds our reaction and takes it away again.

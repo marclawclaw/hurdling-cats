@@ -17,6 +17,23 @@ fn shapes() {
     v(to_value(Invites::Addresses).unwrap(), json!("addresses"));
     v(to_value(Action::MarkUnread { on: true }).unwrap(), json!({"type": "mark_unread", "on": true}));
     v(to_value(Action::Delete { key: "k".into() }).unwrap(), json!({"type": "delete", "key": "k"}));
+    let admin = Change::SetRole { address: "@a".into(), role: Role::Admin };
+    v(to_value(admin).unwrap(), json!({"type": "set_role", "address": "@a", "role": "admin"}));
+    v(to_value(Change::SetInviters { who: Inviters::Everyone }).unwrap(), json!({"type": "set_inviters", "who": "everyone"}));
+    v(to_value(MemberCan::SetRole).unwrap(), json!("set_role"));
+    v(to_value(Leaving::Kept).unwrap(), json!("kept"));
+}
+
+#[test]
+fn an_adapter_from_before_groups_could_be_run_is_still_understood() {
+    let members = read::<Vec<Member>>(r#"{"ok":[{"address":"@a","name":"Ann","me":false}]}"#).unwrap();
+    assert_eq!(members, [Sender { address: "@a".into(), name: Some("Ann".into()), me: false }.into()]);
+    let c: Conversation = read(
+        r#"{"ok":{"id":"g","name":"Cats","kind":"group","peer":null,"state":{"type":"joined"},"security":"","unread":0,"mentions":0,
+            "unread_threads":0,"marked_unread":false,"activity_ms":1,"preview":null,"invites":"none"}}"#,
+    )
+    .unwrap();
+    assert_eq!((c.can, c.inviters, c.leaving), (vec![], None, Leaving::Gone));
 }
 
 #[test]

@@ -35,6 +35,8 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
   a file next to them, which protects little, and the settings app says so.
 - Verify it with your recovery key, or by comparing emoji with another of your devices. Until then, old
   encrypted messages stay unreadable. Emoji verification hasn't been tried with Element yet.
+- In a group, "Admin" is whoever may change what others may do. Matrix knows levels between that and nothing, such as
+  moderators: they count as members here. In many groups nobody can remove another admin or take that role back.
 - Reading a chat sends read receipts, unless you make them private in Matrix Settings.
 - Images and files show as their name only. One account at a time.
 - What you have written and not sent is kept on this computer too, encrypted in the same way. Settings > Chats says where its key is.

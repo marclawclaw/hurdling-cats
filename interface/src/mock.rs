@@ -1,8 +1,8 @@
 //! An in-memory `Provider` with a few seeded conversations, and controls that make it misbehave.
 //!
 //! One account, `ACCOUNT`. The conversations are `direct` (every `Sent`), `group` (more history
-//! than one window, every `Body`), `invite`, `archive` (read-only, older history gone), `ended`, `street`
-//! (invites with links), and in the space `club` the channels `general` (a thread, a mention), `kittens`
+//! than one window, every `Body`, and we run it), `invite`, `archive` (read-only, older history gone), `ended`,
+//! `street` (invites with links, and somebody else runs it), and in the space `club` the channels `general` (a thread, a mention), `kittens`
 //! and `lobby` (not joined).
 
 use crate::contract::*;
@@ -77,6 +77,10 @@ struct Conv {
     created_ms: u64,
     /// Everyone but us, as (address, name).
     others: Vec<(String, Option<String>)>,
+    /// Our own role, and who else is an admin.
+    role: Role,
+    admins: Vec<String>,
+    inviters: Inviters,
     rows: Vec<Row>,
     unread: u32,
     mentions: u32,
@@ -147,6 +151,22 @@ impl Mock {
         let events = if s.held.len() >= count || count < 2 { s.deliver() } else { Vec::new() };
         drop(s);
         self.emit(&events);
+    }
+
+    /// Somebody puts us out of a group.
+    pub fn expel(&self, account: &str, conversation: &str) -> Result<()> {
+        let mut s = self.state();
+        let at = s.index(account, conversation)?;
+        let c = &s.conversations[at];
+        if c.kind != Kind::Group || c.state != ConversationState::Joined {
+            return Err(not_possible());
+        }
+        let by = c.others.first().cloned();
+        s.end(at, by, "removed you", "You were removed from this group.");
+        let events = s.changed(conversation);
+        drop(s);
+        self.emit(&events);
+        Ok(())
     }
 
     /// The next `Send` or `Retry` leaves its message `Failed { retry }`.
@@ -292,14 +312,80 @@ impl State {
     }
 
     fn invites(&self, c: &Conv) -> Invites {
-        let ours = c.kind == Kind::Group && c.state == ConversationState::Joined && c.parent.is_none();
-        if !ours {
+        let may = c.role == Role::Admin || c.inviters == Inviters::Everyone;
+        if !c.in_group() || !may {
             Invites::None
         } else if c.invites_by_link {
             Invites::Link
         } else {
             self.config.invites
         }
+    }
+
+    /// Something that somebody did shows among the messages.
+    fn notice(&mut self, at: usize, by: Option<(String, Option<String>)>, did: &str) {
+        let who = by.as_ref().map_or("You", |(address, name)| name.as_deref().unwrap_or(address));
+        let row = self.row(by.clone(), Body::Notice(format!("{who} {did}")));
+        self.conversations[at].rows.push(row);
+    }
+
+    /// It stays to be read, and so do its threads.
+    fn end(&mut self, at: usize, by: Option<(String, Option<String>)>, did: &str, why: &str) {
+        self.notice(at, by, did);
+        let id = self.conversations[at].id.clone();
+        for c in self.conversations.iter_mut().filter(|c| c.id == id || c.parent.as_ref().is_some_and(|(p, _)| *p == id)) {
+            c.state = ConversationState::Ended(why.into());
+            self.held.retain(|(held, _)| *held != c.id);
+        }
+    }
+
+    fn manage(&mut self, at: usize, change: Change) -> Result<()> {
+        let c = &self.conversations[at];
+        if !c.ours() {
+            return Err(not_possible());
+        }
+        if let Change::SetRole { address, .. } | Change::Remove { address } = &change {
+            if *address == self.config.address {
+                return Err(not_possible());
+            }
+            if !c.others.iter().any(|(a, _)| a == address) {
+                return Err(not_found("member"));
+            }
+        }
+        let called = |address: &str| {
+            let name = c.others.iter().find(|(a, _)| a == address).and_then(|(_, name)| name.clone());
+            name.unwrap_or_else(|| address.to_owned())
+        };
+        let (did, new) = match &change {
+            Change::Rename { name } if name.trim().is_empty() => return Err(Error::new(Code::Invalid, "a group needs a name")),
+            Change::Rename { name } => (format!("renamed this group to {}", name.trim()), c.name != name.trim()),
+            Change::SetInviters { who: Inviters::Everyone } => ("let everyone invite people".into(), c.inviters != Inviters::Everyone),
+            Change::SetInviters { who: Inviters::Admins } => ("let only admins invite people".into(), c.inviters != Inviters::Admins),
+            Change::SetRole { address, role } => {
+                let did = if *role == Role::Admin { "made {} an admin" } else { "took the admin role from {}" };
+                (did.replace("{}", &called(address)), c.role_of(address) != *role)
+            }
+            Change::Remove { address } => (format!("removed {}", called(address)), true),
+        };
+        let c = &mut self.conversations[at];
+        match change {
+            Change::Rename { name } => c.name = name.trim().into(),
+            Change::SetInviters { who } => c.inviters = who,
+            Change::SetRole { address, role } => {
+                c.admins.retain(|a| *a != address);
+                if role == Role::Admin {
+                    c.admins.push(address);
+                }
+            }
+            Change::Remove { address } => {
+                c.admins.retain(|a| *a != address);
+                c.others.retain(|(a, _)| *a != address);
+            }
+        }
+        if new {
+            self.notice(at, None, &did);
+        }
+        Ok(())
     }
 
     /// Where a new send ends up, using up `fail_next`.
@@ -394,6 +480,22 @@ impl State {
     }
 }
 
+impl Conv {
+    /// A group that we are in, and not a thread of one.
+    fn in_group(&self) -> bool {
+        self.kind == Kind::Group && self.state == ConversationState::Joined && self.parent.is_none()
+    }
+
+    /// One that we run.
+    fn ours(&self) -> bool {
+        self.in_group() && self.role == Role::Admin
+    }
+
+    fn role_of(&self, address: &str) -> Role {
+        if self.admins.iter().any(|a| a == address) { Role::Admin } else { Role::Member }
+    }
+}
+
 fn can(c: &Conv, r: &Row) -> Vec<Can> {
     if c.state != ConversationState::Joined || matches!(r.body, Body::Deleted | Body::Notice(_)) {
         return Vec::new();
@@ -484,6 +586,9 @@ impl Provider for Mock {
                 activity_ms: c.rows.last().map_or(c.created_ms, |r| r.timestamp_ms),
                 preview: c.rows.last().map(|r| preview(&r.body)),
                 invites: s.invites(c),
+                can: if c.ours() { vec![GroupCan::Rename, GroupCan::SetInviters] } else { Vec::new() },
+                inviters: (c.kind == Kind::Group).then_some(c.inviters),
+                leaving: if c.kind == Kind::Group { Leaving::Kept } else { Leaving::Gone },
             })
             .collect())
     }
@@ -508,11 +613,21 @@ impl Provider for Mock {
         Ok(all)
     }
 
-    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Sender>> {
+    fn members(&self, account: &str, conversation: &str) -> Result<Vec<Member>> {
         let s = self.answer();
         let c = s.conv(account, conversation)?;
-        let me = (!matches!(c.state, ConversationState::Invited | ConversationState::Joinable)).then(|| s.sender(&None));
-        Ok(me.into_iter().chain(c.others.iter().map(|o| s.sender(&Some(o.clone())))).collect())
+        let out = match c.state {
+            ConversationState::Invited | ConversationState::Joinable => true,
+            ConversationState::Ended(_) => c.kind == Kind::Group,
+            _ => false,
+        };
+        let me = (!out).then(|| Member { role: c.role, ..s.sender(&None).into() });
+        let other = |o: &(String, Option<String>)| Member {
+            role: c.role_of(&o.0),
+            can: if c.ours() { vec![MemberCan::SetRole, MemberCan::Remove] } else { Vec::new() },
+            ..s.sender(&Some(o.clone())).into()
+        };
+        Ok(me.into_iter().chain(c.others.iter().map(other)).collect())
     }
 
     fn window(&self, account: &str, conversation: &str, before: Option<&str>, limit: u32) -> Result<Window> {
@@ -585,7 +700,7 @@ impl Provider for Mock {
         }
         s.next_key += 1;
         let id = format!("group{}", s.next_key);
-        s.conversations.push(conv(&id, name, Kind::Group, ConversationState::Joined, Vec::new()));
+        s.conversations.push(Conv { role: Role::Admin, ..conv(&id, name, Kind::Group, ConversationState::Joined, Vec::new()) });
         drop(s);
         self.emit(&[list_changed()]);
         Ok(id)
@@ -641,10 +756,27 @@ impl Provider for Mock {
     fn leave(&self, account: &str, conversation: &str) -> Result<()> {
         let mut s = self.answer();
         let at = s.index(account, conversation)?;
-        s.conversations.remove(at);
-        s.conversations.retain(|c| c.parent.as_ref().is_none_or(|(p, _)| p != conversation));
+        let c = &s.conversations[at];
+        let events = if c.kind == Kind::Group && matches!(c.state, ConversationState::Joined | ConversationState::ReadOnly(_)) {
+            s.end(at, None, "left", "You left this group.");
+            s.changed(conversation)
+        } else {
+            s.conversations.remove(at);
+            s.conversations.retain(|c| c.parent.as_ref().is_none_or(|(p, _)| p != conversation));
+            vec![list_changed()]
+        };
         drop(s);
-        self.emit(&[list_changed()]);
+        self.emit(&events);
+        Ok(())
+    }
+
+    fn manage(&self, account: &str, conversation: &str, change: Change) -> Result<()> {
+        let mut s = self.answer();
+        let at = s.index(account, conversation)?;
+        s.manage(at, change)?;
+        let events = s.changed(conversation);
+        drop(s);
+        self.emit(&events);
         Ok(())
     }
 }
@@ -658,6 +790,9 @@ fn conv(id: &str, name: &str, kind: Kind, state: ConversationState, others: Vec<
         security: "Not encrypted (mock)",
         created_ms: now_ms(),
         others,
+        role: Role::Member,
+        admins: Vec::new(),
+        inviters: Inviters::Everyone,
         rows: Vec::new(),
         unread: 0,
         mentions: 0,
@@ -720,6 +855,7 @@ fn seed(config: Config) -> State {
     direct.mentions = 1;
 
     let mut group = conv("group", "Cat herders", Kind::Group, ConversationState::Joined, vec![alice.clone(), bob.clone()]);
+    group.role = Role::Admin;
     for n in 1..=450 {
         let from = [Some(&alice), Some(&bob), None][n % 3];
         group.rows.push(row(&mut s, from, Body::text(format!("Message {n}"))));
@@ -735,7 +871,8 @@ fn seed(config: Config) -> State {
         group.rows.push(row(&mut s, Some(&bob), body));
     }
 
-    let invite = conv("invite", "Book club", Kind::Group, ConversationState::Invited, vec![bob.clone()]);
+    let mut invite = conv("invite", "Book club", Kind::Group, ConversationState::Invited, vec![bob.clone()]);
+    invite.admins.push(bob.0.clone());
 
     let why = ConversationState::ReadOnly("this room was closed".into());
     let mut archive = conv("archive", "Old room", Kind::Group, why, vec![alice.clone()]);
@@ -765,6 +902,7 @@ fn seed(config: Config) -> State {
     let mut street = conv("street", "Street party", Kind::Group, ConversationState::Joined, vec![bob.clone()]);
     street.rows.push(row(&mut s, Some(&bob), Body::text("Who else is coming?")));
     street.invites_by_link = true;
+    street.admins.push(bob.0.clone());
 
     s.conversations = vec![direct, group, invite, archive, ended, general, feeding, kittens, lobby, street];
     s
