@@ -15,6 +15,8 @@ Item {
     property int retryDelay: 2000
     property int launchWait: 12000
     property int showWait: 4000
+    // How long an account has to be gone before what was written in its chats is forgotten.
+    property int forgetAfter: 10000
     // The list is read at most this often, however many events arrive.
     property int listPause: 300
     // Whether this app is the one Basecamp shows. The view keeps it current.
@@ -196,8 +198,11 @@ Item {
         gone.forEach(function (start) {
             if (selectedKey.indexOf(start) === 0)
                 open(null)
-            _forget(function (k) { return k.indexOf(start) === 0 })
         })
+        if (gone.length) {
+            forgetGone.accounts = forgetGone.accounts.concat(gone)
+            forgetGone.restart()
+        }
         _reindex()
         _stepReconnect()
     }
@@ -444,6 +449,27 @@ Item {
         })
         _outboxTouched()
         keep()
+    }
+
+    // What was written in the chats of accounts that are gone, as starts of their keys. Later, and only if they still are: an
+    // adapter that restarted too quickly to be noticed has no accounts for a moment either.
+    Timer {
+        id: forgetGone
+        property var accounts: []
+        interval: store.forgetAfter
+        onTriggered: {
+            var back = accounts
+            accounts = []
+            store.adapters.forEach(function (a) {
+                if (a.state !== "running")
+                    return
+                var here = a.accounts.map(function (x) { return JSON.stringify([a.module, x.id]).slice(0, -1) + "," })
+                var left = back.filter(function (start) {
+                    return start.indexOf(JSON.stringify([a.module]).slice(0, -1) + ",") === 0 && here.indexOf(start) < 0
+                })
+                store._forget(function (k) { return left.some(function (start) { return k.indexOf(start) === 0 }) })
+            })
+        }
     }
 
     // The last words before quitting, if the hub still gets them.

@@ -208,7 +208,7 @@ file beside it if there is no keyring. What was typed over a sent message isn't 
 - A message that was on its way says "Closed while sending. It may or may not have been sent." Each one has the warning that sending again may repeat it, because
   adapters forget what they have sent when they stop.
 - If the message that it answers can't be found any more, it says so, and "Send again" sends it without the quote.
-- What is sent, discarded or emptied is removed at once. So is what belongs to a chat that was left or to an account that was signed out. What belongs to an account that
+- What is sent, discarded or emptied is removed at once. So is what belongs to a chat that was left or to an account that was signed out, ten seconds later. What belongs to an account that
   isn't running, or whose protocol was disconnected, stays.
 - If nothing can be kept, such as with a locked keyring, everything else works, and sending waits for nothing. Settings > Chats says so.
 

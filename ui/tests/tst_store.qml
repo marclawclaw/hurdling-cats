@@ -10,7 +10,7 @@ TestCase {
     property var store
 
     Component { id: bridges; FakeBridge {} }
-    Component { id: stores; Store { retryDelay: 20; launchWait: 100; showWait: 100; listPause: 0 } }
+    Component { id: stores; Store { retryDelay: 20; launchWait: 100; showWait: 100; listPause: 0; forgetAfter: 50 } }
 
     function init() {
         bridge = createTemporaryObject(bridges, this)
@@ -749,10 +749,15 @@ TestCase {
         adapterSays("running", 0)
         adapterSays("running", 1)
         compare(kept().outbox.length, 1, "only not running")
+        // An adapter that restarted unnoticed has no accounts for a moment.
         adapterSays("running", 0)
+        adapterSays("running", 1)
+        wait(80)
+        compare(kept().outbox.length, 1, "it came back")
+        adapterSays("running", 0)
+        tryVerify(() => unsent(0).length === 0)
         compare(Object.values(kept().drafts).map(d => d.text), ["for y"])
         compare(kept().outbox, [])
-        compare(unsent(0), [])
     }
 
     function test_what_was_written_goes_with_the_chat() {
