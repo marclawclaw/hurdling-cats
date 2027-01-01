@@ -2,7 +2,8 @@
 """Measures how an image split over Logos Chat messages gets across: pieces lost, the time it takes, and how many
 pieces really went through the mixnet.
 
-  measure.py                 on the public network logos.test
+  measure.py                 on the public network logos.dev
+  measure.py --network logos.test     there, each sender needs an RLN membership, which this doesn't get: it may not send
   measure.py --local         on a network of this computer alone, to try the script; says nothing of the real one
   measure.py --images 5 --kb 40 --chars 1300 --gap 0 --wait 120
 
@@ -11,7 +12,7 @@ the version that Hurdling Cats uses, without Basecamp and without Hurdling Cats.
 as many messages as the images have pieces. A piece is as large as fits the mixnet, which is measured first. Everything is in a directory in /tmp, which is deleted at the end, and no
 Basecamp, account or chat on this computer is touched. The result is printed, and kept in target/logos-images/.
 
-With logos.test, this computer's IP address shows to the nodes of that network, as with any use of Logos Chat there,
+With a public network, this computer's IP address shows to the nodes of that network, as with any use of Logos Chat there,
 and the two accounts stay in Logos' public contact registry. Needs Linux, Nix with flakes, and the internet.
 """
 import argparse, base64, datetime, json, math, os, re, secrets, shutil, signal, socket, statistics, subprocess, sys, tempfile, threading, time
@@ -99,7 +100,7 @@ class Person(Daemon):
         return self.call("chat_module", method, *args)
 
     def connect(self):
-        self.chat("init", "json:" + json.dumps({"delivery_preset": "logos.test"}))
+        self.chat("init", "json:" + json.dumps({"delivery_preset": "logos.dev"}))
         until("not online", lambda: self.chat("status")["delivery_state"] == "online", 180)
         self.address = self.chat("get_address")
 
@@ -209,7 +210,7 @@ def routes(person, since):
 
 
 def measure(options, root, report):
-    config, env = local_network(root) if options.local else ({"mode": "Core", "preset": "logos.test", "messagingOverrides": {}}, {})
+    config, env = local_network(root) if options.local else ({"mode": "Core", "preset": options.network, "messagingOverrides": {}}, {})
     alice, bob = Person(root, "alice", config, env), Person(root, "bob", config, env)
     for person in (alice, bob):
         person.connect()
@@ -268,6 +269,7 @@ def measure(options, root, report):
 def main():
     parse = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parse.add_argument("--local", action="store_true")
+    parse.add_argument("--network", choices=("logos.dev", "logos.test"), default="logos.dev")
     parse.add_argument("--images", type=int, default=5)
     parse.add_argument("--kb", type=int, default=40, help="the size of an image")
     parse.add_argument("--chars", type=int, help="bytes in a piece; if not given, 50 less than what fits the mixnet")
@@ -276,7 +278,7 @@ def main():
     parse.add_argument("--settle", type=int, default=20, help="seconds for the nodes to find each other first")
     parse.add_argument("--keep", action="store_true", help="keep the directory in /tmp, with all logs")
     options = parse.parse_args()
-    report = {"at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "network": "local" if options.local else "logos.test",
+    report = {"at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "network": "local" if options.local else options.network,
               "options": vars(options), "images": []}
     root = Path(tempfile.mkdtemp(prefix="hc-measure-"))
     (root / "tmp").mkdir()
