@@ -1640,7 +1640,10 @@ impl Inner {
         let what = {
             let s = self.lock();
             let shot = ids.first().and_then(|id| Some(s.sessions.get(&session)?.shot(id)?.1));
-            shot.map(|shot| shot.pieces.picture().map_or("picture", Picture::called))
+            shot.map(|shot| {
+                let unknown = if shot.pieces.kind == Sort::Image { "picture" } else { "file" };
+                shot.pieces.picture().map_or(unknown, Picture::called)
+            })
         };
         let instead = if what.is_some() { INSTEAD_PICTURE } else { INSTEAD };
         let result = ids.iter().try_for_each(|id| {
