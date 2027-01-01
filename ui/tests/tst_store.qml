@@ -458,6 +458,15 @@ TestCase {
         compare(unsent(0).filter(e => e.state === "failed"), [])
     }
 
+    function test_messages_come_back_in_the_order_they_were_written() {
+        store.open(place(0))
+        bridge.hold = true
+        for (const text of ["one", "two", "three"])
+            store.send(store.main, text, null)
+        restart()
+        compare(unsent(0).map(e => e.text), ["one", "two", "three"])
+    }
+
     function test_a_message_under_way_when_the_app_closed_says_so() {
         store.open(place(0))
         bridge.hold = true

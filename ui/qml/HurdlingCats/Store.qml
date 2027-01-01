@@ -358,7 +358,8 @@ Item {
             var was = Logic.fromKept(_kept)
             // What was typed meanwhile wins.
             drafts = Object.assign(was.drafts, drafts)
-            was.outbox.forEach(function (e) {
+            // The last first, as each goes before what is there.
+            was.outbox.reverse().forEach(function (e) {
                 var k = Logic.key(e.place)
                 // Never sent by itself: the adapter has forgotten the request, as `mayDuplicate` sees by the epoch.
                 outbox[k] = [Object.assign(e, { state: "failed", attempts: 0, due: 0, key: null, epoch: -1,
