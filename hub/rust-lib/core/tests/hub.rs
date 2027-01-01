@@ -1,4 +1,4 @@
-use hurdling_cats_hub::{AdapterEvent, Connector, Event, Hub, Pace};
+use hurdling_cats_hub::{AdapterEvent, Connector, Event, Hub, Key, Keyring, Pace};
 use hurdling_cats_interface::contract::*;
 use hurdling_cats_interface::hub::*;
 use hurdling_cats_interface::mock::{self, ACCOUNT, Config, Mock};
@@ -154,6 +154,18 @@ impl Connector for Modules {
     }
 }
 
+/// So that no test asks the keyring of whoever runs it.
+struct NoKeyring;
+
+impl Keyring for NoKeyring {
+    fn keep(&self, _: &str, _: &Key) -> std::result::Result<bool, String> {
+        Ok(false)
+    }
+    fn find(&self, _: &str) -> std::result::Result<Option<Vec<u8>>, String> {
+        Err("none here".into())
+    }
+}
+
 struct Setup {
     a: Arc<Module>,
     b: Arc<Module>,
@@ -186,7 +198,7 @@ impl Setup {
         let events = self.events.clone();
         let pace = Pace { retry: Duration::from_millis(50), check: Duration::from_millis(300) };
         let emit = Box::new(move |e| events.lock().unwrap().push(e));
-        self.hub = Some(Hub::start(&self.dir, Box::new(modules), pace, emit));
+        self.hub = Some(Hub::start(&self.dir, Box::new(modules), Box::new(NoKeyring), pace, emit));
     }
 
     fn hub(&self) -> &Hub {
@@ -362,9 +374,11 @@ fn nothing_people_wrote_is_saved() {
     eventually("listed", || s.preview(&place(A, "direct")).as_deref() == Some("a secret"));
     s.hub().set_mark(&place(A, "group"), Mark { pinned: true, ..Mark::default() }).unwrap();
     s.hub().set_mark(&place(B, "direct"), Mark { pinned: true, ..Mark::default() }).unwrap();
-    let files: Vec<_> = std::fs::read_dir(&s.dir).unwrap().map(|f| f.unwrap().path()).collect();
-    assert_eq!(files, [s.dir.join("hub.json")]);
-    let saved = std::fs::read_to_string(&files[0]).unwrap();
+    // Beside it is only what the UI keeps, encrypted: see tests/kept.rs.
+    let known = ["hub.json", "kept", "kept.key", "kept.new", "kept.key.new"];
+    let mut files = std::fs::read_dir(&s.dir).unwrap().map(|f| f.unwrap().file_name());
+    assert!(files.all(|f| known.iter().any(|k| f == **k)));
+    let saved = std::fs::read_to_string(s.dir.join("hub.json")).unwrap();
     for text in ["a secret", "Cat herders", "Lunch?", "Alice"] {
         assert!(!saved.contains(text), "{text} is in {saved}");
     }

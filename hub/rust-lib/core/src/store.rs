@@ -1,4 +1,4 @@
-//! What survives a restart: the connected adapters and the marks. Never a message or a preview.
+//! What survives a restart: the connected adapters and the marks. Never a message or a preview. Unsent messages are in `kept`.
 
 use hurdling_cats_interface::contract::{Code, Error, Info, Result};
 use hurdling_cats_interface::hub::{Mark, Place};
@@ -73,11 +73,17 @@ impl Store {
     }
 
     fn write(&self, saved: &Saved) -> std::io::Result<()> {
-        let new = self.0.with_extension("json.new");
-        let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&new)?;
-        file.write_all(&serde_json::to_vec(saved)?)?;
-        file.sync_all()?;
-        fs::rename(&new, &self.0)?;
-        File::open(self.0.parent().unwrap_or(Path::new(".")))?.sync_all()
+        write(&self.0, &serde_json::to_vec(saved)?)
     }
+}
+
+/// Written whole or not at all, and readable by this user only.
+pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut new = path.as_os_str().to_owned();
+    new.push(".new");
+    let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&new)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(&new, path)?;
+    File::open(path.parent().unwrap_or(Path::new(".")))?.sync_all()
 }
