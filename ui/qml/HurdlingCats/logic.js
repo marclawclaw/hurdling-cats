@@ -346,6 +346,44 @@ function counts(listed, inSpaces) {
            || !inSpaces && (isInvited(listed) || c.unread > 0 && c.kind !== "channel")
 }
 
+// --- notifications of the desktop ---
+
+// What the setting offers, from least to most told.
+var ALERTS = [
+    { is: "off", label: "Off", note: "" },
+    { is: "bare", label: "No details", note: "They say that something is new, not who wrote" },
+    { is: "name", label: "Who wrote", note: "They name the chat, and never show what was written" },
+    { is: "text", label: "Who and what", note: "Whoever sees your screen can read the newest message, perhaps also while it is locked" }
+]
+
+// How many new things in a chat the person is told of: none where it is muted, and in a channel only what is for them.
+function calling(x, listed) {
+    var c = listed.conversation
+    var spaces = x.spacesOf[key(listed.place)]
+    if (listed.mark.muted || isJoinable(listed) || c.kind === "channel" && spaces && spaces.every(function (s) { return s.mark.muted }))
+        return 0
+    return isInvited(listed) ? 1 : c.kind === "channel" ? c.mentions : Math.max(c.unread, c.mentions)
+}
+
+// {title, text} of the notification for `n` new things.
+function alert(listed, n, level) {
+    var c = listed.conversation
+    var what = isInvited(listed) ? "Invitation"
+             : c.kind === "channel" || c.kind === "group" && c.mentions >= n ? plural(n, "mention", "mentions")
+             : n === 1 ? "New message" : count(n) + " new messages"
+    if (level === "bare")
+        return { title: "Hurdling Cats", text: isInvited(listed) ? what : "New message" }
+    var said = level === "text" && !isInvited(listed) ? clean(c.preview).slice(0, 300) : ""
+    return { title: title(listed).slice(0, 100), text: said || what }
+}
+
+// How many chats the number on the icon is about.
+function waiting(x) {
+    return x.conversations.filter(function (l) {
+        return calling(x, l) > 0 || l.conversation.marked_unread && !l.mark.muted
+    }).length
+}
+
 // An ended chat that another one stands for: a live chat with the same person, or a later ended one.
 // Answers a map from the key of each to true.
 function replaced(list) {

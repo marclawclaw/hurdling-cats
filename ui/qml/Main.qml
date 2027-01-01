@@ -154,6 +154,7 @@ Rectangle {
         onLinkOpened: function (link) { root.takeLink(link) }
         onAdaptersChanged: Qt.callLater(root.followLink)
         onWriting: Qt.callLater(conversation.focusComposer)
+        onCalled: root.closeSettings()
         onSelectedKeyChanged: shell.detailOpen = !!selected
         onPanelChanged: {
             side.panelOpen = panel !== ""
@@ -169,7 +170,8 @@ Rectangle {
         running: true
         onTriggered: {
             var w = root.Window.window
-            store.shown = !!w && root.visible && Logic.onScreen(root.mapToGlobal(0, 0), w, root)
+            // Basecamp still calls itself active after its window was closed into the tray.
+            store.shown = !!w && w.visibility !== Window.Hidden && root.visible && Logic.onScreen(root.mapToGlobal(0, 0), w, root)
             if (store.shown && Qt.application.state === Qt.ApplicationActive)
                 store.seen(Date.now())
             else

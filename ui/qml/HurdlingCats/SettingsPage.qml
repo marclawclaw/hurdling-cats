@@ -279,6 +279,24 @@ ColumnLayout {
                         }
                     }
                     LogosListRow {
+                        id: alertsRow
+                        objectName: "alertsRow"
+                        readonly property int level: Logic.ALERTS.findIndex(function (a) { return a.is === root.store.ui.alerts })
+                        Layout.fillWidth: true
+                        title: "Notifications"
+                        subtitle: root.store.ui.alerts === "off" ? "You aren't told of new messages while you do something else"
+                                : root.store.alerts.why !== "" ? "None arrive: " + root.store.alerts.why
+                                : Logic.ALERTS[Math.max(0, level)].note
+                        subtitleWraps: true
+                        accessory: LogosComboBox {
+                            objectName: "alerts"
+                            implicitWidth: 180
+                            model: Logic.ALERTS.map(function (a) { return a.label })
+                            currentIndex: alertsRow.level
+                            onActivated: function (index) { root.store.setUi({ alerts: Logic.ALERTS[index].is }) }
+                        }
+                    }
+                    LogosListRow {
                         objectName: "keptRow"
                         Layout.fillWidth: true
                         title: "Drafts and unsent messages"

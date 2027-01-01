@@ -14,6 +14,7 @@ void HurdlingCatsUiBackend::onContextReady()
     hub.onAdapters_changed([this]() { emit happened(QStringLiteral("adapters_changed"), QString()); });
     hub.onConversations_changed([this]() { emit happened(QStringLiteral("conversations_changed"), QString()); });
     hub.onChanged([this](const QString& place) { emit happened(QStringLiteral("changed"), place); });
+    hub.onNotification_clicked([this](const QString& place) { emit happened(QStringLiteral("notification_clicked"), place); });
 }
 
 void HurdlingCatsUiBackend::ask(int id, QString method, QString argsJson, int timeoutMs)
