@@ -336,6 +336,7 @@ impl Provider for Adapter {
             state,
             new_groups: Invites::None,
             sends_images: true,
+            run: String::new(),
         };
         Ok(match &self.shared.state.lock().unwrap().phase {
             Phase::Empty => vec![],

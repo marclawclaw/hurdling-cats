@@ -116,6 +116,8 @@ pub struct Session {
     /// Joined spaces the server has to be asked about.
     unasked: Mutex<HashSet<OwnedRoomId>>,
     ask: Notify,
+    /// For as long as `requests` is remembered.
+    run: String,
     /// The message each `Send` request made. Held while sending, so a repeated request waits for the first.
     requests: tokio::sync::Mutex<HashMap<(At, String), String>>,
     read: Mutex<HashMap<At, Read>>,
@@ -345,6 +347,7 @@ impl Session {
             spaces: Mutex::default(),
             unasked: Mutex::default(),
             ask: Notify::new(),
+            run: new_run(),
             requests: Default::default(),
             read: Mutex::default(),
             marks: Mutex::default(),
@@ -437,6 +440,7 @@ impl Session {
             state,
             new_groups: Invites::Addresses,
             sends_images: true,
+            run: self.run.clone(),
         }
     }
 
@@ -746,6 +750,7 @@ impl Session {
     }
 
     pub fn act(self: &Arc<Self>, conversation: &str, action: Action) -> Result<Option<String>> {
+        action.meant_for(&self.run)?;
         let closed = |action| {
             Err(match action {
                 Action::Send { .. } => impossible("You aren't in this conversation."),
@@ -778,7 +783,7 @@ impl Session {
             }
         };
         match action {
-            Action::Send { text, reply_to, request, image } => {
+            Action::Send { text, reply_to, request, image, .. } => {
                 if text.trim().is_empty() && image.is_none() {
                     return Err(Error::new(Code::Invalid, "The message is empty."));
                 }

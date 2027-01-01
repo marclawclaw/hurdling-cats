@@ -236,8 +236,13 @@ fn place(module: &str, conversation: &str) -> Place {
     Place { module: module.into(), account: ACCOUNT.into(), conversation: conversation.into() }
 }
 
-fn send(text: &str) -> Action {
-    Action::Send { text: text.into(), reply_to: None, request: number().to_string(), image: None }
+fn run_of(hub: &Hub, module: &str) -> String {
+    let adapter = hub.adapters().into_iter().find(|a| a.module == module);
+    adapter.and_then(|a| a.accounts.into_iter().next()).map(|a| a.run).unwrap_or_default()
+}
+
+fn send(s: &Setup, module: &str, text: &str) -> Action {
+    Action::Send { text: text.into(), reply_to: None, request: number().to_string(), run: run_of(s.hub(), module), image: None }
 }
 
 #[track_caller]
@@ -281,7 +286,7 @@ fn merges_newest_first_and_routes_by_place() {
     for module in [A, B] {
         let place = place(module, "direct");
         std::thread::sleep(Duration::from_millis(2));
-        let key = s.hub().act(&place, send(module)).unwrap().unwrap();
+        let key = s.hub().act(&place, send(&s, module, module)).unwrap().unwrap();
         let window = s.hub().window(&place, None, 1).unwrap();
         assert_eq!((&window.messages[0].key, &window.messages[0].body), (&key, &Body::text(module)));
         assert!(!s.hub().members(&place).unwrap().is_empty());
@@ -315,7 +320,7 @@ fn chats_are_opened_accepted_and_left() {
     s.hub().leave(&opened).unwrap();
     eventually("left", || s.listed(A) == 9);
     s.hub().accept_invite(&place(A, "invite")).unwrap();
-    s.hub().act(&place(A, "invite"), send("thanks")).unwrap();
+    s.hub().act(&place(A, "invite"), send(&s, A, "thanks")).unwrap();
     assert_eq!(s.hub().open_chat(A, ACCOUNT, "nonsense").unwrap_err().code, Code::Invalid);
 }
 
@@ -373,7 +378,7 @@ fn pinned_come_first_and_marks_survive_a_restart() {
 #[test]
 fn nothing_people_wrote_is_saved() {
     let s = Setup::connected();
-    s.hub().act(&place(A, "direct"), send("a secret")).unwrap();
+    s.hub().act(&place(A, "direct"), send(&s, A, "a secret")).unwrap();
     eventually("listed", || s.preview(&place(A, "direct")).as_deref() == Some("a secret"));
     s.hub().set_mark(&place(A, "group"), Mark { pinned: true, ..Mark::default() }).unwrap();
     s.hub().set_mark(&place(B, "direct"), Mark { pinned: true, ..Mark::default() }).unwrap();
@@ -426,7 +431,7 @@ fn a_hanging_adapter_delays_nobody() {
         prompt(|| s.hub().adapters());
         prompt(|| assert_eq!(s.hub().conversations().len(), 18));
         prompt(|| s.hub().window(&place(B, "direct"), None, 5)).unwrap();
-        prompt(|| s.hub().act(&place(B, "direct"), send("quick"))).unwrap();
+        prompt(|| s.hub().act(&place(B, "direct"), send(&s, B, "quick"))).unwrap();
         eventually("b's list goes on", || s.preview(&place(B, "direct")).as_deref() == Some("quick"));
         // It gets a few calls at a time, so that it can't take every thread.
         let refused = calls.into_iter().map(|c| c.join().unwrap()).filter(|r| r.is_err()).count();
@@ -457,8 +462,8 @@ fn a_stopped_adapter_stays_listed_and_comes_back() {
     let gone = s.hub().adapters().remove(0);
     assert_eq!((gone.info.protocol.as_str(), gone.accounts.len()), ("Aa", 0));
     assert_eq!((s.listed(A), s.listed(B)), (0, 9));
-    assert_eq!(s.hub().act(&place(A, "direct"), send("x")).unwrap_err().code, Code::Unavailable);
-    s.hub().act(&place(B, "direct"), send("y")).unwrap();
+    assert_eq!(s.hub().act(&place(A, "direct"), send(&s, A, "x")).unwrap_err().code, Code::Unavailable);
+    s.hub().act(&place(B, "direct"), send(&s, B, "y")).unwrap();
 
     // Known by name even to a hub that has never heard it.
     s.restart();
@@ -470,6 +475,23 @@ fn a_stopped_adapter_stays_listed_and_comes_back() {
     s.events.lock().unwrap().clear();
     s.a.mock().unwrap().receive(ACCOUNT, "direct", "@alice:mock", "again").unwrap();
     eventually("events again", || s.heard(&Event::Changed(place(A, "direct"))));
+}
+
+#[test]
+fn a_restart_too_quick_to_be_seen_shows_as_another_run() {
+    let s = Setup::connected();
+    let asked = send(&s, A, "once");
+    let sent = s.hub().act(&place(A, "direct"), asked.clone()).unwrap();
+    assert_eq!(s.hub().act(&place(A, "direct"), asked.clone()).unwrap(), sent);
+    let before = run_of(s.hub(), A);
+    s.events.lock().unwrap().clear();
+    s.a.crash();
+    s.a.load("Aa");
+    // Also before the hub has noticed anything.
+    assert_eq!(s.hub().act(&place(A, "direct"), asked).unwrap_err().code, Code::Unavailable);
+    eventually("another run", || !["", &before].contains(&run_of(s.hub(), A).as_str()));
+    eventually("told", || s.heard(&Event::AdaptersChanged));
+    s.hub().act(&place(A, "direct"), send(&s, A, "goes on")).unwrap();
 }
 
 #[test]
@@ -488,7 +510,7 @@ fn disconnecting_forgets_the_adapter_and_keeps_its_marks() {
     s.hub().set_mark(&place(A, "direct"), mark.clone()).unwrap();
     s.hub().disconnect_adapter(A).unwrap();
     assert_eq!((s.hub().adapters().len(), s.listed(A), s.listed(B)), (1, 0, 9));
-    assert_eq!(s.hub().act(&place(A, "direct"), send("x")).unwrap_err().code, Code::NotFound);
+    assert_eq!(s.hub().act(&place(A, "direct"), send(&s, A, "x")).unwrap_err().code, Code::NotFound);
     eventually("nobody listens", || s.a.listeners.lock().unwrap().is_empty());
     s.restart();
     assert_eq!(s.hub().adapters().len(), 1);
@@ -542,7 +564,9 @@ fn a_message_answers_its_picture_as_a_data_url() {
     let s = Setup::connected();
     let at = place(A, "group");
     let image = NewImage { name: "a.txt".into(), mime: "image/png".into(), width: 1, height: 1, data: "bm8=".into() };
-    let sent = s.hub().act(&at, Action::Send { text: "".into(), reply_to: None, request: "broken".into(), image: Some(image) });
+    let sent = s
+        .hub()
+        .act(&at, Action::Send { text: "".into(), reply_to: None, request: "broken".into(), run: run_of(s.hub(), A), image: Some(image) });
     assert_eq!(s.hub().image(&at, &sent.unwrap().unwrap()).unwrap_err().code, Code::NotPossible);
     let all = s.hub().window(&at, None, 200).unwrap().messages;
     let cat = all.iter().find(|m| matches!(&m.body, Body::Media { name, .. } if name == "cat.png")).unwrap();

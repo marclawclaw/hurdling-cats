@@ -95,7 +95,6 @@ Item {
     // Counts what was last asked to be in the panel.
     property int _panelAsked: 0
     property var _busy: ({})
-    property var _epochs: ({})
     property var _read: ({})
     property int _requests: 0
     // What the hub has, and who waits for it to have what there is now.
@@ -179,12 +178,6 @@ Item {
     }
 
     function _setAdapters(list) {
-        // Counts how often each adapter stopped: it forgets send requests when it does.
-        list.forEach(function (a) {
-            var before = adapter(a.module)
-            if (before && before.state === "running" && a.state !== "running")
-                _epochs[a.module] = (_epochs[a.module] || 0) + 1
-        })
         // Signed out or unlinked: its chats are gone. An adapter that isn't running, or has just started, may only
         // not know the account yet.
         var gone = []
@@ -218,6 +211,12 @@ Item {
     function account(place) {
         var a = place ? adapter(place.module) : null
         return a ? a.accounts.find(function (x) { return x.id === place.account }) || null : null
+    }
+
+    // Names what the account now remembers of what it was told: see `Account::run`. Empty while it isn't there.
+    function runOf(place) {
+        var a = account(place)
+        return a ? a.run : ""
     }
 
     function refreshConversations() {
@@ -384,8 +383,8 @@ Item {
             // The last first, as each goes before what is there.
             was.outbox.reverse().forEach(function (e) {
                 var k = Logic.key(e.place)
-                // Never sent by itself: the adapter has forgotten the request, as `mayDuplicate` sees by the epoch.
-                outbox[k] = [Object.assign(e, { state: "failed", attempts: 0, due: 0, key: null, epoch: -1,
+                // Never sent by itself: no run has the name null, so `mayDuplicate` holds.
+                outbox[k] = [Object.assign(e, { state: "failed", attempts: 0, due: 0, key: null, run: null,
                                                 note: e.note || "Closed while sending. It may or may not have been sent." })]
                         .concat(outbox[k] || [])
             })
@@ -652,11 +651,11 @@ Item {
     // `known(key)` answers whether everything up to `last` was already read, given the last key marked.
     function markReadTo(place, last, known) {
         var k = Logic.key(place)
-        var epoch = _epochs[place.module] || 0
+        var run = runOf(place)
         // A restarted adapter may have forgotten what it was told.
-        if (_read[k] && _read[k].epoch === epoch && known(_read[k].key))
+        if (_read[k] && _read[k].run === run && known(_read[k].key))
             return
-        var mark = { epoch: epoch, key: last }
+        var mark = { run: run, key: last }
         _read[k] = mark
         call("act", [JSON.stringify(place), JSON.stringify({ type: "mark_read", key: last })], function (r) {
             if (r.ok === undefined && _read[k] === mark)
@@ -739,7 +738,8 @@ Item {
             // The chat it belongs to, and the message its thread hangs from.
             chat: selectedKey, parent: timeline === thread ? threadParent : null,
             state: "sending", note: "", attempts: 0, due: 0, key: null,
-            epoch: _epochs[timeline.place.module] || 0
+            // The only one that may take it, as it knows whether it has already.
+            run: runOf(timeline.place)
         }
         var k = Logic.key(entry.place)
         outbox[k] = (outbox[k] || []).concat([entry])
@@ -779,8 +779,12 @@ Item {
             return
         entry.state = "sending"
         entry.attempts++
+        // None has had it yet.
+        if (entry.run === "")
+            entry.run = runOf(entry.place)
         _outboxTouched()
-        var action = { type: "send", text: entry.text, reply_to: entry.replyTo, request: entry.request, image: entry.image || null }
+        var action = { type: "send", text: entry.text, reply_to: entry.replyTo, request: entry.request, run: entry.run || "",
+                       image: entry.image || null }
         call("act", [JSON.stringify(entry.place), JSON.stringify(action)], function (r) {
             if (r.ok !== undefined) {
                 entry.state = "sent"
@@ -817,9 +821,9 @@ Item {
         })
     }
 
-    // The same request id only protects against a second copy while the adapter runs.
+    // The run that it was meant for may have sent it, and can't be asked any more.
     function mayDuplicate(entry) {
-        return (_epochs[entry.place.module] || 0) !== entry.epoch
+        return entry.run !== "" && entry.run !== runOf(entry.place)
     }
 
     function sendAgain(shown) {
@@ -827,23 +831,13 @@ Item {
         var entry = (outbox[Logic.key(shown.place)] || []).find(function (e) { return e.request === shown.request })
         if (!entry || entry.state !== "failed")
             return
-        var epoch = _epochs[entry.place.module] || 0
-        var a = adapter(entry.place.module)
         entry.attempts = 0
-        // An adapter that isn't running doesn't take it, so the next time needs the same warning.
-        if (a && a.state === "running")
-            entry.epoch = epoch
+        // The warning that was shown is about what there is now. While there is none, the next time needs the same warning.
+        entry.run = runOf(entry.place) || entry.run
         entry.state = "sending"
         _outboxTouched()
         showRows()
-        keep(function () {
-            if (epoch === (_epochs[entry.place.module] || 0))
-                return _attempt(entry)
-            // It restarted since the button was pressed, and nobody was warned of that.
-            entry.state = "failed"
-            _outboxTouched()
-            showRows()
-        })
+        keep(function () { _attempt(entry) })
     }
 
     function discard(entry) {

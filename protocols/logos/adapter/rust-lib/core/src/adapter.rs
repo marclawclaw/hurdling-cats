@@ -276,6 +276,8 @@ impl Outgoing {
 
 struct State {
     saved: Saved,
+    /// For as long as the outbox is remembered.
+    run: String,
     address: Option<String>,
     delivery: chat::Status,
     offline_since: Option<Instant>,
@@ -658,6 +660,7 @@ impl State {
                 state: self.connection(),
                 new_groups: Invites::Addresses,
                 sends_images: true,
+                run: self.run.clone(),
             })
             .collect()
     }
@@ -1112,6 +1115,7 @@ impl Adapter {
             waits,
             state: Mutex::new(State {
                 saved,
+                run: new_run(),
                 address: None,
                 delivery: chat::Status::default(),
                 offline_since: None,
@@ -1303,6 +1307,7 @@ impl Provider for Adapter {
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>> {
         let (id, found, state, again, can_send) = {
             let s = self.inner.lock();
+            action.meant_for(&s.run)?;
             let t = s.conv(account, conversation)?;
             let key = match &action {
                 Action::Send { reply_to, .. } => reply_to.as_ref(),
@@ -1351,7 +1356,7 @@ impl Provider for Adapter {
                 });
                 Ok(None)
             }
-            Action::Send { text, reply_to, request, image } => {
+            Action::Send { text, reply_to, request, image, .. } => {
                 writable()?;
                 if reply_to.is_some() {
                     return Err(not_possible("Logos Chat has no replies"));

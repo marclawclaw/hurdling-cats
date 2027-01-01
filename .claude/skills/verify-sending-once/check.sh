@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Checks model/SendOnce.tla: whether a message can go out twice without a warning.
 #
-#   ./check.sh              the rule, the known findings, and what changed in the code since the last sync
+#   ./check.sh              the rule, and what changed in the code since the last sync
 #   ./check.sh self-test    whether the check still catches deliberate mistakes
 #   ./check.sh drift        only what changed in the code
 #
-# Exit status: 0 as expected, 1 a new way to break the rule, 2 the check itself is broken, 3 a known finding
-# is gone. Needs Nix, which brings the checker. Takes about 20 seconds.
+# Exit status: 0 the rule holds, 1 a way to break it, 2 the check itself is broken. Needs Nix, which brings
+# the checker. Takes about a minute.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel) || exit 2
@@ -15,11 +15,8 @@ source "$repo/ci/lib.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 worst=0
-# A broken check outweighs a broken rule, and that outweighs a finding that is gone.
-result() {
-  local first
-  for first in 2 1 3 0; do (($1 == first || worst == first)) && { worst=$first; return; }; done
-}
+# A broken check outweighs a broken rule.
+result() { (($1 > worst)) && worst=$1; return 0; }
 
 drift() {
   local sync files
@@ -41,12 +38,12 @@ drift() {
 }
 
 # Leaves 0 in "status" if the rule holds, 1 if it is broken, and 2 if the checker failed.
-tlc() { # name rule runs presses calm fault quits
+tlc() { # name rule runs presses quits fault [constraint]
   local dir=$work/$1
   mkdir -p "$dir"
   cp "$here/model/SendOnce.tla" "$dir"
-  printf '%s\n' "SPECIFICATION Spec" "INVARIANT $2" "CHECK_DEADLOCK FALSE" "CONSTANTS" "MaxRuns = $3" "MaxPresses = $4" \
-    "CalmRestart = $5" "Fault = \"$6\"" "MaxQuits = $7" >"$dir/SendOnce.cfg"
+  printf '%s\n' "SPECIFICATION Spec" "INVARIANT $2" ${7:+"CONSTRAINT $7"} "CHECK_DEADLOCK FALSE" "CONSTANTS" "MaxRuns = $3" "MaxPresses = $4" \
+    "MaxQuits = $5" "Fault = \"$6\"" >"$dir/SendOnce.cfg"
   # One worker, so that the way shown is always a shortest one.
   (cd "$dir" && JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=$dir" "$checker/bin/tlc" -workers 1 -metadir "$dir/states" SendOnce.tla) >"$dir/log" 2>&1
   case $? in 0) echo 0 ;; 12) echo 1 ;; *) echo 2 ;; esac >"$dir/status"
@@ -63,10 +60,10 @@ states() { sed -n 's/.* \([0-9]*\) distinct states found, 0 states left.*/\1/p' 
 way() {
   awk '
     BEGIN {
-      t["Initial"] = "You press Send."
+      t["PersonSends"] = "You press Send."
       t["AdapterStops"] = "The adapter stops. It forgets which requests it has carried out."
       t["AdapterStarts"] = "The adapter starts again."
-      t["AdapterTakes"] = "The adapter takes the message and sends it."
+      t["AdapterTakes"] = "The adapter takes the message and sends it, or refuses it as meant for another run."
       t["AdapterAnswers"] = "The adapter answers."
       t["HubLooks"] = "The hub looks at the last thing it was told."
       t["HubReads"] = "The hub reads the adapter again."
@@ -77,56 +74,50 @@ way() {
       t["UiAsksForList"] = "The UI asks for the list of adapters."
       t["HubAnswersList"] = "The hub answers with its list."
       t["UiTakesList"] = "The UI takes in the list."
-      t["UiKeeps"] = "The UI has written the message down, and tries to send it, or gives up if it knows of a restart since the press."
+      t["UiKeeps"] = "The UI has written the message down, and tries to send it."
       t["UiKeepsSent"] = "The UI writes down that the message is sent."
       t["PersonReopens"] = "The person quits Basecamp and opens it again."
       t["UiHears"] = "The UI hears what became of its attempt."
       t["UiTriesAgain"] = "The UI tries again by itself, or gives up if it knows of a restart."
       t["PersonSendsAgain"] = "The person presses \"Send again\"."
     }
-    /^State [0-9]+: </ { step = substr($3, 2) }
+    /^State [0-9]+: </ && !/Initial/ { step = substr($3, 2) }
     step == "HubIsTold" && /news = / { print "   " ++n ". The hub is told that the adapter " (/down/ ? "stopped." : "started."); step = "" }
     step && step != "HubIsTold" { print "   " ++n ". " (step in t ? t[step] : step); step = "" }' "$work/$1/log"
 }
 
-known() { # name text
-  outcome "$1"
-  case $? in
-    1) echo "KNOWN FINDING, still there: $2"; way "$1" ;;
-    0) echo "GONE: $2. If the code was fixed, see \"When a finding is fixed\" in SKILL.md."; return 3 ;;
-    *) return 2 ;;
-  esac
+holds() { # what it means, then the names of its runs
+  local what=$1 name all=0; shift
+  for name; do
+    outcome "$name"
+    case $? in
+      0) ((all += $(states "$name"))) ;;
+      1) echo "BROKEN: $what:"; way "$name"; result 1; return ;;
+      *) result 2; return ;;
+    esac
+  done
+  echo "HOLDS: $what ($all states)."
 }
 
 check() {
-  tlc rule NoUnwarnedCopy 3 1 TRUE none 1 &
-  tlc uncounted RestartsAreCounted 2 0 FALSE none 0 &
-  tlc copy NoUnwarnedCopy 2 0 FALSE none 0 &
+  tlc restarts NoUnwarnedCopy 3 1 0 none Undecided &
+  tlc quits NoUnwarnedCopy 2 1 1 none Undecided &
+  tlc known RunIsKnown 2 0 0 none &
   drift; result $?
   echo
   wait
-  outcome rule
-  case $? in
-    0) echo "HOLDS while restarts are calm: no message goes out twice without a warning ($(states rule) states)." ;;
-    1) echo "BROKEN: a message goes out twice without a warning, even if restarts are calm:"; way rule; result 1 ;;
-    *) result 2 ;;
-  esac
-  echo
-  known uncounted "the UI can miss a restart for good"
-  result $?
-  echo
-  known copy "a message can go out twice, by itself and without a warning"
-  result $?
+  holds "no message goes out twice without a warning" restarts quits
+  holds "the UI always hears of a restart" known
 }
 
 self_test() {
   local fault rule
-  local faults=("adapter forgets requests" "retry ignores restarts" "no warning" "restart while writing" "forgets that it quit")
+  local faults=("adapter forgets requests" "adapter takes any run" "retry goes to any run" "no warning" "forgets that it quit")
   # Were these out of reach, the rule would hold only because nothing happens.
   local reached=(NeverSent NeverSentAfterRestart NeverWarnedCopy NeverSentAfterQuitting)
-  for fault in "${faults[@]}"; do tlc "${fault// /-}" NoUnwarnedCopy 2 1 TRUE "$fault" 1 & done
+  for fault in "${faults[@]}"; do tlc "${fault// /-}" NoUnwarnedCopy 2 1 1 "$fault" Undecided & done
   wait
-  for rule in "${reached[@]}"; do tlc "$rule" "$rule" 2 1 TRUE none 1 & done
+  for rule in "${reached[@]}"; do tlc "$rule" "$rule" 2 1 1 none & done
   wait
   for fault in "${faults[@]}"; do
     outcome "${fault// /-}"

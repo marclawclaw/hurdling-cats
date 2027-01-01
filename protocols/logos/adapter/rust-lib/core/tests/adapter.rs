@@ -314,8 +314,8 @@ fn open(fake: &Arc<Fake>, dir: &std::path::Path) -> (Adapter, Arc<Heard>) {
     (adapter, heard)
 }
 
-fn say(text: &str, request: &str) -> Action {
-    Action::Send { text: text.into(), reply_to: None, request: request.into(), image: None }
+fn say(a: &Adapter, text: &str, request: &str) -> Action {
+    Action::Send { text: text.into(), reply_to: None, request: request.into(), run: conformance::run_of(a, ME), image: None }
 }
 
 fn find(a: &Adapter, conversation: &str) -> Conversation {
@@ -350,11 +350,11 @@ fn a_sent_message_keeps_its_key() {
     let fake = fake();
     let (a, heard) = open(&fake, &dir("key"));
     fake.hang.store(true, Ordering::Relaxed);
-    let key = a.act(ME, DIRECT, say("hi", "r1")).unwrap().unwrap();
+    let key = a.act(ME, DIRECT, say(&a, "hi", "r1")).unwrap().unwrap();
     assert_eq!(sent(&a, DIRECT, &key), Sent::Queued);
     // chat_module is stuck, and everything still answers at once.
     let start = Instant::now();
-    assert_eq!(a.act(ME, DIRECT, say("hi", "r1")).unwrap().unwrap(), key);
+    assert_eq!(a.act(ME, DIRECT, say(&a, "hi", "r1")).unwrap().unwrap(), key);
     a.conversations(ME).unwrap();
     assert!(start.elapsed() < Duration::from_millis(100));
     fake.hang.store(false, Ordering::Relaxed);
@@ -373,8 +373,8 @@ fn a_sent_message_keeps_its_key() {
 fn the_same_text_twice_is_two_messages() {
     let fake = fake();
     let (a, _) = open(&fake, &dir("twice"));
-    let one = a.act(ME, DIRECT, say("hi", "r1")).unwrap().unwrap();
-    let two = a.act(ME, DIRECT, say("hi", "r2")).unwrap().unwrap();
+    let one = a.act(ME, DIRECT, say(&a, "hi", "r1")).unwrap().unwrap();
+    let two = a.act(ME, DIRECT, say(&a, "hi", "r2")).unwrap().unwrap();
     until("both", || fake.held.lock().unwrap().convs[0].1.len() == 2);
     until("both handed", || sent(&a, DIRECT, &two) == Sent::HandedOff);
     let keys: Vec<String> = a.window(ME, DIRECT, None, 10).unwrap().messages.into_iter().map(|m| m.key).collect();
@@ -386,7 +386,7 @@ fn a_refused_send_can_be_retried() {
     let fake = fake();
     let (a, _) = open(&fake, &dir("retry"));
     fake.refuse.store(true, Ordering::Relaxed);
-    let key = a.act(ME, DIRECT, say("hi", "r1")).unwrap().unwrap();
+    let key = a.act(ME, DIRECT, say(&a, "hi", "r1")).unwrap().unwrap();
     until("failed", || sent(&a, DIRECT, &key) == Sent::Failed { retry: true });
     fake.refuse.store(false, Ordering::Relaxed);
     a.act(ME, DIRECT, Action::Retry { key: key.clone() }).unwrap();
@@ -399,10 +399,10 @@ fn a_send_without_an_answer_is_settled_by_the_history() {
     let fake = fake();
     let (a, _) = open(&fake, &dir("silent"));
     fake.silent.store(1, Ordering::Relaxed);
-    let lost = a.act(ME, DIRECT, say("lost", "r1")).unwrap().unwrap();
+    let lost = a.act(ME, DIRECT, say(&a, "lost", "r1")).unwrap().unwrap();
     until("failed", || sent(&a, DIRECT, &lost) == Sent::Failed { retry: true });
     fake.silent.store(2, Ordering::Relaxed);
-    let went = a.act(ME, DIRECT, say("went", "r2")).unwrap().unwrap();
+    let went = a.act(ME, DIRECT, say(&a, "went", "r2")).unwrap().unwrap();
     until("handed off", || sent(&a, DIRECT, &went) == Sent::HandedOff);
     a.act(ME, DIRECT, Action::Retry { key: lost.clone() }).unwrap();
     until("sent again", || sent(&a, DIRECT, &lost) == Sent::HandedOff);
@@ -424,7 +424,7 @@ fn a_chat_with_somebody_outlives_restarts() {
     let (fake, dir) = (fake(), dir("lasting"));
     let (mut a, _) = open(&fake, &dir);
     fake.receive("direct", "before", fake.now());
-    a.act(ME, DIRECT, say("and mine", "r1")).unwrap();
+    a.act(ME, DIRECT, say(&a, "and mine", "r1")).unwrap();
     until("said", || shown(&a, DIRECT) == ["before", "and mine"]);
     for round in 1..=3 {
         drop(a);
@@ -440,8 +440,8 @@ fn a_chat_with_somebody_outlives_restarts() {
         assert_eq!(fake.opened(), round - 1, "nothing is started until we write");
 
         let asked = Instant::now();
-        let one = a.act(ME, DIRECT, say(&format!("one {round}"), "one")).unwrap().unwrap();
-        let two = a.act(ME, DIRECT, say(&format!("two {round}"), "two")).unwrap().unwrap();
+        let one = a.act(ME, DIRECT, say(&a, &format!("one {round}"), "one")).unwrap().unwrap();
+        let two = a.act(ME, DIRECT, say(&a, &format!("two {round}"), "two")).unwrap().unwrap();
         until("sent", || sent(&a, DIRECT, &one) == Sent::HandedOff && sent(&a, DIRECT, &two) == Sent::HandedOff);
         assert_eq!(fake.opened(), round, "both went into one");
         assert!(asked.elapsed() >= SHORT.first_message);
@@ -460,7 +460,7 @@ fn chat_module_restarting_alone_ends_no_chat_either() {
     fake.receive("direct", "before", fake.now());
     fake.restart();
     // Before the adapter knows.
-    let key = a.act(ME, DIRECT, say("hi", "r1")).unwrap().unwrap();
+    let key = a.act(ME, DIRECT, say(&a, "hi", "r1")).unwrap().unwrap();
     until("settled", || sent(&a, DIRECT, &key) != Sent::Queued);
     if sent(&a, DIRECT, &key) == (Sent::Failed { retry: true }) {
         until("known", || shown(&a, DIRECT).contains(&"[restarted]".to_string()));
@@ -481,7 +481,7 @@ fn an_answer_goes_where_the_other_side_wrote_last() {
     fake.add("theirs", Convo::default());
     a.changed(None);
     until("listed", || a.conversations(ME).unwrap().iter().any(|c| c.id == "theirs"));
-    a.act(ME, "theirs", say("who is it", "r0")).unwrap();
+    a.act(ME, "theirs", say(&a, "who is it", "r0")).unwrap();
     until("asked", || fake.texts("theirs") == ["who is it"]);
     fake.held.lock().unwrap().convs.iter_mut().find(|(c, _)| c.id == "theirs").unwrap().0.peer = Some(BOB.into());
     fake.receive("theirs", "it's me", fake.now() + 1);
@@ -491,8 +491,8 @@ fn an_answer_goes_where_the_other_side_wrote_last() {
     assert_eq!(find(&a, DIRECT).unread, 2);
     // Somebody may still have it open under the id it had.
     assert_eq!(shown(&a, "theirs"), shown(&a, DIRECT));
-    let key = a.act(ME, "theirs", say("hello again", "r1")).unwrap().unwrap();
-    assert_eq!(a.act(ME, DIRECT, say("hello again", "r1")).unwrap().unwrap(), key);
+    let key = a.act(ME, "theirs", say(&a, "hello again", "r1")).unwrap().unwrap();
+    assert_eq!(a.act(ME, DIRECT, say(&a, "hello again", "r1")).unwrap().unwrap(), key);
     until("sent", || sent(&a, DIRECT, &key) == Sent::HandedOff);
     assert_eq!((fake.texts("theirs").pop().unwrap(), fake.texts("direct").len(), fake.opened()), ("hello again".into(), 1, 0));
 }
@@ -508,7 +508,7 @@ fn a_message_waits_for_a_retry_if_no_chat_can_be_started() {
         until("ended", || shown(&a, DIRECT).contains(&"[restarted]".to_string()));
         let before = fake.opened();
         fake.unopened.store(how, Ordering::Relaxed);
-        let key = a.act(ME, DIRECT, say(&format!("try {how}"), &format!("r{how}"))).unwrap().unwrap();
+        let key = a.act(ME, DIRECT, say(&a, &format!("try {how}"), &format!("r{how}"))).unwrap().unwrap();
         until("failed", || sent(&a, DIRECT, &key) == Sent::Failed { retry: true });
         a.changed(None);
         a.act(ME, DIRECT, Action::Retry { key: key.clone() }).unwrap();
@@ -545,7 +545,7 @@ fn a_chat_with_ended_sessions_is_found_without_the_network() {
     let chats = a.conversations(ME).unwrap().len();
     assert_eq!(a.open_chat(ME, &CAT.to_uppercase()).unwrap(), OLD);
     assert_eq!((a.conversations(ME).unwrap().len(), fake.opened()), (chats, 0));
-    assert!(a.act(ME, OLD, say("hi", "r")).unwrap_err().message.contains("connecting"));
+    assert!(a.act(ME, OLD, say(&a, "hi", "r")).unwrap_err().message.contains("connecting"));
     let w = a.window(ME, OLD, None, 200).unwrap();
     assert_eq!(w.messages.len(), 23);
     assert_ne!(w.messages[20].key, w.messages[21].key);
@@ -639,7 +639,7 @@ fn unread_and_the_read_position_outlive_a_restart_and_no_text_is_saved() {
     drop(a);
     let (a, _) = open(&fake, &dir);
     assert_eq!(find(&a, DIRECT).unread, 1);
-    a.act(ME, DIRECT, say("secret three", "r")).unwrap();
+    a.act(ME, DIRECT, say(&a, "secret three", "r")).unwrap();
     for file in std::fs::read_dir(&dir).unwrap() {
         let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
         assert!(!text.contains("secret"), "{text}");
@@ -678,7 +678,7 @@ fn starts_only_what_was_started_here_and_is_not_running() {
     fake.held.lock().unwrap().running = false;
     a.changed(None);
     until("shut", || matches!(a.accounts().unwrap()[0].state, AccountState::Attention(_)));
-    assert_eq!(a.act(ME, DIRECT, say("hi", "r")).unwrap_err().code, Code::NotPossible);
+    assert_eq!(a.act(ME, DIRECT, say(&a, "hi", "r")).unwrap_err().code, Code::NotPossible);
 }
 
 #[test]
@@ -772,7 +772,7 @@ fn nobody_can_be_invited_to_a_group_that_a_restart_ended() {
     let (a, _) = open(&fake, &dir("over"));
     until("listed", || a.conversations(ME).unwrap().iter().any(|c| c.id == "over"));
     assert!(matches!(find(&a, "over").state, ConversationState::Ended(why) if why.contains("invite you again")));
-    assert_eq!(a.act(ME, "over", say("hi", "r")).unwrap_err().code, Code::NotPossible);
+    assert_eq!(a.act(ME, "over", say(&a, "hi", "r")).unwrap_err().code, Code::NotPossible);
     assert_eq!(find(&a, "over").invites, Invites::None);
     assert_eq!(a.invite(ME, "over", &[CAT.into()]).unwrap_err().code, Code::NotPossible);
 }
@@ -804,8 +804,8 @@ fn the_first_message_waits_until_the_other_side_listens() {
     let (a, _) = open(&fake, &dir("first"));
     let id = a.open_chat(ME, EVE).unwrap();
     let opened = Instant::now();
-    let one = a.act(ME, &id, say("one", "r1")).unwrap().unwrap();
-    let two = a.act(ME, &id, say("two", "r2")).unwrap().unwrap();
+    let one = a.act(ME, &id, say(&a, "one", "r1")).unwrap().unwrap();
+    let two = a.act(ME, &id, say(&a, "two", "r2")).unwrap().unwrap();
     assert_eq!(sent(&a, &id, &one), Sent::Queued);
     until("handed over", || sent(&a, &id, &one) == Sent::HandedOff && sent(&a, &id, &two) == Sent::HandedOff);
     assert!(fake.sent_at.lock().unwrap()[0] >= opened + Duration::from_millis(250));
@@ -813,7 +813,7 @@ fn the_first_message_waits_until_the_other_side_listens() {
 
     // A chat that has been there for a while doesn't wait.
     let asked = Instant::now();
-    a.act(ME, DIRECT, say("now", "r3")).unwrap();
+    a.act(ME, DIRECT, say(&a, "now", "r3")).unwrap();
     until("sent", || fake.sent_at.lock().unwrap().len() == 3);
     assert!(asked.elapsed() < Duration::from_millis(250));
 }
@@ -826,7 +826,7 @@ fn a_short_time_offline_is_connecting_and_does_not_stop_sending() {
     fake.offline.store(true, Ordering::Relaxed);
     a.changed(None);
     until("connecting", || state() == AccountState::Connecting);
-    a.act(ME, DIRECT, say("still goes", "r1")).unwrap();
+    a.act(ME, DIRECT, say(&a, "still goes", "r1")).unwrap();
     std::thread::sleep(Duration::from_millis(300));
     a.changed(None);
     until("offline", || matches!(state(), AccountState::Offline(_)));
@@ -854,18 +854,18 @@ fn slow_start(name: &str) -> (Arc<Fake>, Adapter, String) {
     a.changed(None);
     until("ended", || shown(&a, DIRECT).contains(&"[restarted]".to_string()));
     fake.slow_open.store(true, Ordering::Relaxed);
-    let key = a.act(ME, DIRECT, say("one", "r1")).unwrap().unwrap();
+    let key = a.act(ME, DIRECT, say(&a, "one", "r1")).unwrap().unwrap();
     (fake, a, key)
 }
 
 #[test]
 fn a_chat_that_takes_long_to_start_holds_up_nothing_else() {
     let (fake, a, one) = slow_start("slow");
-    let two = a.act(ME, DIRECT, say("two", "r2")).unwrap().unwrap();
+    let two = a.act(ME, DIRECT, say(&a, "two", "r2")).unwrap().unwrap();
     fake.add("cat", Convo { peer: Some(CAT.into()), ..Default::default() });
     a.changed(None);
     until("listed", || !shown(&a, OLD).contains(&"[restarted]".to_string()));
-    let other = a.act(ME, OLD, say("hi", "r")).unwrap().unwrap();
+    let other = a.act(ME, OLD, say(&a, "hi", "r")).unwrap().unwrap();
     until("sent to Cat", || sent(&a, OLD, &other) == Sent::HandedOff);
     let asked = Instant::now();
     a.leave(ME, OLD).unwrap();
@@ -882,7 +882,7 @@ fn a_chat_that_takes_long_to_start_holds_up_nothing_else() {
 #[test]
 fn one_failed_start_settles_all_messages_that_wait_for_it() {
     let (fake, a, one) = slow_start("settled");
-    let two = a.act(ME, DIRECT, say("two", "r2")).unwrap().unwrap();
+    let two = a.act(ME, DIRECT, say(&a, "two", "r2")).unwrap().unwrap();
     fake.unopened.store(1, Ordering::Relaxed);
     fake.slow_open.store(false, Ordering::Relaxed);
     let failed = Sent::Failed { retry: true };
@@ -897,7 +897,7 @@ fn a_history_that_could_not_be_read_is_read_again() {
     // Not gone, which only the history can say, and then chat_module restarts.
     *fake.unreadable.lock().unwrap() = Some("direct".into());
     fake.silent.store(1, Ordering::Relaxed);
-    let key = a.act(ME, DIRECT, say("hi", "r")).unwrap().unwrap();
+    let key = a.act(ME, DIRECT, say(&a, "hi", "r")).unwrap().unwrap();
     until("handed over", || fake.sent_at.lock().unwrap().len() == 1);
     fake.restart();
     // Another change shows when that list was taken in.
@@ -918,7 +918,7 @@ fn a_message_that_nothing_can_tell_about_any_more_fails() {
     let (a, _) = open(&fake, &dir("untold"));
     *fake.unreadable.lock().unwrap() = Some("direct".into());
     fake.silent.store(2, Ordering::Relaxed);
-    let key = a.act(ME, DIRECT, say("hi", "r")).unwrap().unwrap();
+    let key = a.act(ME, DIRECT, say(&a, "hi", "r")).unwrap().unwrap();
     until("sent", || fake.held.lock().unwrap().convs[0].1.len() == 1);
     // Deleted by another app.
     fake.delete("direct").unwrap();
@@ -961,15 +961,15 @@ fn a_clock_that_was_set_back_changes_neither_where_answers_go_nor_what_was_read(
     a.changed(None);
     until("three", || shown(&a, DIRECT).len() == 3);
     assert_eq!(find(&a, DIRECT).unread, 1);
-    a.act(ME, DIRECT, say("answer", "r")).unwrap();
+    a.act(ME, DIRECT, say(&a, "answer", "r")).unwrap();
     until("sent", || fake.texts("theirs").contains(&"answer".to_string()));
 }
 
 /// A file of this many bytes, which is sent as it is.
-fn picture(bytes: usize, text: &str, request: &str) -> Action {
+fn picture(a: &Adapter, bytes: usize, text: &str, request: &str) -> Action {
     let data = BASE64_STANDARD.encode((0..bytes).map(|i| (i * i % 251) as u8).collect::<Vec<_>>());
     let image = NewImage { name: "cat.jpg".into(), mime: "image/jpeg".into(), width: 4, height: 3, data };
-    Action::Send { text: text.into(), reply_to: None, request: request.into(), image: Some(image) }
+    Action::Send { text: text.into(), reply_to: None, request: request.into(), run: conformance::run_of(a, ME), image: Some(image) }
 }
 
 /// The messages that are pictures.
@@ -982,7 +982,7 @@ fn pictures(a: &Adapter, conversation: &str) -> Vec<hurdling_cats_interface::Mes
 fn pieces_of(bytes: usize, text: &str) -> Vec<Typed> {
     let fake = fake();
     let (a, _) = open(&fake, &dir(&format!("pieces-{bytes}-{text}")));
-    let key = a.act(ME, DIRECT, picture(bytes, text, "r")).unwrap().unwrap();
+    let key = a.act(ME, DIRECT, picture(&a, bytes, text, "r")).unwrap().unwrap();
     until("sent", || sent(&a, DIRECT, &key) == Sent::HandedOff);
     fake.all_typed("direct")
 }
@@ -1012,7 +1012,7 @@ fn a_picture_arrives_in_any_order() {
     assert_eq!((&whole.key, whole.sender.address.as_str(), whole.sender.me), (&part.key, BOB, false));
     let Body::Media { name, caption, image: Some(size), .. } = &whole.body else { panic!("{:?}", whole.body) };
     assert_eq!((name.as_str(), caption.as_deref(), size.width, size.height), ("cat.jpg", Some("look"), 4, 3));
-    let Action::Send { image: Some(was), .. } = picture(40 << 10, "", "") else { unreachable!() };
+    let Action::Send { image: Some(was), .. } = picture(&a, 40 << 10, "", "") else { unreachable!() };
     assert_eq!(a.image(ME, DIRECT, &whole.key).unwrap(), was.data);
     assert!(heard.0.lock().unwrap().contains(&format!("changed {DIRECT}")));
     assert_eq!((find(&a, DIRECT).unread, find(&a, DIRECT).preview.as_deref()), (1, Some("look")));
@@ -1025,8 +1025,8 @@ fn a_picture_that_was_cut_short_is_sent_again_without_a_second_one() {
     let (here, dir) = (fake(), dir("cut-short"));
     *here.typed_left.lock().unwrap() = Some(5);
     let (a, _) = open(&here, &dir);
-    let key = a.act(ME, DIRECT, picture(12_000, "", "r")).unwrap().unwrap();
-    assert_eq!(a.act(ME, DIRECT, picture(12_000, "", "r")).unwrap().unwrap(), key);
+    let key = a.act(ME, DIRECT, picture(&a, 12_000, "", "r")).unwrap().unwrap();
+    assert_eq!(a.act(ME, DIRECT, picture(&a, 12_000, "", "r")).unwrap().unwrap(), key);
     until("failed", || sent(&a, DIRECT, &key) == Sent::Failed { retry: true });
     *here.typed_left.lock().unwrap() = None;
     a.act(ME, DIRECT, Action::Retry { key: key.clone() }).unwrap();
@@ -1061,7 +1061,7 @@ fn a_picture_that_a_restart_cut_short_says_so() {
 fn a_picture_in_a_group_says_when_somebody_has_it_all() {
     let fake = fake();
     let (a, _) = open(&fake, &dir("group-picture"));
-    let key = a.act(ME, "group", picture(3000, "", "r")).unwrap().unwrap();
+    let key = a.act(ME, "group", picture(&a, 3000, "", "r")).unwrap().unwrap();
     until("sent", || sent(&a, "group", &key) == Sent::HandedOff);
     assert_eq!(fake.all_typed("group").len(), 3);
     fake.typed.lock().unwrap().iter_mut().for_each(|(_, m)| m.delivered = true);

@@ -14,9 +14,11 @@
 
 use crate::{Message, Sender, Window};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::hash::{BuildHasher, Hasher, RandomState};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The contract's version. While it is 0.x, hub and adapter must agree on the first two numbers.
-pub const VERSION: &str = "0.5.0";
+pub const VERSION: &str = "0.6.0";
 
 /// The most messages one window holds. A larger `limit` is treated as this.
 pub const MAX_WINDOW: u32 = 200;
@@ -98,6 +100,9 @@ pub struct Account {
     pub new_groups: Invites,
     /// Whether `Send` takes an image. Where it doesn't, one with an image is `NotPossible`.
     pub sends_images: bool,
+    /// Names the time for which the account remembers `Send` requests, for `Send` to be meant for it: made by `new_run` when
+    /// the adapter starts or the account is opened, whenever what it remembers begins anew. Empty while nothing can be sent.
+    pub run: String,
 }
 
 /// How people can be invited to a conversation.
@@ -208,8 +213,10 @@ pub enum Action {
         text: String,
         reply_to: Option<String>,
         /// Chosen by the asker. A second `Send` to the conversation with the same id sends nothing and answers the first
-        /// one's key, so asking again after no answer is safe while the adapter runs.
+        /// one's key, so asking again after no answer is safe: an adapter that has forgotten the request has another `run`.
         request: String,
+        /// The `Account::run` this is meant for. In any other nothing is sent, and the answer is `Unavailable`.
+        run: String,
         image: Option<NewImage>,
     },
     /// Sends again a message whose state is `Failed { retry: true }`.
@@ -277,7 +284,7 @@ pub enum Code {
     /// The caller may not ask this.
     NotAllowed,
     /// The adapter isn't running or didn't answer. What was asked may still have happened: read again
-    /// before repeating anything but a `Send`.
+    /// before repeating anything but a `Send` with the same `request` and `run`.
     Unavailable,
     /// The protocol tried and failed.
     Failed,
@@ -302,6 +309,25 @@ impl std::error::Error for Error {}
 enum Reply<T> {
     Ok(T),
     Error(Error),
+}
+
+/// An `Account::run` that was never there before.
+pub fn new_run() -> String {
+    // Seeded by the system.
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u128(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    format!("{:016x}", hasher.finish())
+}
+
+impl Action {
+    /// Refuses a `Send` that is meant for another run. To be asked before anything else of the action can fail: only
+    /// `Unavailable` leaves open whether that other run has sent it.
+    pub fn meant_for(&self, here: &str) -> Result<()> {
+        match self {
+            Action::Send { run, .. } if run != here => Err(Error::new(Code::Unavailable, "The protocol has restarted since.")),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Writes a reply for the wire.

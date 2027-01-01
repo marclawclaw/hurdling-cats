@@ -662,7 +662,7 @@ TestCase {
         compare([back.text, back.note, back.state], ["keep me", "Not sent: no", "failed"])
         verify(store.mayDuplicate(back))
         store.sendAgain(back)
-        compare(sends(), [{ type: "send", text: "keep me", reply_to: "m1", request: request, image: null }])
+        compare(sends(), [{ type: "send", text: "keep me", reply_to: "m1", request: request, run: "one 0", image: null }])
         restart()
         compare(unsent(0), [])
     }
@@ -868,7 +868,6 @@ TestCase {
         store.send(store.main, "hi", null)
         tryCompare(unsent(0)[0], "state", "failed", 2000)
         bridge.failures = {}
-        const before = sends().length
         verify(!store.mayDuplicate(unsent(0)[0]))
         bridge.holdKept = true
         store.sendAgain(unsent(0)[0])
@@ -876,7 +875,8 @@ TestCase {
         adapterSays("running", 1)
         bridge.holdKept = false
         bridge.release()
-        compare(sends().length, before)
+        // Meant for the run that the person knew of, so the new one doesn't take it.
+        compare(copies("hi"), 0)
         compare(unsent(0)[0].state, "failed")
         verify(store.mayDuplicate(unsent(0)[0]))
     }
@@ -973,6 +973,43 @@ TestCase {
         tryCompare(store.main.pending[0], "state", "failed", 2000)
         verify(store.mayDuplicate(store.main.pending[0]))
         compare(sends().length, 1)
+    }
+
+    function copies(text) { return (bridge.history.x || []).filter(m => m.body.value.plain === text).length }
+
+    function test_a_quick_restart_sends_nothing_twice_data() {
+        return [{ tag: "heard of before the next try", early: true }, { tag: "heard of after all tries", early: false }]
+    }
+
+    // It was sent, the adapter stopped before it said so, and runs again before anyone looked.
+    function test_a_quick_restart_sends_nothing_twice(data) {
+        store.open(place(0))
+        bridge.losesAnswers = true
+        store.send(store.main, "hi", null)
+        compare([store.main.pending[0].state, copies("hi")], ["waiting", 1])
+        bridge.losesAnswers = false
+        bridge.restartAdapter("one")
+        bridge.adapterList = [bridge.adapter("one"), bridge.adapter("two")]
+        if (data.early)
+            bridge.event("adapters_changed")
+        tryCompare(store.main.pending[0], "state", "failed", 2000)
+        bridge.event("adapters_changed")
+        compare(copies("hi"), 1)
+        // Only the person, who was warned, sends it again.
+        verify(store.mayDuplicate(store.main.pending[0]))
+        store.sendAgain(store.main.pending[0])
+        compare(copies("hi"), 2)
+    }
+
+    function test_what_is_written_before_the_account_is_there_goes_once_it_is() {
+        store.open(place(0))
+        adapterSays("not_running", 0)
+        adapterSays("running", 0)
+        store.send(store.main, "hi", null)
+        compare(store.main.pending[0].state, "waiting")
+        adapterSays("running", 1)
+        tryVerify(() => store.main.pending.length === 0, 2000)
+        compare(copies("hi"), 1)
     }
 
     function test_a_late_thread_does_not_take_the_place_of_another() {

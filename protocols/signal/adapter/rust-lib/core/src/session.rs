@@ -73,6 +73,8 @@ pub struct Session {
     link: Mutex<Link>,
     people: Mutex<People>,
     read_receipts: Mutex<bool>,
+    /// For as long as `requests` is remembered.
+    run: String,
     /// The message each `Send` request made. Held while sending, so a repeated request waits for the first.
     requests: Mutex<HashMap<(String, String), String>>,
     /// Who waits for a picture that is being downloaded, by its row.
@@ -156,6 +158,7 @@ impl Session {
             link: Mutex::new(Link::Connecting),
             people: Mutex::default(),
             read_receipts: Mutex::new(false),
+            run: new_run(),
             requests: Mutex::default(),
             fetching: Mutex::default(),
             queued: Notify::new(),
@@ -200,6 +203,7 @@ impl Session {
             state,
             new_groups: Invites::None,
             sends_images: true,
+            run: self.run.clone(),
         }
     }
 
@@ -321,6 +325,7 @@ impl Session {
     }
 
     pub fn act(&self, chat: &str, action: Action) -> Result<Option<String>> {
+        action.meant_for(&self.run)?;
         let state = self.state(chat)?;
         let allowed = |key: &str, wanted: Can| {
             let row = self.row(chat, key)?;
@@ -332,7 +337,7 @@ impl Session {
         };
         let not_empty = |text: &str| if text.trim().is_empty() { Err(invalid("The message is empty.")) } else { Ok(()) };
         match action {
-            Action::Send { text, reply_to, request, image } => {
+            Action::Send { text, reply_to, request, image, .. } => {
                 let picture = image.map(picture).transpose()?;
                 let parts = if picture.is_some() && text.trim().is_empty() {
                     vec![]

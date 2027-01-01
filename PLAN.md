@@ -1,7 +1,7 @@
 # Hurdling Cats: plan
 
 A chat app for privacy-focused and peer-to-peer messengers, on Basecamp. Status, 2026-12-30: the hub, the chat app and
-five adapters exist, on contract 0.5. Logos Chat works on `logos.dev`, Matrix on local servers, Freenet on nodes that only
+five adapters exist, on contract 0.6. Logos Chat works on `logos.dev`, Matrix on local servers, Freenet on nodes that only
 find each other, Ratspeak between nodes on one computer, Signal with Signal's own mock server. How the chat app behaves is in [ui/DESIGN.md](ui/DESIGN.md).
 
 ## Goal
@@ -147,6 +147,9 @@ list, and any of it across module boundaries.
   `<app>_backend`, one without as `<app>`.
 - **A thread is a conversation** with its own id, which the list leaves out. It is read, written to and marked
   like any other. A protocol without threads never offers one.
+- **A message goes out once.** Asked again with the same `request`, an adapter answers and sends nothing, until it stops
+  and forgets. So each start is a `run` with its own id, a send names the run it is meant for, and no other takes it. After
+  that only the person sends it again, and is told that this may repeat it.
 - **Marking unread works everywhere.** Where a protocol can't, the hub remembers the mark, in its own file.
 - **An invitation link is a secret,** as whoever has it can use it. It is never logged, put in an error or saved by
   the UI. `open_chat` takes one where the protocol has them, and an account may then have no address of its own.

@@ -583,6 +583,7 @@ impl Provider for Adapter {
             state,
             new_groups: Invites::Addresses,
             sends_images: true,
+            run: String::new(),
         };
         Ok(match &self.inner.state.lock().unwrap().phase {
             Phase::Empty => vec![],

@@ -74,6 +74,7 @@ struct Inner {
     note: PathBuf,
     events: Arc<dyn Events>,
     world: Mutex<World>,
+    run: String,
     /// The node's place changed, or we close.
     wake: Condvar,
     /// Held from asking the node to taking its answer in, so that an old answer never replaces a newer one.
@@ -163,6 +164,7 @@ impl Adapter {
             note: dir.join("has-identity"),
             events,
             world: Mutex::default(),
+            run: new_run(),
             wake: Condvar::new(),
             reading: Mutex::default(),
             naming: Mutex::default(),
@@ -633,6 +635,7 @@ impl Provider for Adapter {
             state: self.inner.state(&world),
             new_groups: Invites::None,
             sends_images: false,
+            run: self.inner.run.clone(),
         }])
     }
 
@@ -659,6 +662,7 @@ impl Provider for Adapter {
     }
 
     fn act(&self, account: &str, conversation: &str, action: Action) -> Result<Option<String>> {
+        action.meant_for(&self.inner.run)?;
         let find =
             |key: &str| self.with_chat(account, conversation, |chat, _| chat.find(key).cloned())?.ok_or_else(|| not_found("message"));
         // Also when there is no message to look for.
@@ -669,7 +673,7 @@ impl Provider for Adapter {
         };
         match action {
             Action::Send { image: Some(_), .. } => Err(impossible("Pictures can't be sent here yet.")),
-            Action::Send { text, reply_to, request, image: None } => {
+            Action::Send { text, reply_to, request, image: None, .. } => {
                 if text.trim().is_empty() {
                     return Err(invalid("There is nothing to send."));
                 }

@@ -63,7 +63,10 @@
   app peer react <text> <emoji> with Ratspeak: the peer reacts to this message of ours
   app peer away, app peer back  with Ratspeak: the peer's node stops, and starts again
   app connect mock|matrix|logos|freenet|ratspeak|signal  add this account by the shortest way through the UI, as a precondition
-  app freeze mock|matrix        its adapter hangs: it is there, and answers nothing, until `app restart`
+  app freeze mock|matrix|hub    its adapter, or the hub, hangs: it is there, and answers nothing, until `app thaw`
+                                or `app restart`
+  app thaw mock|matrix|hub      it goes on, with all that it was asked meanwhile
+  app crash mock|matrix|hub     its process ends at once. Whoever needs it next starts it again
   app restart                   quit Basecamp with Ctrl+Q and start it again on the same profile
   app unreadable <text>         no file that the app wrote has this text in it: its profile, its home, its log
   app follow <feature>          run every `app ...` in features/<feature>.md in order, until one fails
@@ -1184,13 +1187,14 @@ def restart(run):
     basecamp(run)
 
 
-def freeze(run, which):
-    """As on a computer that is out of memory. The adapter has a process of its own."""
-    found = ours(run, f"logos_host.*hurdling_cats_{which}_module")
+def signal_to(run, which, what):
+    """To an adapter or the hub. Each has a process of its own."""
+    module = "hurdling_cats_module" if which == "hub" else f"hurdling_cats_{which}_module"
+    found = ours(run, f"logos_host.*{module}")
     if not found:
-        raise Failed(f"the adapter of {which} isn't running")
+        raise Failed(f"{module} isn't running")
     for pid, _ in found:
-        os.kill(pid, signal.SIGSTOP)
+        os.kill(pid, what)
 
 
 def unreadable(run, text):
@@ -1269,7 +1273,9 @@ def main():
         elif command == "pause": time.sleep(float(args[0]))
         elif command == "receive": receive(run, *args)
         elif command == "restart": restart(run)
-        elif command == "freeze": freeze(run, *args)
+        elif command in ("freeze", "thaw", "crash"):
+            # Frozen is as on a computer that is out of memory.
+            signal_to(run, *args, {"freeze": signal.SIGSTOP, "thaw": signal.SIGCONT, "crash": signal.SIGKILL}[command])
         elif command == "unreadable":
             result = unreadable(run, *args)
             print(result)
