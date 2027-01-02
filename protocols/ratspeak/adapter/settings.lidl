@@ -3,6 +3,12 @@
   method settings() -> tstr
   method set_name(name: tstr) -> tstr
   method add_connection(server: tstr) -> tstr
+  ; One of `servers`, by its id. `accept_limits` says that the person has seen its limits, if it has any.
+  method join_server(id: tstr, accept_limits: bool) -> tstr
   method remove_connection(name: tstr) -> tstr
   method use_local_network(on: bool) -> tstr
+  ; What to do about servers that others announce: "off", "list", or "join" some of them too.
+  method discover(how: tstr) -> tstr
+  ; One of `found`, by its id.
+  method join_found(id: tstr) -> tstr
   event settings_changed()

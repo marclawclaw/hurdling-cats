@@ -7,7 +7,8 @@
 
 use crate::{
     Events,
-    chats::Chats,
+    chats::{Chats, now_ms},
+    history::History,
     interface::{contract::*, *},
     network::{Line, Network, Trouble},
     secrets::{self, Key, KeyIn},
@@ -33,6 +34,8 @@ pub const SETTINGS_APP: &str = "hurdling_cats_signal_ui";
 const SERVER: Duration = Duration::from_secs(50);
 /// A code is good for about a minute, so new ones are fetched for as long as this.
 const LINKING: Duration = Duration::from_secs(10 * 60);
+/// Signal Desktop waits as long for the phone to send its chats.
+const HISTORY: Duration = Duration::from_secs(60 * 60);
 /// The hub reads the list of a connected adapter at least twice in this time.
 const HUB_READS: Duration = Duration::from_secs(75);
 /// libsignal's post-quantum keys need much of it.
@@ -133,6 +136,8 @@ pub struct Linked {
     pub read_receipts: Option<bool>,
     /// Whether the phone has still to tell which messages disappear. Until then people can't be written to.
     pub waiting: bool,
+    /// What became of the chats from before linking.
+    pub history: Option<History>,
 }
 
 type Told<T> = std::result::Result<T, String>;
@@ -236,6 +241,7 @@ impl Adapter {
             device: None,
             read_receipts: None,
             waiting: false,
+            history: None,
         };
         let (account, key_in) = match &state.phase {
             Phase::Empty => (None, state.keyring.map(|k| if k { KeyIn::Keyring } else { KeyIn::File })),
@@ -252,6 +258,7 @@ impl Adapter {
                         device: s.me.device.clone(),
                         read_receipts: Some(s.read_receipts()),
                         waiting: s.waiting(),
+                        history: s.history(),
                     }),
                     Some(a.key_in),
                 )
@@ -589,6 +596,9 @@ impl Shared {
             self.events.settings_changed();
             let finish = async {
                 let chats = Chats::open(&dir.join("chats.db"), &key).map_err(text)?;
+                let archive = line.history_key().map(|key| (key, now_ms() + HISTORY.as_millis() as u64));
+                let declined = || "Your phone didn't offer them, or you chose not to send them.".to_owned();
+                chats.expect_history(archive.ok_or_else(declined)).map_err(text)?;
                 let session = Session::new(&store, chats, self.events.clone()).await?;
                 let account = Known { user: session.me.id.clone(), phone: session.me.phone.clone(), id: id.clone(), key_in: place };
                 let marker = serde_json::to_vec(&account).map_err(text)?;

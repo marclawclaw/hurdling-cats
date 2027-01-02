@@ -52,7 +52,8 @@ TestCase {
 
     function some(account, more) {
         return none(Object.assign({ account: Object.assign({
-            phone: "+41791234567", name: "Marmalade", state: { type: "online" }, open: true, device: "Hurdling Cats", read_receipts: true, waiting: false
+            phone: "+41791234567", name: "Marmalade", state: { type: "online" }, open: true, device: "Hurdling Cats", read_receipts: true, waiting: false,
+            history: { type: "here" }
         }, account) }, more))
     }
 
@@ -100,6 +101,7 @@ TestCase {
         verify(!shown("qr"))
         bridge.now(none({ busy: "linking", link: url }))
         verify(shown("how").text.indexOf("Linked devices") > 0)
+        verify(shown("how").text.indexOf("transfer your message history") > 0)
         const code = shown("qr")
         verify(code.valid && code.fits)
         const picture = grabImage(app)
@@ -131,6 +133,20 @@ TestCase {
         verify(!shown("waiting"))
         bridge.now(some({ waiting: true }))
         verify(shown("waiting"))
+    }
+
+    function test_what_became_of_older_messages() {
+        start(some({ history: { type: "coming" } }))
+        verify(shown("history").text.indexOf("Keep Signal open") > 0)
+        bridge.now(some())
+        verify(shown("history").text.indexOf("were taken from your phone") > 0)
+        bridge.now(some({ history: { type: "missing", value: "They didn't arrive\u202e in time." } }))
+        verify(shown("history").text.indexOf("They didn't arrive  in time. To try for them, unlink") > 0)
+        bridge.now(some({ history: { type: "not_asked" } }))
+        verify(shown("history").text.indexOf("was linked before") > 0)
+        verify(shown("history").text.indexOf("unlink this device below and link it again") > 0)
+        bridge.now(some({ history: null }))
+        verify(!shown("history"))
     }
 
     function test_a_key_in_a_file_is_said() {
@@ -212,6 +228,7 @@ TestCase {
         start(none())
         app.width = 360
         for (const s of [none(), none({ busy: "linking", link: url }), some({ device: "x".repeat(50) }, { key_in: "file" }),
+                         some({ history: { type: "missing", value: "They are too large to be read here." } }),
                          some({ open: false, state: { type: "attention", value: "The system keyring is locked." } })]) {
             bridge.now(s)
             waitForRendering(app)

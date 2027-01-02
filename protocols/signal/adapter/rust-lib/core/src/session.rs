@@ -4,8 +4,10 @@
 use crate::{
     Events,
     chats::{Chats, Job, Row, now_ms},
+    history::{Archive, Broken, History},
     interface::{contract::*, *},
-    network::{Line, Trouble},
+    network::{Line, Offer, Trouble},
+    secrets::Key,
     translate::{self, Event, Name, Part, Picture, Quoted, chat_id},
 };
 use base64::{Engine as _, prelude::BASE64_STANDARD as BASE64};
@@ -31,6 +33,7 @@ use std::{
 };
 use tokio::{
     sync::{Notify, mpsc},
+    task::yield_now,
     time::{sleep, timeout},
 };
 
@@ -45,6 +48,10 @@ const RETRY: Duration = Duration::from_secs(5);
 const MAX_RETRY: Duration = Duration::from_secs(300);
 /// People are read again only so often while messages pour in.
 const SETTLE: Duration = Duration::from_secs(2);
+/// How many parts of the phone's archive are read at once. Calls wait that long, as does what arrives.
+const PARTS: u64 = 500;
+/// Of how many messages the phone is told at once that they were read.
+const READ: usize = 500;
 const WAITING: &str = "Waiting for your phone to say whether messages here disappear. Open Signal on it.";
 const UNLINKED: &str = "Signal no longer knows this device. Unlink it in Signal Settings, then link it again.";
 
@@ -84,6 +91,8 @@ pub struct Session {
     /// Contact lists the phone sent, and whether each has them all. Fetched one after the other.
     lists: Mutex<Vec<(AttachmentPointer, bool)>>,
     listed: Notify,
+    /// What was said of messages while the phone's archive is awaited, which may hold them. `None` otherwise.
+    held: Mutex<Option<Vec<Content>>>,
 }
 
 /// What presage's store knows of others, by service id and by conversation id.
@@ -91,6 +100,8 @@ pub struct Session {
 struct People {
     persons: HashMap<String, Person>,
     groups: HashMap<String, Group>,
+    /// Groups that only the phone's archive had.
+    left: HashSet<String>,
 }
 
 #[derive(Clone, Default)]
@@ -151,6 +162,7 @@ impl Session {
         let phone: String = account.phone_number.to_string().chars().filter(|c| c.is_ascii_digit() || *c == '+').collect();
         let me =
             Me { id: ServiceId::from(account.service_ids.aci()).service_id_string(), phone, device: account.device_name().map(Into::into) };
+        let awaited = chats.expected().map_err(|e| e.message)?.is_some();
         let s = Arc::new(Self {
             me,
             chats,
@@ -165,6 +177,7 @@ impl Session {
             expiring: Notify::new(),
             lists: Mutex::default(),
             listed: Notify::new(),
+            held: Mutex::new(awaited.then(Vec::new)),
         });
         s.read_people(store).await;
         s.take_leftovers(store).await;
@@ -186,6 +199,11 @@ impl Session {
     /// Whether chats with one person can't be written to yet, as their timers are not known.
     pub fn waiting(&self) -> bool {
         !self.chats.all_timers_told().unwrap_or(false)
+    }
+
+    /// What became of the chats from before linking.
+    pub fn history(&self) -> Option<History> {
+        self.chats.history().ok()
     }
 
     pub fn account(&self) -> Account {
@@ -224,7 +242,7 @@ impl Session {
                 let group = id.starts_with("group-");
                 Ok(Conversation {
                     name: if group {
-                        people.groups.get(&id).map(|g| g.title.clone()).unwrap_or_default()
+                        people.groups.get(&id).map(|g| g.title.clone()).or_else(|| people.name(&id)).unwrap_or_default()
                     } else if id == self.me.id {
                         "Note to Self".into()
                     } else {
@@ -237,7 +255,8 @@ impl Session {
                     unread: counts.unread,
                     mentions: if group { counts.mentions } else { counts.unread },
                     unread_threads: 0,
-                    marked_unread: false,
+                    // Not counted, as the person is told of what is counted, and their phone told them of these.
+                    marked_unread: counts.unread_there,
                     activity_ms: newest.as_ref().map_or(0, |r| r.at),
                     preview: newest.map(|r| translate::preview(&r.body)),
                     invites: Invites::None,
@@ -290,7 +309,7 @@ impl Session {
             .collect::<Result<Vec<_>>>()?;
         let people = self.people.lock().unwrap();
         let messages = rows.into_iter().zip(quoted).map(|(row, held)| self.message(&people, row, held, writable)).collect();
-        // Signal gives a new device no history, and doesn't say whether there was any.
+        // A phone may send no history, or not all there ever was.
         Ok(Window { messages, older: if more { Older::More } else { Older::Gone }, read_to })
     }
 
@@ -387,6 +406,10 @@ impl Session {
                 let row = allowed(&key, Can::Edit)?;
                 not_empty(&text)?;
                 let Body::Text { plain: was, .. } = row.body else { return Err(impossible("Only text can be edited.")) };
+                // An edit replaces all of the message.
+                if self.chats.lacks_files(chat, &row.name)? {
+                    return Err(impossible("This message has a file that isn't here and would be lost. Edit it on your phone."));
+                }
                 let revision = now_ms().max(row.latest + 1);
                 self.chats.set_body(chat, &row.name, &Body::text(text))?;
                 self.chats.add_revision(chat, &row.name, revision)?;
@@ -424,7 +447,9 @@ impl Session {
                 if messages.is_empty() {
                     return Ok(None);
                 }
-                self.post(chat, &Job::Read { messages })?;
+                for messages in messages.chunks(READ) {
+                    self.post(chat, &Job::Read { messages: messages.to_vec() })?;
+                }
             }
             Action::MarkUnread { .. } => return Err(impossible("Signal's phone app doesn't tell linked devices about this.")),
             Action::Thread { .. } => {
@@ -546,7 +571,8 @@ impl Session {
             self.send(&line, &store),
             self.expire(),
             self.keep_people(&line, &store, &stale),
-            self.keep_timers(&line)
+            self.keep_timers(&line),
+            self.take_history(&line, &store, &stale)
         );
     }
 
@@ -647,9 +673,17 @@ impl Session {
             }
         }
         let mut chats: Vec<String> = Vec::new();
+        let mut again = false;
         for (chat, event) in &events {
             if *event == Event::People {
                 stale.notify_one();
+            }
+            if !matches!(event, Event::Message(_) | Event::People) && self.held.lock().unwrap().is_some() {
+                again = true;
+                // The whole chat goes once it is there.
+                if matches!(event, Event::ForgetChat { .. }) {
+                    continue;
+                }
             }
             let admin = matches!(event, Event::AdminDelete { by, .. }
                 if self.people.lock().unwrap().groups.get(chat).is_some_and(|g| g.admins.contains(by)));
@@ -670,7 +704,64 @@ impl Session {
         for chat in chats {
             self.changed(&chat);
         }
-        true
+        if again && let Some(held) = &mut *self.held.lock().unwrap() {
+            held.push(content.clone());
+        }
+        !again
+    }
+
+    /// Waits for the chats that the phone sends after linking, and reads them. Messages come and go meanwhile.
+    async fn take_history(&self, line: &impl Line, store: &SqliteStore, stale: &Notify) {
+        let Ok(Some((key, until))) = self.chats.expected() else { return };
+        let mut wait = RETRY;
+        let end = loop {
+            match line.history().await {
+                Ok(Offer::Here(archive)) => break self.import(&archive, key).await.map_or_else(History::Missing, |()| History::Here),
+                Ok(Offer::None(why)) => break History::Missing(why),
+                Err(Trouble::TooLarge) => break History::Missing("They are too large to be read here.".into()),
+                _ if now_ms() >= until => break History::Missing("They didn't arrive in time.".into()),
+                Ok(Offer::Later) => wait = RETRY,
+                Err(_) => {
+                    sleep(wait).await;
+                    wait = (wait * 2).min(MAX_RETRY);
+                }
+            }
+        };
+        let held = self.held.lock().unwrap().take();
+        for content in held.unwrap_or_default() {
+            if self.take(&content, store, stale).await
+                && let Ok(thread) = Thread::try_from(&content)
+            {
+                clear(store, &thread, sent_at(&content)).await;
+            }
+        }
+        while self.chats.end_history(&end).is_err() {
+            sleep(RETRY).await;
+        }
+        self.read_people(store).await;
+        self.expiring.notify_one();
+        self.chats.shown().unwrap_or_default().iter().for_each(|(chat, _)| self.changed(chat));
+    }
+
+    async fn import(&self, archive: &[u8], key: Key) -> std::result::Result<(), String> {
+        let broken = |_: Broken| "What your phone sent can't be read.".to_owned();
+        let mut archive = Archive::open(archive, key, &self.me.id).await.map_err(broken)?;
+        let (mut first, mut next) = (0, 0);
+        loop {
+            let mut past = Vec::new();
+            while next - first < PARTS
+                && let Some(frame) = archive.next().await.map_err(broken)?
+            {
+                next += 1;
+                past.extend(archive.read(frame, now_ms()));
+            }
+            if next == first {
+                return Ok(());
+            }
+            self.chats.import(&self.me.id, first, next, &past).map_err(|e| e.message)?;
+            first = next;
+            yield_now().await;
+        }
     }
 
     /// Messages that had reached presage's store and not ours when the adapter stopped.
@@ -1041,7 +1132,8 @@ impl Session {
         }
         let (Ok(contacts), Ok(groups)) = (store.contacts().await, store.groups().await) else { return };
         let blocked: HashSet<String> = store.blocked().await.unwrap_or_default().iter().map(chat_id).collect();
-        let mut people = People::default();
+        let left = self.chats.left_groups().unwrap_or_default().into_iter().collect();
+        let mut people = People { left, ..Default::default() };
         for (id, name) in self.chats.names().unwrap_or_default() {
             people.persons.entry(id).or_default().name = real_name(&name);
         }
@@ -1128,6 +1220,7 @@ impl People {
             Some(g) if g.left => ConversationState::Ended("You are no longer in this group.".into()),
             Some(g) if g.invited => ConversationState::ReadOnly("You were invited. Accept it in Signal on your phone.".into()),
             Some(g) if g.blocked => ConversationState::ReadOnly("You blocked this group.".into()),
+            None if self.left.contains(chat) => ConversationState::Ended("You are no longer in this group.".into()),
             None if self.persons.get(chat).is_some_and(|p| p.blocked) => ConversationState::ReadOnly("You blocked this person.".into()),
             _ => ConversationState::Joined,
         }

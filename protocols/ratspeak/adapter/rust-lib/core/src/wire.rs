@@ -28,7 +28,7 @@ const ANSWER: Duration = Duration::from_secs(20);
 pub enum Kind {
     /// May read and write messages, and little else.
     Messenger,
-    /// May also change connections.
+    /// May also change connections, and hears which servers were found.
     NetworkApp,
 }
 

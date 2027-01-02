@@ -48,7 +48,11 @@ TestCase {
 
     function some(more) {
         return Object.assign({ state: { type: "online" }, open: true, name: "Alice", address: "9aa01f933354139349e4590a3d598331",
-                               connections: [{ name: "mesh.example.org:4242", state: "up" }], local: false, in_hub: false }, more)
+                               connections: [{ name: "mesh.example.org:4242", state: "up" }], local: false, in_hub: false,
+                               servers: [{ id: "ruby", name: "Ruby", runs_it: "ratspeak", place: "", limits: "" },
+                                         { id: "diamond", name: "Diamond", runs_it: "ratspeak", place: "", limits: "Not more than 50." },
+                                         { id: "rmap", name: "RMAP", runs_it: "community", place: "Italy", limits: "" }],
+                               discovery: "off", found: [] }, more)
     }
 
     function start(settings) {
@@ -89,8 +93,8 @@ TestCase {
         press("save")
         compare(bridge.calls, [["set_name", "Alice"]])
 
-        bridge.now(some({ state: { type: "attention", value: "Add a connection in Ratspeak Settings." }, connections: [] }))
-        compare(shown("state").text, "Add a connection below")
+        bridge.now(some({ state: { type: "attention", value: "Nobody can be reached yet." }, connections: [] }))
+        compare(shown("state").text, "Connect to a server below")
         compare(shown("address").text, "9aa01f933354139349e4590a3d598331")
         verify(!shown("addConnection").enabled)
         shown("server").text = "mesh.example.org"
@@ -111,6 +115,86 @@ TestCase {
         bridge.now(some())
         compare(shown("connectionState0").text, "Connected")
         compare(shown("state").text, "Connected")
+    }
+
+    function test_a_server_is_chosen() {
+        start(some({ state: { type: "attention", value: "Nobody can be reached yet." }, connections: [] }))
+        verify(shown("sees").text.includes("your IP address"))
+        verify(shown("alone"))
+        compare(bridge.calls, [])
+        compare([shown("ratspeaks0").text, shown("communitys0").text, shown("communitysAbout0").text], ["Ruby", "RMAP", "Italy"])
+        compare(shown("ratspeaksConnect0").Accessible.name, "Connect to Ruby")
+        press("ratspeaksConnect0")
+        press("communitysConnect0")
+        compare(bridge.calls, [["join_server", "ruby", false], ["join_server", "rmap", false]])
+        bridge.now(some({ state: { type: "connecting" }, connections: [{ name: "Ruby", state: "connecting" }] }))
+        verify(!shown("ratspeaks0") && !shown("alone"))
+        press("moreServers")
+        press("ratspeaksConnect1")
+        verify(shown("limited"))
+        press("moreServers")
+        verify(!shown("ratspeaks0"))
+        press("moreServers")
+        verify(shown("ratspeaks0") && !shown("limited"))
+    }
+
+    function test_a_connection_says_where_it_leads() {
+        start(some({ connections: [{ name: "Ruby", state: "up", address: "false.example.org:1" }, { name: "Emerald", state: "up" }] }))
+        compare(shown("connectionState0").text, "Connected, false.example.org:1")
+        compare(shown("connectionState1").text, "Connected")
+    }
+
+    function test_a_refusal_comes_into_view() {
+        height = 500
+        start(some())
+        const view = app.children.find(c => c.contentItem && c.contentItem.contentY !== undefined).contentItem
+        view.contentY = 300
+        bridge.refusal = "No."
+        press("moreServers")
+        shown("server").text = "x"
+        press("addConnection")
+        compare(view.contentY, 0)
+        height = 1200
+    }
+
+    function test_limits_are_shown_before_connecting() {
+        start(some({ state: { type: "attention", value: "" }, connections: [] }))
+        compare(shown("ratspeaksAbout1").text, "Has stricter limits")
+        press("ratspeaksConnect1")
+        compare(bridge.calls, [])
+        compare([shown("limited").title, shown("limited").message], ["Diamond has limits", "Not more than 50."])
+        press("refuseLimits")
+        verify(!shown("limited"))
+        press("ratspeaksConnect1")
+        press("acceptLimits")
+        compare(bridge.calls, [["join_server", "diamond", true]])
+        verify(!shown("limited"))
+    }
+
+    function test_servers_are_found_when_asked() {
+        start(some({ connections: [], state: { type: "attention", value: "" } }))
+        verify(!shown("find"))
+        bridge.now(some())
+        verify(!shown("find").checked && !shown("join") && !shown("foundNone"))
+        mouseClick(shown("find"))
+        compare(bridge.calls, [["discover", "list"]])
+        verify(!shown("find").checked)
+        bridge.now(some({ discovery: "list" }))
+        verify(shown("find").checked && !shown("join").checked && shown("foundNone"))
+        verify(shown("foundNone").text.startsWith("No other servers found so far"))
+        bridge.now(some({ discovery: "list", found: [{ id: "c", name: "<b>Cat</b>\u202e cafe", address: "cafe.example.org:4242", joined: false },
+                                                     { id: "d", name: "Dog", address: "dog.example.org:1", joined: true }] }))
+        verify(!shown("foundNone"))
+        compare([shown("found0").text, shown("found0").textFormat], ["<b>Cat</b>  cafe", Text.PlainText])
+        compare(shown("foundAbout1").text, "dog.example.org:1, connected")
+        verify(!shown("foundConnect1"))
+        press("foundConnect0")
+        mouseClick(shown("join"))
+        compare(bridge.calls.slice(1), [["join_found", "c"], ["discover", "join"]])
+        bridge.now(some({ discovery: "join" }))
+        mouseClick(shown("join"))
+        mouseClick(shown("find"))
+        compare(bridge.calls.slice(3), [["discover", "list"], ["discover", "off"]])
     }
 
     function test_connections_that_fail_can_be_removed() {
@@ -152,6 +236,7 @@ TestCase {
     function test_typing_is_kept() {
         start(some())
         shown("nickname").text = "Al"
+        press("moreServers")
         shown("server").text = "mesh"
         bridge.now(some({ local: true }))
         compare(shown("nickname").text, "Al")
@@ -164,6 +249,9 @@ TestCase {
         start(some())
         bridge.intentRequested("r1", "chat.account.add", {}, "Hurdling Cats")
         verify(shown("adding").title.startsWith("Hurdling Cats asks"))
+        verify(!shown("adding").message.includes("Nobody can be reached"))
+        bridge.now(some({ state: { type: "attention", value: "" }, connections: [] }))
+        verify(shown("adding").message.includes("Nobody can be reached"))
         bridge.now(some())
         compare(bridge.responses.length, 0)
         bridge.intentRequested("r2", "chat.account.add", {}, "")
@@ -171,6 +259,10 @@ TestCase {
         press("allow")
         compare(bridge.responses[1], ["r2", true, { module: "hurdling_cats_ratspeak_module" }, ""])
         verify(!shown("adding"))
+        bridge.intentRequested("r3", "chat.account.add", {}, "")
+        press("register")
+        compare(bridge.responses[2], ["r3", true, { module: "hurdling_cats_ratspeak_module" }, ""])
+        compare(bridge.requests.length, 0)
     }
 
     function test_refusals_and_silence_show() {

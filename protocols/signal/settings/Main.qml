@@ -231,7 +231,7 @@ Rectangle {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 text: "This links Hurdling Cats to the Signal account on your phone, as Signal Desktop does. "
-                      + "Your phone stays the main device, and older messages stay there."
+                      + "Your phone stays the main device. It can send your older messages here when you link it."
             }
             LogosNotice {
                 objectName: "unofficial"
@@ -269,6 +269,7 @@ Rectangle {
                 wrapMode: Text.Wrap
                 text: root.settings.link
                     ? "1. Open Signal on your phone.\n2. Go to Settings > Linked devices.\n3. Choose to link a new device, and scan this code."
+                      + "\n4. If your phone asks, choose to transfer your message history. You can't do it later without linking again."
                       + "\n\nThe code changes about every minute. Only ever scan it from your own screen."
                     : "Waiting for Signal…"
             }
@@ -342,6 +343,22 @@ Rectangle {
                       + "not to single people. Open Signal on your phone."
             }
 
+            Heading { visible: history.visible; text: "Older messages" }
+            Note {
+                id: history
+                objectName: "history"
+                readonly property var past: form.account.history || ({})
+                readonly property string again: " To try for them, unlink this device below and link it again, and choose on your phone to "
+                                                + "transfer your message history. Unlinking removes the messages that are here now."
+                visible: text !== ""
+                text: ({
+                    coming: "Your phone is sending your chats from before linking. Keep Signal open on it. You can write and read here meanwhile.",
+                    here: "Your chats from before linking were taken from your phone.",
+                    missing: "Your chats from before linking are not here. " + root.clean(past.value) + again,
+                    not_asked: "Your chats from before linking are not here: this device was linked before Hurdling Cats could take them." + again
+                })[past.type] || ""
+            }
+
             Heading { text: "Hurdling Cats" }
             Row {
                 visible: !root.settings || !root.settings.in_hub
@@ -389,9 +406,9 @@ Rectangle {
             Heading { text: "Good to know" }
             Note {
                 objectName: "limits"
-                text: "Messages from before linking stay on your phone. Pictures are kept here with the chat, encrypted. "
-                      + "Videos and other files show as their names only; stories and calls don't show. Disappearing messages are deleted "
-                      + "here on time while the adapter runs, or else when it next starts."
+                text: "Pictures are kept here with the chat, encrypted. Signal's servers keep them for some weeks only, so older ones "
+                      + "from before linking can't be shown. Videos and other files show as their names only; stories and calls don't show. "
+                      + "Disappearing messages are deleted here on time while the adapter runs, or else when it next starts."
             }
             Note {
                 objectName: "licence"

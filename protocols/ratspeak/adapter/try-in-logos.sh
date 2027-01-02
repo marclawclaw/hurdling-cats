@@ -48,7 +48,7 @@ for module in hurdling_cats_ratspeak_ui_backend hurdling_cats_ui_backend; do ctl
 
 echo "-- nobody but the hub and the settings app may ask"
 until_true "waiting for a name" '.state.type == "attention" and .open == false and .name == ""' set_up settings
-for call in accounts settings "set_name x" "add_connection x" "window x y z 1"; do
+for call in accounts settings "set_name x" "add_connection x" "join_server rmap true" "discover join" "join_found x" "window x y z 1"; do
   # shellcheck disable=SC2086
   [[ $(ctl call $A $call | jq -r .result | jq -r .error.code) == not_allowed ]] || fail "logosctl may call $call"
 done
@@ -61,6 +61,8 @@ done_with set_name '"Marmalade"'
 until_true "named" '.open and .name == "Marmalade" and (.address | length) == 32 and .state.type == "attention"' set_up settings
 [[ -n $(ours) ]] || fail "our node doesn't run"
 refused invalid add_connection '"nonsense"'
+refused invalid join_server '"ratspeak-diamond"' false
+refused invalid discover '"everything"'
 done_with add_connection "\"127.0.0.1:$PORT\""
 until_true "online" '.state.type == "online" and .connections == [{name: "127.0.0.1:'$PORT'", state: "up"}]' set_up settings
 
