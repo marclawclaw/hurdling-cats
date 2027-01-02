@@ -556,6 +556,7 @@ const SHORT: Waits = Waits {
     offline: Duration::from_millis(300),
     change: Duration::from_millis(1500),
     let_in: Duration::ZERO,
+    answer: Duration::from_millis(500),
 };
 
 fn open(fake: &Arc<Fake>, dir: &std::path::Path) -> (Adapter, Arc<Heard>) {
@@ -947,6 +948,10 @@ fn an_account_is_shown_while_chat_module_does_not_answer() {
     let shown = || a.accounts().unwrap();
     // Not the temporary one, which ended.
     assert_eq!(shown().iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), [ME]);
+    // Its calls are refused for a moment when it has just been loaded, which needs nobody's attention.
+    until("asked", || fake.deaf.load(Ordering::Relaxed) < u64::MAX);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!((&shown()[0].state, &a.settings().connection), (&AccountState::Connecting, &AccountState::Connecting));
     until("said", || matches!(&shown()[0].state, AccountState::Attention(why) if why.contains("not answering")));
     // Nothing can be sent, and that no chats are listed doesn't mean that there are none.
     assert_eq!((shown()[0].run.as_str(), shown()[0].new_groups), ("", Invites::None));

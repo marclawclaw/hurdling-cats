@@ -70,6 +70,9 @@ pub struct Waits {
     pub change: Duration,
     /// Between two tries to let in somebody who used a link. Each looks them up in Logos' directory.
     pub let_in: Duration,
+    /// Until "not answering" is said of a chat_module that is starting. Logos refuses a module's calls for
+    /// a moment after loading it, and a start can take a while.
+    pub answer: Duration,
 }
 
 impl Default for Waits {
@@ -79,6 +82,7 @@ impl Default for Waits {
             offline: Duration::from_secs(120),
             change: Duration::from_secs(300),
             let_in: Duration::from_secs(60),
+            answer: Duration::from_secs(60),
         }
     }
 }
@@ -705,6 +709,8 @@ struct State {
     /// Offline for longer than it takes to find others.
     offline_long: bool,
     reachable: bool,
+    /// Hasn't answered yet since the adapter started, and may still be starting.
+    starting: bool,
     /// By chat_module's id.
     sessions: HashMap<String, Session>,
     /// Left since chat_module was last asked for its list, which may still have them.
@@ -765,6 +771,7 @@ struct Inner {
     events: Arc<dyn Events>,
     file: File,
     waits: Waits,
+    opened: Instant,
     state: Mutex<State>,
     jobs: mpsc::Sender<Job>,
 }
@@ -977,6 +984,9 @@ impl State {
         let detail = &self.delivery.detail;
         let offline = |or: &str| AccountState::Offline(if detail.is_empty() { or.into() } else { detail.clone() });
         if !self.reachable {
+            if self.starting && !self.kept().is_empty() {
+                return AccountState::Connecting;
+            }
             return AccountState::Offline("Logos Chat is not answering".into());
         }
         if self.accounts.is_empty() && !self.kept().is_empty() && !self.running() {
@@ -1801,11 +1811,17 @@ impl Inner {
     fn sync(&self, force: Option<&str>, all: bool) {
         let status = match self.chat.status() {
             Ok(status) => status,
-            Err(_) => return self.update(&[], |s| s.reachable = false),
+            Err(_) => {
+                return self.update(&[], |s| {
+                    s.reachable = false;
+                    s.starting &= self.opened.elapsed() < self.waits.answer;
+                })
+            }
         };
         let stopped = status.delivery_state == "stopped";
         self.update(&[], |s| {
             s.reachable = true;
+            s.starting = false;
             s.delivery = status;
             s.offline_since = (s.delivery.delivery_state == "offline").then(|| s.offline_since.unwrap_or_else(Instant::now));
             s.offline_long = s.offline_since.is_some_and(|t| t.elapsed() >= self.waits.offline);
@@ -2500,6 +2516,7 @@ impl Adapter {
             events,
             file,
             waits,
+            opened: Instant::now(),
             state: Mutex::new(State {
                 saved,
                 readdressed: false,
@@ -2511,6 +2528,7 @@ impl Adapter {
                 offline_since: None,
                 offline_long: false,
                 reachable: true,
+                starting: true,
                 sessions: HashMap::new(),
                 outbox: Vec::new(),
                 resending: HashSet::new(),
