@@ -29,6 +29,9 @@ Rectangle {
     property bool accountWasThere: false
 
     readonly property bool ready: settings !== null && settings.running && settings.identities.length > 0
+    // An account is on this computer, and Logos Chat doesn't say so now: it is starting, or doesn't answer.
+    readonly property bool waiting: settings !== null && !ready && settings.known && !settings.networks.after_restart
+    readonly property bool starting: waiting && settings.connection.type === "connecting"
     readonly property var networks: settings ? settings.networks : { private: null, joined: [], after_restart: false }
     readonly property string networkName: networks.private ? clean(networks.private.name) : "Logos' public network"
     readonly property var identities: settings ? settings.identities : []
@@ -497,6 +500,15 @@ Rectangle {
                     shown: message !== ""
                 }
 
+                LogosNotice {
+                    objectName: "waiting"
+                    Layout.fillWidth: true
+                    severity: root.starting ? LogosNotice.Info : LogosNotice.Warning
+                    shown: root.waiting
+                    title: root.starting ? "Logos Chat is starting…" : "Logos Chat isn't answering"
+                    message: "Your account and its chats are still on this computer."
+                             + (root.starting ? "" : " Try again below. If that doesn't help, quit Basecamp and start it again.")
+                }
                 Note {
                     visible: root.settings === null
                     text: "Starting…"
@@ -730,13 +742,13 @@ Rectangle {
                 }
 
                 LogosFormLayout {
-                    visible: root.settings !== null && !root.networks.after_restart
+                    visible: root.settings !== null && !root.networks.after_restart && !root.starting
                              && (!root.settings.running || root.settings.connection.type === "offline" || root.broken)
                     Layout.fillWidth: true
                     rightActions: [
                         LogosButton {
                             objectName: "start"
-                            text: root.ready ? "Try again" : "Start account"
+                            text: root.ready || root.waiting ? "Try again" : "Start account"
                             variant: LogosButton.Variant.Primary
                             enabled: !root.busy
                             onClicked: root.act("start", [network.currentText])

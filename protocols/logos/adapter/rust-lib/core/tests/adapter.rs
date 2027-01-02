@@ -926,6 +926,38 @@ fn unread_and_the_read_position_outlive_a_restart_and_no_text_is_saved() {
     }
 }
 
+/// As when chat_module hangs in its start. Its account would look as if it were gone.
+#[test]
+fn an_account_is_shown_while_chat_module_does_not_answer() {
+    let fake = Arc::new(Fake::default());
+    let dir = dir("silent");
+    let open = || Adapter::open(&dir, fake.clone(), Arc::new(Heard::default()), SHORT);
+    let a = open();
+    assert!(!a.settings().known);
+    a.start("logos.dev").unwrap();
+    until("started", || a.accounts().unwrap().iter().any(|a| a.state == AccountState::Online));
+    a.new_identity("", true).unwrap();
+    until("made", || a.accounts().unwrap().len() == 2);
+    drop(a);
+
+    fake.held.lock().unwrap().running = false;
+    fake.deaf.store(u64::MAX, Ordering::Relaxed);
+    let a = open();
+    let shown = || a.accounts().unwrap();
+    // Not the temporary one, which ended.
+    assert_eq!(shown().iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), [ME]);
+    until("said", || matches!(&shown()[0].state, AccountState::Offline(why) if why.contains("not answering")));
+    // Nothing can be sent, and that no chats are listed doesn't mean that there are none.
+    assert_eq!((shown()[0].run.as_str(), shown()[0].new_groups), ("", Invites::None));
+    assert!(a.conversations(ME).is_err());
+    let s = a.settings();
+    assert!(s.known && s.identities.is_empty() && matches!(s.connection, AccountState::Offline(_)), "{s:?}");
+
+    fake.deaf.store(0, Ordering::Relaxed);
+    until("back", || shown()[0].state == AccountState::Online && !shown()[0].run.is_empty());
+    assert!(a.conversations(ME).is_ok());
+}
+
 #[test]
 fn starts_only_what_was_started_here_and_is_not_running() {
     let fake = Arc::new(Fake::default());
@@ -1538,7 +1570,8 @@ fn a_change_to_a_group_shows_once_it_is_made() {
     until("made", || find(&a, &id).changing.is_empty());
     let group = find(&a, &id);
     assert_eq!((group.name.as_str(), group.inviters, bob().unwrap().role), ("Dogs", Some(Inviters::Admins), Role::Admin));
-    assert!(heard.0.lock().unwrap().contains(&format!("changed {id}")));
+    // It is told after it shows.
+    until("told", || heard.0.lock().unwrap().contains(&format!("changed {id}")));
 
     a.manage(ME, &id, Change::Remove { address: BOB.into() }).unwrap();
     a.changed(Some(&id));
