@@ -80,7 +80,11 @@ Item {
                     id: avatar
                     anchors.verticalCenter: parent.verticalCenter
                     active: !!root.titled
-                    sourceComponent: Avatar { objectName: "headerAvatar"; face: Logic.chatFace(root.titled) }
+                    sourceComponent: Avatar {
+                        objectName: "headerAvatar"
+                        face: Logic.chatFace(root.titled)
+                        protocol: root.store.protocols[root.titled.place.module] || null
+                    }
                 }
 
                 LogosAbstractButton {
@@ -125,7 +129,7 @@ Item {
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     height: 20
-                    readonly property var widths: [vanishing, address, nameLink, protocol, speaker].map(function (i) {
+                    readonly property var widths: [vanishing, address, nameLink, speaker].map(function (i) {
                         return i.wanted ? i.implicitWidth + separation : 0
                     })
                     readonly property int separation: 14
@@ -222,20 +226,8 @@ Item {
                             }
                         }
                         Part {
-                            id: protocol
-                            place: 3
-                            wanted: !!root.adapter
-                            Dot {}
-                            LogosText {
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: root.adapter ? Logic.clean(root.adapter.info.protocol) : ""
-                                color: Theme.palette.textSecondary
-                                font.pixelSize: Theme.typography.secondaryText
-                            }
-                        }
-                        Part {
                             id: speaker
-                            place: 4
+                            place: 3
                             wanted: composer.severalAccounts
                             Dot {}
                             LogosText {

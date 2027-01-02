@@ -32,8 +32,8 @@ TestCase {
         compare(all.map(a => Logic.accountLabel(all, a, "P")), ["Fry @a · P", "Fry a2a5fa09…989d60 · throwaway · P", "@c · P"])
         compare(Logic.accountLabel(all.slice(0, 1), all[0], "P"), "Fry · P")
         const adapters = [{ module: "m", accounts: all }]
-        compare(Logic.protocolLabel(adapters, "m", "@a", "P"), "P (Fry @a)")
-        compare(Logic.protocolLabel(adapters, "m", "gone", "P"), "P")
+        compare(Logic.accountTag(adapters, { module: "m", account: "@a" }), "Fry @a")
+        compare(Logic.accountTag(adapters, { module: "m", account: "gone" }), "")
     }
 
     function test_what_leaving_does() {
@@ -316,13 +316,19 @@ TestCase {
         compare(Logic.earlier(all[0], all), null)
     }
 
-    function test_the_protocol_is_named_only_where_it_tells_something() {
+    function test_only_a_picture_of_sane_size_is_an_icon() {
+        const icon = text => Logic.protocols([{ module: "m", info: { protocol: "P", icon: text } }], url => url).m.icon
+        compare(icon("A".repeat(3000) + "=="), "data:image/png;base64," + "A".repeat(3000) + "==")
+        compare([undefined, "", "a b", "A\n", "<svg/>", "A".repeat(16385)].map(icon), ["", "", "", "", "", ""])
+    }
+
+    function test_the_account_is_named_only_where_it_tells_something() {
         const one = { module: "m", accounts: [{ id: "a", address: "@me", name: "fry" }] }
         const two = { module: "m", accounts: [one.accounts[0], { id: "b", address: "@work", name: null }] }
         const line = adapters => Logic.chatRows(made([chat("x")], [], adapters), options())[0].line
         compare(line([one]), "hey")
-        compare(line([one, { module: "n", accounts: [] }]), "Matrix · hey")
-        compare(line([two]), "Matrix (fry) · hey")
+        compare(line([one, { module: "n", accounts: [] }]), "hey")
+        compare(line([two]), "fry · hey")
     }
 
     function test_same_titles_are_told_apart() {

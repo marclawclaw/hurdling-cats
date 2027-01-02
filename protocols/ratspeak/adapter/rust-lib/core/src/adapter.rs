@@ -684,6 +684,7 @@ impl Provider for Adapter {
             address_hint: "a Ratspeak or LXMF address, 32 characters".into(),
             // A hash of the public key.
             address_is_key: true,
+            icon: include_str!("icon.b64").into(),
         })
     }
 

@@ -79,4 +79,15 @@ TestCase {
         compare(pictures.got.draft.source, "image://data:image/png;base64,AA==")
         compare(asked.length, 0)
     }
+
+    function test_an_icon_is_shown_through_basecamp_and_stays() {
+        compare(pictures.icon("data:cat"), "image://data:cat")
+        compare(pictures.icon("bad"), "")
+        show("a")
+        show("b")
+        show("c")
+        compare(released, [])
+        pictures.host = null
+        compare(pictures.icon("data:cat"), "", "nowhere to show it")
+    }
 }

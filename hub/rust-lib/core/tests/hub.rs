@@ -697,7 +697,9 @@ fn an_older_file_still_loads() {
     let mut saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert!(saved.as_object_mut().unwrap().remove("verified").is_some());
     for module in [A, B] {
-        assert!(saved["adapters"][module].as_object_mut().unwrap().remove("address_is_key").is_some());
+        for later in ["address_is_key", "icon"] {
+            assert!(saved["adapters"][module].as_object_mut().unwrap().remove(later).is_some());
+        }
     }
     std::fs::write(&file, saved.to_string()).unwrap();
     s.a.crash();

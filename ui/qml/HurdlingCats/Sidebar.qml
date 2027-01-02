@@ -286,6 +286,8 @@ Item {
                 required property string json
                 readonly property var row: JSON.parse(json)
                 readonly property bool idle: root.idle(row)
+                // Nothing to tell apart while there is only one.
+                readonly property var protocol: root.store.adapters.length > 1 && root.store.protocols[row.module] || null
                 readonly property bool open: !!row.chat && row.chat === root.store.selectedKey
 
                 objectName: key
@@ -298,7 +300,7 @@ Item {
 
                 Accessible.role: Accessible.ListItem
                 Accessible.name: row.type === "message" ? row.title + ", " + row.time + ", " + row.line
-                               : row.title + (row.verified ? ", verified" : "")
+                               : row.title + (row.verified ? ", verified" : "") + (protocol ? ", " + protocol.name : "")
 
                 Rectangle {
                     objectName: "openBar"
@@ -312,8 +314,8 @@ Item {
                     width: parent.width
                     sourceComponent: line.row.type === "chat" || line.row.type === "message" ? chat : line.row.type === "note" ? note : tree
                 }
-                Component { id: chat; ChatRow { row: line.row } }
-                Component { id: tree; TreeRow { row: line.row } }
+                Component { id: chat; ChatRow { row: line.row; protocol: line.protocol } }
+                Component { id: tree; TreeRow { row: line.row; protocol: line.protocol } }
                 Component {
                     id: note
                     LogosText {

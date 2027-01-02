@@ -4,7 +4,7 @@ What the chat app looks like, says and does. Written against contract 0.2 (`inte
 contract and the hub" and marked **[C1]** to **[H3]** where used.
 
 ## Principles
-1. **People and places first, protocols second.** Titles are names. The protocol is small text, never a grouping.
+1. **People and places first, protocols second.** Titles are names. The protocol is a small badge on the avatar, never a grouping.
 2. **Say a thing once.** Address, account, send state and protocol appear where they help a decision, not on every row.
 3. **Orange means "for you".** Orange counts are direct messages and mentions. Orange also marks you, what is open and what can be pressed. Other colours say
    who somebody is or what state something is in, and nothing else is coloured. See "Colour and glyphs".
@@ -42,15 +42,15 @@ Wide, with a thread open. Orange counts are drawn `(2)`, bold is `*name*`:
 | [ Search          Ctrl+F]| End-to-end encrypted · Matrix    | Core dev              |
 |--------------------------|----------------------------------|-----------------------|
 | Bob                    • |              Today               | Alice           13:40 |
-|   Matrix · Invited you   | Alice                      13:40 | Ship it on Monday?    |
+|   Invited you            | Alice                      13:40 | Ship it on Monday?    |
 | Alice ^pin     14:02 (2) | Ship it on Monday?               |-----------------------|
-|   Matrix · see you there |   3 replies · 14:02 · 1 new      | You             13:52 |
+|   see you there          |   3 replies · 14:02 · 1 new      | You             13:52 |
 | Core dev       13:58 (@1)| ------------- New -------------- | Tests are green       |
-|   Matrix · Bob: @fry can | Carol @carol:example.org   13:55 | Bob             14:02 |
+|   Bob: @fry can          | Carol @carol:example.org   13:55 | Bob             14:02 |
 | a2a5fa09…989d60    13:20 | I can review                     | Then yes              |
 |   Draft: hello, about    | tomorrow morning                 |                       |
 | Dave               Sun   | You                        13:58 |                       |
-|   Logos Chat · Ended     | Great, thanks                    |                       |
+|   Ended                  | Great, thanks                    |                       |
 | Earlier chats (12)     > | Sent                             |                       |
 |--------------------------|----------------------------------|-----------------------|
 | ! Logos Chat: offline  > | [ Message Core dev as fry ][Send]| [ Reply in thread ][Send]
@@ -63,13 +63,13 @@ The Spaces tab, then two pages of the same app under 600 wide:
 | Chats 3   Spaces 2   + ⋯ |     | Chats 3   Spaces 2    + ⋯ |   | <  Core dev          i  ⋯ |
 | [ Search          Ctrl+F]|     | [ Search                 ]|   |    End-to-end encrypted…  |
 |--------------------------|     |---------------------------|   |---------------------------|
-| v Logos          Matrix  |     | Alice         14:02   (2) |   | Alice               13:40 |
-|     general         (@1) |     |   Matrix · see you there  |   | Ship it on Monday?        |
+| v Logos                  |     | Alice         14:02   (2) |   | Alice               13:40 |
+|     general         (@1) |     |   see you there           |   | Ship it on Monday?        |
 |     *random*             |     | Core dev      13:58  (@1) |   |   3 replies · 1 new       |
-|   v Engineering          |     |   Matrix · Bob: @fry can  |   | ---------- New ---------- |
+|   v Engineering          |     |   Bob: @fry can           |   | ---------- New ---------- |
 |     *nix*                |     | a2a5fa09…989d60    13:20  |   | Carol @carol:example.org  |
 |   4 more to join       > |     | Earlier chats (12)      > |   | I can review              |
-| > Rust            Matrix |     |---------------------------|   | [ Message Core dev…  ][>] |
+| > Rust                   |     |---------------------------|   | [ Message Core dev…  ][>] |
 | > Nix             Matrix |     | ! Logos Chat: offline   > |   |                           |
 +--------------------------+     +---------------------------+   +---------------------------+
 ```
@@ -116,8 +116,11 @@ more on every ground. The fill is opaque, a fifth tint, so that holds for the le
 | A line under the header (`StatusLine`) | `severity`: info, blue; warning, yellow; error, red. The ground has a faint tint of it |
 | An app or account in Settings | a dot, green if it runs or is online, else yellow |
 
-Two checks are only for `delivered`. `security` has no glyph: it is the adapter's own text, and a lock could be wrong. No bubbles, gradients or animation, and no
-colour or icon for a protocol.
+Two checks are only for `delivered`. `security` has no glyph: it is the adapter's own text, and a lock could be wrong. No bubbles, gradients or animation.
+
+**Protocols** have a badge (14, or 12 on an avatar of 20) at the avatar's bottom right corner, in the list, the spaces and the chat's header. It is the adapter's
+own icon (`info.icon`), or the first letter of the protocol's name, so the UI knows no protocol. They differ in shape, not only in colour. Pointing at it shows the
+name, a screen reader says it with the row, and Details has it in words. In the list it shows only while more than one adapter is connected.
 
 ## Sidebar
 **Top bar:** `LogosTabBar` with two `LogosTabButton`, then `+` and `⋯` (`LogosIconButton`, flat). No app title: Basecamp's tab says it. `+` opens New chat.
@@ -144,10 +147,9 @@ in a word, without regard to case or accents, in texts and names of files. Repli
 - Line 1: title (14, bold when unread), pin glyph if pinned, mute glyph if muted, time (11, grey).
 - Line 2 (12, grey), then the badge at the right. The first that applies: "Not sent" in red, if a send failed here; "Draft: …"; "Invited you" or the adapter's
   preview; "Ended"; the preview. All but the last have a glyph before them.
-- The last three start with the protocol: `Matrix · see you there`. It is left out when only one adapter is connected. With two accounts on one protocol it is
-  `Matrix (work) · …`, using the account's name or short address.
+- With two accounts on one protocol, the last three start with the account's name or short address: `work · see you there`.
 
-**Space row**, 32 high: chevron, avatar (20), name (bold when something in it is unread), protocol, badge. **Section row**, 28 high: chevron, name.
+**Space row**, 32 high: chevron, avatar (20), name (bold when something in it is unread), the account if its protocol has several, badge. **Section row**, 28 high: chevron, name.
 **Channel row**, 28 high: `#` (or the glyph of a group), name and badge only, with the same bar if open. Open or closed state is remembered **[H3]**; new spaces
 start closed. A closed space or section still shows its channels with mentions, and the open channel. Sections without a name have no row. `Joinable` channels
 are left out; the space's last row is "4 more to join", which shows them in grey, and opening one offers "Join".
@@ -165,7 +167,7 @@ app, or reconnects.
 ## Conversation
 **Header:** `LogosPageBar` with an avatar (32) and two lines in `leading`, actions Details (`LogosIcons.info`) and `⋯` (the row menu). Line 2 is, in
 this order and cut at the end:
-security, short address with a copy button (direct), "Name this person", protocol, account if there are several. Accounts of one protocol are told apart by their name, or else their short address: "Logos Chat (Night cat)", also in the list. Tapping the title opens Details. Security is
+security, short address with a copy button (direct), "Name this person", account if there are several. The protocol is the badge on the avatar. Accounts of one protocol are told apart by their name, or else their short address: "Logos Chat (Night cat)", also in the lists of accounts. Tapping the title opens Details. Security is
 first so that it survives narrow widths.
 
 **Messages** run left, without bubbles, newest at the bottom.
@@ -345,8 +347,8 @@ person; after a failure, the reason and "Try again". The link is gone when the d
 ## First run and more accounts
 With nothing connected, one `LogosStateView` fills the app, with no empty panes. "Add account" opens Basecamp's chooser, then the protocol's settings app.
 Back here comes the connect dialog, then the Chats tab with "Loading chats…". With no chats yet it says "No chats yet", with "New chat" and the address of every
-account that has one, with a copy button and "QR code or link". A second account is the same button in Settings > Accounts, for the same or another protocol. From then on rows name their
-protocol. The settings app says so if its protocol allows only one account.
+account that has one, with a copy button and "QR code or link". A second account is the same button in Settings > Accounts, for the same or another protocol. From then on rows have their
+protocol's badge. The settings app says so if its protocol allows only one account.
 
 ## States
 | Where | When | Shown |
