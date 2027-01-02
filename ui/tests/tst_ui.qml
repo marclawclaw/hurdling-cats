@@ -617,6 +617,15 @@ TestCase {
         verify(all("newLine", one("message:x70"))[0].visible)
         verify(one("jumpButton").visible)
         tryVerify(() => /^\d+ new$/.test(one("newBelow").text))
+        // And it rests there: it once went back and forth to the same place for ever, which kept
+        // the processor busy.
+        wait(300)
+        let moves = 0
+        const count = () => ++moves
+        list.contentYChanged.connect(count)
+        wait(300)
+        list.contentYChanged.disconnect(count)
+        compare(moves, 0)
         // Nothing moves when more arrives.
         const before = top()
         bridge.history.x.push(bridge.message("late", "late\nlate\nlate", false))

@@ -104,9 +104,16 @@ Item {
             var i = indexOf(aim)
             if (i < 0)
                 return moved()
+            // Already there: moving anyway would call this again, for ever.
+            var item = itemAtIndex(i)
+            var end = originY + contentHeight - height
+            if (item && Math.abs(contentY - Math.min(end, Math.max(originY, item.y - height / 4))) < 1) {
+                stick = atYEnd
+                return
+            }
             positionViewAtIndex(i, ListView.Center)
             forceLayout()
-            var item = itemAtIndex(i)
+            item = itemAtIndex(i)
             if (!item)
                 return
             contentY = item.y - height / 4
