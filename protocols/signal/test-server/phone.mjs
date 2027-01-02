@@ -4,12 +4,13 @@
 //
 //   node phone.mjs <directory>    writes server.json there for the adapter's test build, then ready.json with the
 //                                 address that takes commands: POST {"do": ..., ...} answers {"ok"} or {"error"}
-import { createDecipheriv, createHash, createHmac, randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { gzipSync } from 'node:zlib';
 
 const require = createRequire(import.meta.url);
 const { Server, StorageState, Proto, ReceiptType } = require('@signalapp/mock-server');
@@ -22,6 +23,9 @@ const { attachmentToPointer } = require(join(home, 'src/data/attachment.js'));
 const { authenticatedGrpcRoute } = require(join(home, 'src/server/grpc/utils/route.js'));
 const { fromServiceIdentifier } = require(join(home, 'src/server/grpc/utils/serviceId.js'));
 const { WebSocketServer } = require('ws');
+const { Aci } = require('@signalapp/libsignal-client');
+const { BackupKey } = require('@signalapp/libsignal-client/dist/AccountKeys.js');
+const { MessageBackupKey, Purpose, validate } = require('@signalapp/libsignal-client/dist/MessageBackup.js');
 const [directory] = process.argv.slice(2);
 
 const server = new Server({ cdn3Path: join(directory, 'cdn') });
@@ -55,11 +59,17 @@ const waiting = [];
 collect(() => server.waitForProvision(), waiting);
 const groups = {};
 const said = new Map(); // What each wrote: `name text` to its timestamp.
+const DAY = 24 * 60 * 60 * 1000;
+const phone = { messages: longAgo(), key: null }; // What is on Alice's phone, and the key of the archive she promised.
 let last = 0;
 
 const commands = {
-  // Alice's phone scans the code.
-  async scan({ url }) {
+  // Alice's phone scans the code. It offers to send her chats only to an app that can take them, and she accepts or not.
+  async scan({ url, history }) {
+    const offers = new URL(url).searchParams.get('capabilities')?.split(',').includes('backup5');
+    if (history && !offers) throw new Error('the code does not say that the app can take her chats');
+    phone.key = history ? randomBytes(32) : null;
+    alice.ephemeralBackupKey = phone.key ?? undefined;
     const pending = waiting.pop();
     if (!pending) throw new Error('no device waits to be linked');
     const before = (await others()).length;
@@ -67,6 +77,18 @@ const commands = {
     const linked = async () => { while ((await others()).length <= before) await sleep(50); };
     const linking = pending.complete({ provisionURL: url, primaryDevice: alice });
     await within(30, Promise.race([linking, linked()]), 'the device did not finish linking');
+  },
+  // Her phone sends the chats it promised, or a damaged archive, or says that it can't.
+  async history({ how }) {
+    if (!phone.key) throw new Error('alice did not choose to send her chats');
+    const device = (await linked()).at(-1);
+    if (how === 'refused') return server.provideTransferArchive(device, { error: 'CONTINUE_WITHOUT_UPLOAD' });
+    const archive = await pack(frames(phone.messages), phone.key);
+    if (how === 'damaged') archive[archive.length >> 1] ^= 1;
+    const key = randomUUID();
+    await server.storeAttachmentOnCdn(3, key, archive);
+    await server.provideTransferArchive(device, { cdn: 3, key });
+    return { messages: phone.messages.length, bytes: archive.length };
   },
   async devices() {
     return (await others()).length;
@@ -78,7 +100,8 @@ const commands = {
     const timestamp = now();
     said.set(`${who} ${text}`, timestamp);
     const options = { timestamp, withProfileKey: true, sealed: true, group: group && find(groups, group) };
-    for (const device of await linked()) await (await introduced(find(people, who), device)).sendText(device, text, options);
+    phone.messages.push({ chat: group ?? who, who, text, at: timestamp });
+    for (const device of await others()) await (await introduced(find(people, who), device)).sendText(device, text, options);
   },
   // They send the picture in this file, with the text or without.
   async picture({ who, file, text, group, width, height }) {
@@ -94,12 +117,13 @@ const commands = {
       contentType, cdnNumber: 3, fileName: basename(file), width: width ?? null, height: height ?? null,
     }];
     const person = find(people, who);
+    phone.messages.push({ chat: group ?? who, who, text, at: timestamp, file: { ...attachments[0], hash: sha256(contents) } });
     const options = { timestamp, sealed: true, group: group && find(groups, group) };
     const content = { content: { dataMessage: {
       ...EMPTY_DATA_MESSAGE, body: text || null, attachments, timestamp: BigInt(timestamp),
       groupV2: options.group?.toContext() ?? null, profileKey: person.profileKey.serialize(),
     } }, pniSignatureMessage: null, senderKeyDistributionMessage: null };
-    for (const device of await linked()) await (await introduced(person, device)).sendRaw(device, content, options);
+    for (const device of await others()) await (await introduced(person, device)).sendRaw(device, content, options);
   },
   // The SHA-256 of each picture they got from Alice with this text, or without any, or the files in base64.
   async pictured({ who, text, files }) {
@@ -113,7 +137,8 @@ const commands = {
   async phone({ to, text }) {
     const timestamp = now();
     const options = { timestamp, destinationServiceId: find(people, to).device.aci };
-    for (const device of await linked()) {
+    phone.messages.push({ chat: to, who: 'alice', text, at: timestamp });
+    for (const device of await others()) {
       await server.send(device, await (await introduced(alice, device)).encryptSyncSent(device, text, options));
     }
   },
@@ -182,6 +207,110 @@ function download({ attachmentIdentifier, key, digest, size }) {
   return Buffer.concat([decipher.update(encrypted), decipher.final()]).subarray(0, size);
 }
 
+// What Alice's phone has from before the run. What disappears has a timer, and some time `left` when she sends it.
+function longAgo() {
+  const ago = (days, chat, who, text, more) => {
+    const at = Date.now() - days * DAY;
+    if (who !== 'alice') said.set(`${who} ${text}`, at);
+    return { chat, who, text, at, ...more };
+  };
+  const fox = ago(800, 'bob', 'bob', 'Did you see the fox in the garden?');
+  return [
+    ...Array.from({ length: 1200 }, (_, i) => ago(2100 - i, 'bob', i % 2 ? 'bob' : 'alice', `Walk ${i + 1}`)),
+    fox,
+    ago(799, 'bob', 'alice', 'Yes, with three cubs', { quote: fox, reaction: { who: 'bob', emoji: '❤️' } }),
+    ago(30, 'bob', 'bob', 'Dinner at eight', { before: 'Dinner at seven' }),
+    ago(20, 'bob', 'bob', 'The gate code is 4711', { timer: DAY, left: 45_000 }),
+    ago(10, 'bob', 'bob', 'Only for your eyes', { once: true }),
+    ago(1, 'bob', 'alice', 'Gone in four weeks', { timer: 28 * DAY, left: 27 * DAY }),
+    ...Array.from({ length: 40 }, (_, i) => ago(3 - i / 100, 'carol', 'carol', `Seedling ${i + 1}`, { timer: 28 * DAY, unread: true })),
+    ago(2, 'carol', 'carol', 'Are you coming on Saturday?', { timer: 28 * DAY, unread: true }),
+    ago(1000, 'Old flatmates', 'bob', 'Who has the spare key?'),
+  ];
+}
+
+// Her chats as the frames of Signal's backup.proto, with the numbers of its fields.
+function frames(messages) {
+  const names = ['alice', 'bob', 'carol', 'Old flatmates', ...Object.keys(groups)];
+  const number = (name) => names.indexOf(name) + 1;
+  const member = (person) => [7, proto([1, person.device.aciRawUuid], [2, 1])];
+  const group = (key, title, members) => proto([1, key], [2, true], [5, proto([2, proto([1, title])], [6, 1], ...members.map(member))]);
+  const recipient = (name) => {
+    if (name === 'alice') return [5, proto()];
+    if (name === 'Old flatmates') return [3, group(randomBytes(32), name, [bob])];
+    if (groups[name]) return [3, group(groups[name].secretParams.getMasterKey().serialize(), name, [alice, bob, carol])];
+    const { device, profileKey, profileName } = people[name];
+    const [givenName, familyName] = profileName.split(' ');
+    return [2, proto([1, device.aciRawUuid], [7, proto()], [9, profileKey.serialize()], [10, true], [11, givenName], [12, familyName])];
+  };
+  const text = (body) => proto([1, body]);
+  const pointer = (f) => proto([4, f.contentType], [7, f.fileName], [8, f.width ?? undefined], [9, f.height ?? undefined], [13,
+    proto([1, f.key], [10, f.hash], [3, f.size], [4, f.attachmentIdentifier.cdnKey], [5, 3], [6, Date.now()])]);
+  const item = (m) => {
+    if (m.once) return [18, proto([1, proto([1, proto([4, 'image/jpeg'], [13, proto()])])])];
+    return [11, proto(
+      [1, m.quote && proto([1, m.quote.at], [2, number(m.quote.who)], [3, text(m.quote.text)], [5, 1])],
+      [2, m.text ? text(m.text) : undefined],
+      [3, m.file && proto([1, pointer(m.file)], [3, true])],
+      [6, m.reaction && proto([1, m.reaction.emoji], [2, number(m.reaction.who)], [3, m.at + 1], [4, 1])],
+    )];
+  };
+  const others = (chat) => (['bob', 'carol'].includes(chat) ? [chat] : ['bob', 'carol']);
+  const message = (m) => proto(
+    [1, number(m.chat)], [2, number(m.who)], [3, m.at], [4, m.left && Date.now() - m.timer + m.left], [5, m.timer],
+    [6, m.before && message({ ...m, text: m.before, at: m.at - 1000, before: undefined })],
+    m.who === 'alice'
+      ? [9, proto(...others(m.chat).map((to) => [1, proto([1, number(to)], [2, m.at], [5, proto([1, true])])]))]
+      : [8, proto([1, m.at + 1], [3, !m.unread], [4, true])],
+    item(m),
+  );
+  const timers = { carol: 28 * DAY };
+  const settings = proto([1, true], [17, 2], [18, proto([3, proto()])], [23, 1], [28, 1], [29, 1]);
+  return [
+    proto([1, 1], [2, Date.now()], [3, alice.mediaRootBackupKey], [4, 'phone.mjs'], [5, 'phone.mjs']),
+    proto([1, proto([1, alice.profileKey.serialize()], [4, 'Alice'], [5, 'Calico'], [9, settings])]),
+    ...names.map((name) => proto([2, proto([1, number(name)], recipient(name))])),
+    ...names.map((name) => proto([3, proto([1, number(name)], [2, number(name)], [5, timers[name]], [10, 1])])),
+    ...messages.map((m) => proto([4, message(m)])),
+  ];
+}
+
+// A protobuf message of fields by number: whole numbers, or bytes, text and messages. Without those that are undefined.
+function proto(...fields) {
+  return Buffer.concat(fields.filter(([, value]) => value !== undefined).flatMap(([field, value]) => {
+    if (['number', 'boolean'].includes(typeof value)) return [varint(field * 8), varint(Number(value))];
+    const bytes = Buffer.from(value);
+    return [varint(field * 8 + 2), varint(bytes.length), bytes];
+  }));
+}
+
+function varint(value) {
+  const bytes = [];
+  for (; value > 127; value = Math.floor(value / 128)) bytes.push((value % 128) + 128);
+  return Buffer.from([...bytes, value]);
+}
+
+// As Signal's phones make it, which Signal's own library has to confirm.
+async function pack(frames, key) {
+  const backupKey = new BackupKey(key);
+  const backupId = backupKey.deriveBackupId(Aci.parseFromServiceIdString(alice.device.aci));
+  const keys = new MessageBackupKey({ backupKey, backupId });
+  const zipped = gzipSync(Buffer.concat(frames.flatMap((frame) => [varint(frame.length), frame])));
+  const iv = randomBytes(16);
+  const cipher = createCipheriv('aes-256-cbc', keys.aesKey, iv);
+  const encrypted = [iv, cipher.update(zipped), cipher.update(Buffer.alloc(padded(zipped.length) - zipped.length)), cipher.final()];
+  const archive = Buffer.concat(encrypted);
+  const file = Buffer.concat([archive, createHmac('sha256', keys.hmacKey).update(archive).digest()]);
+  const reader = () => {
+    let at = 0;
+    return { read: async (n) => file.subarray(at, (at += n)), skip: async (n) => { at += n; }, close: async () => {} };
+  };
+  const { ok, errorMessage, unknownFieldMessages } =
+    await validate(keys, Purpose.DeviceTransfer, reader, BigInt(file.length));
+  if (!ok || unknownFieldMessages.length) throw new Error(`no valid archive: ${errorMessage ?? unknownFieldMessages}`);
+  return file;
+}
+
 // Alice's devices besides her phone.
 async function others() {
   return (await server.getAllDevicesByServiceId(alice.device.aci)).filter((device) => device !== alice.device);
@@ -247,7 +376,7 @@ function speakAsPresage(server) {
       const connection = new Connection(request, ws, server);
       const { router } = connection;
       const run = router.run.bind(router);
-      router.run = (asked) => run(asked.path === '/v1/accounts/attributes' ? withRecovery(asked) : asked);
+      router.run = (asked) => answer(run, asked.path === '/v1/accounts/attributes' ? withRecovery(asked) : asked);
       connection.start(ws).catch(() => ws.close());
     });
   });
@@ -330,6 +459,16 @@ function speakAsPresage(server) {
     const headers = Object.entries(request.headers)
       .filter(([name]) => linking || name !== 'authorization')
       .map(([name, value]) => `${name}:${value}`);
-    return connection.router.run({ verb: request.method, path, headers, body: await body(request), id: 0n });
+    const run = connection.router.run.bind(connection.router);
+    return answer(run, { verb: request.method, path, headers, body: await body(request), id: 0n });
+  }
+
+  // The mock waits for the phone's archive for as long as it takes, and the real server only as long as it is asked to.
+  async function answer(run, asked) {
+    const { pathname, searchParams } = new URL(asked.path, 'https://localhost');
+    const answered = run(asked);
+    if (pathname !== '/v1/devices/transfer_archive') return answered;
+    const late = sleep(Number(searchParams.get('timeout')) * 1000, { id: asked.id, status: 204, message: null, headers: [], body: Buffer.alloc(0) });
+    return Promise.race([answered, late]);
   }
 }

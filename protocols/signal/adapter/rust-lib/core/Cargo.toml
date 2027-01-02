@@ -13,11 +13,16 @@ futures-channel = "0.3"
 futures-util = { version = "0.3", features = ["io"] }
 hex = "0.4"
 hurdling-cats-interface = { path = "../interface" }
+# From the libsignal that presage has. What reads the archive of old chats; its `proto` is public only with `test-util`.
+libsignal-account-keys = { git = "https://github.com/signalapp/libsignal", tag = "v0.108.2" }
+libsignal-message-backup = { git = "https://github.com/signalapp/libsignal", tag = "v0.108.2", features = ["test-util"] }
 # SQLCipher with Rust's own crypto, so that no OpenSSL is linked.
 libsqlite3-sys = { version = "0.36", features = ["bundled-sqlcipher-custom-crypto"] }
 # Not the latest release: 0.7.0, of May 2025, neither encrypts its store nor speaks the post-quantum protocol.
-presage = { git = "https://github.com/whisperfish/presage", rev = "ce0802f90" }
-presage-store-sqlite = { git = "https://github.com/whisperfish/presage", rev = "ce0802f90" }
+presage = { git = "https://github.com/whisperfish/presage", rev = "85d07f8d" }
+presage-store-sqlite = { git = "https://github.com/whisperfish/presage", rev = "85d07f8d" }
+# The one libsignal has, for the types of `proto`.
+protobuf = "3"
 # The one libsignal-service has, for the type of its errors.
 reqwest-websocket = "0.6"
 rusqlite = { git = "https://github.com/whisperfish/rusqlite", rev = "2a42b3354c9194700d08aa070f70a131a470e7dc" }
