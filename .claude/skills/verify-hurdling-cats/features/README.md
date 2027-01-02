@@ -61,6 +61,7 @@ Leave out how it is built. Never weaken a journey to make it pass: a journey tha
 - [The key in the system keyring](./keyring.md): it moves out of its file once there is a keyring, and the warning goes.
 - [Logos Chat](./logos-chat.md): starting an account, writing first, being written to, going on in the same chat after a restart, with somebody on Logos' own module.
 - [Logos Chat: delivery, replies and reactions](./logos-delivery.md): delivered, not sent, sending again, answering, reacting, restarts on both sides.
+- [Logos Chat: ended at once, and hanging](./logos-killed.md): Basecamp or the other side killed while writing, and what the app says while the chat module doesn't answer.
 - [Logos Chat: edit and delete](./logos-edit-delete.md): correcting and deleting for everyone, a picture, what the other person changes, after a restart.
 - [Logos Chat: disappearing messages](./logos-disappearing.md): choosing how long, ours and theirs going, unread ones waiting, the other person changing it.
 - [Logos Chat identities](./logos-identities.md): a second one, a throwaway and what is left of it, whose chat it is, removing one.
