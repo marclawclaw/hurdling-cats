@@ -29,6 +29,10 @@ pub struct Saved {
     /// By conversation id and "/texts", the `seq` of the newest text seen. By the id and "/pictures", that of the newest picture.
     /// By the id alone, the time of the newest text, from before those went by it.
     pub read: BTreeMap<String, u64>,
+    /// The addresses of our identities by the network they are for: a private one's id, or "" for Logos' own. So that they can be
+    /// shown while chat_module doesn't answer. None of a temporary one.
+    #[serde(default)]
+    pub identities: BTreeMap<String, Vec<String>>,
     /// Our links to groups, by the names of their codes.
     #[serde(default)]
     pub invitations: BTreeMap<String, Invitation>,

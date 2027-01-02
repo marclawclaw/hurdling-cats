@@ -48,7 +48,7 @@ TestCase {
     Component { id: apps; Main {} }
 
     function none(more) {
-        return Object.assign({ identities: [], preset: null, presets: ["logos.dev", "logos.test"],
+        return Object.assign({ identities: [], known: false, preset: null, presets: ["logos.dev", "logos.test"],
                                networks: { private: null, joined: [], after_restart: false }, running: false,
                                connection: { type: "attention", value: "stopped" }, hide: false, hiding: { type: "off" },
                                busy: false, error: null, in_hub: false, ended: 0, backed_up: null }, more)
@@ -105,6 +105,27 @@ TestCase {
         compare(bridge.calls.pop(), ["start", "logos.test"])
         bridge.now(some())
         compare(shown("address").text, "ab12")
+        verify(!shown("start"))
+    }
+
+    // As when chat_module hangs or died. "Start account" would look as if the account were gone.
+    function test_an_account_that_does_not_answer_is_said_to_be_there() {
+        const there = { known: true, preset: "logos.dev" }
+        start(none(Object.assign({ connection: { type: "connecting" } }, there)))
+        compare(shown("waiting").title, "Logos Chat is starting…")
+        verify(!shown("start"))
+
+        bridge.now(none(Object.assign({ connection: { type: "offline", value: "Logos Chat is not answering" }, error: "Logos Chat did not answer" }, there)))
+        compare(shown("waiting").title, "Logos Chat isn't working now")
+        verify(shown("waiting").message.startsWith("Logos Chat did not answer. Your account"))
+        verify(!shown("error"))
+        verify(shown("waiting").message.includes("still on this computer"))
+        compare(shown("start").text, "Try again")
+        press("start")
+        compare(bridge.calls.pop(), ["start", "logos.dev"])
+
+        bridge.now(some({ known: true }))
+        verify(!shown("waiting"))
         verify(!shown("start"))
     }
 

@@ -111,6 +111,8 @@ pub enum Hiding {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Settings {
     pub identities: Vec<Identity>,
+    /// Whether there are identities on this computer, also when chat_module doesn't say so now.
+    pub known: bool,
     /// Whether Hurdling Cats is reading our chats.
     pub in_hub: bool,
     /// How many chats are only there to be read.
@@ -975,6 +977,12 @@ impl State {
         if !self.reachable {
             return AccountState::Offline("Logos Chat is not answering".into());
         }
+        if self.accounts.is_empty() && !self.kept().is_empty() && !self.running() {
+            return match &self.error {
+                None => AccountState::Connecting,
+                Some(why) => AccountState::Attention(not_started(why)),
+            };
+        }
         if let Some(why) = self.hide_problem() {
             return AccountState::Attention(why);
         }
@@ -986,6 +994,19 @@ impl State {
             "error" => offline("the network could not be started"),
             _ => AccountState::Attention(STOPPED.into()),
         }
+    }
+
+    /// The identities that were here when chat_module last said which there are.
+    fn kept(&self) -> &[String] {
+        let network = self.saved.private.as_deref().unwrap_or_default();
+        self.saved.identities.get(network).map_or(&[], Vec::as_slice)
+    }
+
+    /// Notes which identities there are. Answers whether that has to be saved.
+    fn keep_identities(&mut self) -> bool {
+        let lasting = self.accounts.iter().filter(|a| !a.temporary).map(|a| a.address.clone()).collect();
+        let network = self.delivery.private_network.clone();
+        self.saved.identities.insert(network, lasting).as_ref() != self.saved.identities.get(&self.delivery.private_network)
     }
 
     fn identity(&self, address: &str) -> Option<&chat::Account> {
@@ -1603,6 +1624,25 @@ impl State {
 
     fn accounts(&self) -> Vec<Account> {
         let state = self.connection();
+        if self.accounts.is_empty() {
+            // Without them, it would look as if they were gone.
+            let state = match state {
+                AccountState::Offline(why) => AccountState::Attention(why),
+                other => other,
+            };
+            let waiting = |address: &String| Account {
+                id: address.clone(),
+                address: address.clone(),
+                name: self.name(address),
+                state: state.clone(),
+                new_groups: Invites::None,
+                temporary: false,
+                sends_images: true,
+                max_file: pieces::MAX_FILE as u32,
+                run: String::new(),
+            };
+            return self.kept().iter().map(waiting).collect();
+        }
         self.accounts
             .iter()
             .map(|a| Account {
@@ -1638,6 +1678,7 @@ impl State {
         };
         Settings {
             identities: self.accounts.iter().map(identity).collect(),
+            known: !self.accounts.is_empty() || !self.kept().is_empty(),
             in_hub: self.hub_read.is_some_and(|at| at.elapsed() < HUB_READS),
             ended: self.talks().iter().filter(|t| t.over()).count() as u32,
             preset: self.saved.preset.clone(),
@@ -1869,7 +1910,7 @@ impl Inner {
             let ours: HashSet<&str> = s.accounts.iter().map(|a| a.address.as_str()).collect();
             s.sessions.retain(|id, c| ours.contains(c.info.account.as_str()) && (!c.listed || listed.contains(id.as_str())));
             let now = s.stamp();
-            let mut save = false;
+            let mut save = s.keep_identities();
             for c in &list {
                 if s.sessions.get(&c.id).is_some_and(|have| At::of(&have.info) != At::of(c)) {
                     s.former.insert(c.id.clone());

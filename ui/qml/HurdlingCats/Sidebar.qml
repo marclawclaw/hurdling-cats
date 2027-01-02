@@ -18,7 +18,7 @@ Item {
         return all.concat(a.accounts.map(function (x) {
             return { key: JSON.stringify([a.module, x.id]), label: Logic.accountLabel(a.accounts, x, a.info.protocol),
                      place: { module: a.module, account: x.id }, address: Logic.clean(x.address), protocol: Logic.clean(a.info.protocol),
-                     connecting: x.state.type === "connecting" }
+                     connecting: x.state.type === "connecting", attention: x.state.type === "attention" }
         }))
     }, [])
     readonly property var troubles: Logic.troubles(store.adapters)
@@ -356,6 +356,8 @@ Item {
             LogosStateView {
                 objectName: "emptyList"
                 readonly property bool addresses: root.accounts.length > 0 && !root.searching && !root.filtered && !root.spaces
+                // An account's chats may be there, and not be given: "No chats yet" would look as if they were lost.
+                readonly property bool kept: addresses && root.accounts.some(function (a) { return a.attention })
                 anchors.fill: parent
                 anchors.bottomMargin: parent.height * 0.3
                 visible: list.count === 0 && root.store.loaded
@@ -365,9 +367,10 @@ Item {
                 title: root.searching ? "No match for " + Logic.clean(root.store.query.trim())
                      : root.store.filter.unread ? "Nothing unread"
                      : root.spaces ? "No spaces"
-                     : kind === LogosStateView.Loading ? "Loading chats…" : "No chats yet"
+                     : kind === LogosStateView.Loading ? "Loading chats…" : kept ? "Your chats can't be shown now" : "No chats yet"
                 message: root.searching ? Logic.searchNote(root.store.search, false) : root.filtered ? "" : root.spaces ? "Spaces you join show up here."
                        : kind !== LogosStateView.Empty || !addresses ? ""
+                       : kept ? "An account needs attention, see below."
                        : own.count > 0 ? "Give others your address, or write to theirs." : "Start one, or join one with an invitation."
                 rightActions: [
                     LogosButton {
