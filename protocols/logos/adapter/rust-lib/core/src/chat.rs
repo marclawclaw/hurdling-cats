@@ -28,6 +28,8 @@ pub struct Status {
     pub anonymity: String,
     /// The id of the private network it runs on, empty on one of Logos'.
     pub private_network: String,
+    /// Where the key is that encrypts chats on this computer: "keyring", "file", or empty while that isn't known.
+    pub key_in: String,
 }
 
 /// Where chats take place. Each has identities and chats of its own.

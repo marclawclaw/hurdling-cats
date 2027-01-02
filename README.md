@@ -112,8 +112,9 @@ Without a container, [KeePassXC](https://keepassxc.org) or `gnome-keyring` gives
 - **"Hide where you write from" hides your IP address when you send, and nothing else.** It uses Logos' mix network. Without a
   free route, nothing is sent. Receiving, and looking people up, still show your IP address to others. You can't
   start a chat with people on other apps while it is on, and it starts and stops when you restart Basecamp.
-- Message history and keys are stored by Logos Chat itself, under a key derived from the file's path. Treat them as
-  unencrypted.
+- Your identities, chats and messages are encrypted on disk. The key goes in the [system keyring](#keyring); without one it
+  lies in a file next to them, which protects little, and the settings app says so. Chats from older versions, which had no
+  real encryption, are encrypted anew at the first start.
 - **A family or community can run its own network**, with [one program on one Linux computer](https://github.com/marclawclaw/logos-chat-module/blob/master/community/README.md).
   It writes an invitation, which members open in Logos Chat Settings. They reach only each other there. Each network has
   its own address and chats, and you are on one at a time: changing it takes a restart of Basecamp. Whoever runs the network sees

@@ -51,7 +51,7 @@ TestCase {
         return Object.assign({ identities: [], known: false, preset: null, presets: ["logos.dev", "logos.test"],
                                networks: { private: null, joined: [], after_restart: false }, running: false,
                                connection: { type: "attention", value: "stopped" }, hide: false, hiding: { type: "off" },
-                               busy: false, error: null, in_hub: false, ended: 0, backed_up: null }, more)
+                               busy: false, error: null, in_hub: false, ended: 0, backed_up: null, key_in: null }, more)
     }
 
     function identity(address, more) {
@@ -91,6 +91,17 @@ TestCase {
         verify(button.enabled, name + " is disabled")
         button.clicked()
         wait(0)
+    }
+
+    function test_where_the_key_is() {
+        start(none())
+        verify(!shown("keyInFile") && !shown("keyInKeyring"), "not known yet")
+        bridge.now(some({ key_in: "file" }))
+        verify(shown("keyInFile"))
+        verify(!shown("keyInKeyring"))
+        bridge.now(some({ key_in: "keyring" }))
+        verify(!shown("keyInFile"))
+        verify(shown("keyInKeyring"))
     }
 
     function test_starting_the_account() {

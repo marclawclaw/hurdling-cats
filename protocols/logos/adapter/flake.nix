@@ -5,7 +5,7 @@
     logos-module-builder.url = "github:logos-co/logos-module-builder/0.4.0";
     # The input's name is the dependency's name, which is how the builder finds it. It keeps its own
     # builder, so it is built as released.
-    phi_chat_module.url = "github:marclawclaw/logos-chat-module/1387a2ae041fe821dc05e05ba0b3b979eda8f320";
+    phi_chat_module.url = "github:marclawclaw/logos-chat-module/dbf857be63a3b5c4221da6e5c52fc8ee3951a4cc";
   };
 
   outputs = inputs@{ logos-module-builder, phi_chat_module, ... }:

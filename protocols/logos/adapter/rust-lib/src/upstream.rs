@@ -108,7 +108,7 @@ impl Chat for Module {
 
     fn status(&self) -> Result<chat::Status> {
         let s = ask(QUICK, |c, f| c.status_async_with_timeout(QUICK, f))?;
-        Ok(chat::Status { delivery_state: s.delivery_state, detail: plain(&s.detail), anonymity: s.anonymity, private_network: s.private_network })
+        Ok(chat::Status { delivery_state: s.delivery_state, detail: plain(&s.detail), anonymity: s.anonymity, private_network: s.private_network, key_in: s.key_in })
     }
 
     fn accounts(&self) -> Result<Vec<chat::Account>> {

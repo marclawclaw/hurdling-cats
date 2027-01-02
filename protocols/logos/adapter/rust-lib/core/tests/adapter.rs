@@ -255,6 +255,7 @@ impl Chat for Fake {
             detail: held.why.clone(),
             anonymity: held.anonymity.clone(),
             private_network: held.private_network.clone(),
+            key_in: if held.running { "keyring" } else { "" }.into(),
         })
     }
     fn accounts(&self) -> chat::Result<Vec<Ours>> {
@@ -555,6 +556,7 @@ const SHORT: Waits = Waits {
     offline: Duration::from_millis(300),
     change: Duration::from_millis(1500),
     let_in: Duration::ZERO,
+    answer: Duration::from_millis(500),
 };
 
 fn open(fake: &Arc<Fake>, dir: &std::path::Path) -> (Adapter, Arc<Heard>) {
@@ -946,6 +948,10 @@ fn an_account_is_shown_while_chat_module_does_not_answer() {
     let shown = || a.accounts().unwrap();
     // Not the temporary one, which ended.
     assert_eq!(shown().iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), [ME]);
+    // Its calls are refused for a moment when it has just been loaded, which needs nobody's attention.
+    until("asked", || fake.deaf.load(Ordering::Relaxed) < u64::MAX);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!((&shown()[0].state, &a.settings().connection), (&AccountState::Connecting, &AccountState::Connecting));
     until("said", || matches!(&shown()[0].state, AccountState::Attention(why) if why.contains("not answering")));
     // Nothing can be sent, and that no chats are listed doesn't mean that there are none.
     assert_eq!((shown()[0].run.as_str(), shown()[0].new_groups), ("", Invites::None));
@@ -1838,8 +1844,10 @@ fn a_private_network_is_joined_before_the_account_starts() {
     assert_eq!((preview.name.as_str(), preview.hosts, preview.known), ("The cats", vec!["cats.example.org".to_string()], false));
     assert!(a.settings().networks.private.is_none() && fake.held.lock().unwrap().inits.is_empty(), "only looked at");
 
+    assert_eq!(a.settings().key_in, None);
     a.join(&preview.text).unwrap();
     until("started", || a.settings().running && !a.settings().busy);
+    assert_eq!(a.settings().key_in.as_deref(), Some("keyring"));
     let networks = a.settings().networks;
     assert_eq!((networks.private.unwrap().name.as_str(), networks.after_restart), ("The cats", false));
     assert_eq!(fake.held.lock().unwrap().inits, ["/dns4/cats.example.org/tcp/60000/p2p/16Uiu2"]);
