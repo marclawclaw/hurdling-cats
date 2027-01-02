@@ -685,6 +685,7 @@ impl Provider for Adapter {
             // A hash of the public key.
             address_is_key: true,
             icon: include_str!("icon.b64").into(),
+            group_address: None,
         })
     }
 

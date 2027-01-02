@@ -46,6 +46,8 @@ use tokio::{runtime::Runtime, sync::watch, time::timeout};
 
 pub const SETTINGS_APP: &str = "hurdling_cats_matrix_ui";
 const APP: &str = "Hurdling Cats";
+/// A room's alias or id, by itself or in either kind of Matrix link, as `Info::group_address` has it.
+const GROUP_ADDRESS: &str = r"^([#!]|https://matrix\.to/#/(#|!|%23|%21)|matrix:(r|roomid)/)";
 const HOME_PAGE: &str = "https://github.com/marclawclaw/hurdling-cats";
 const SERVER: Duration = Duration::from_secs(60);
 /// The hub reads the list of a connected adapter at least twice in this time.
@@ -573,6 +575,7 @@ impl Provider for Adapter {
             // The server says which keys a user has.
             address_is_key: false,
             icon: include_str!("icon.b64").into(),
+            group_address: Some(GROUP_ADDRESS.into()),
         })
     }
 

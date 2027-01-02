@@ -333,6 +333,7 @@ impl Provider for Adapter {
             // Signal's server says whose key a number has.
             address_is_key: false,
             icon: include_str!("icon.b64").into(),
+            group_address: None,
         })
     }
 

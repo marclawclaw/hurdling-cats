@@ -48,6 +48,16 @@ function cut(text) {
 // The hub keeps 1 MiB, and a character takes up to 3 bytes.
 var KEEP = Math.floor((1 << 20) / 3)
 
+// Whether what was typed leads to a group, as the adapter's `group_address` tells it.
+function leadsToGroup(groupAddress, typed) {
+    try {
+        return typeof groupAddress === "string" && new RegExp(groupAddress).test(typed.trim())
+    } catch (e) {
+        // Not a regular expression.
+        return false
+    }
+}
+
 // Drafts, a Map, and messages that aren't sent, as the text that the hub keeps, or "" for none. Messages go first, and what no
 // longer fits is left out: then `all` is false. Of a picture or a file only the name is kept, as `lost`.
 // Nothing of accounts that are `gone` with Basecamp, which are starts of keys.

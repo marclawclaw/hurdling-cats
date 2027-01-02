@@ -255,7 +255,7 @@ fn failed(old: View, code: Code) -> View {
 pub fn read_info(provider: &dyn Provider) -> Result<Info> {
     let info = provider.info()?;
     let bad = |s: &String| s.len() > MAX_INFO || s.chars().any(char::is_control);
-    if [&info.contract, &info.protocol, &info.settings_app, &info.address_hint].into_iter().any(bad) {
+    if [&info.contract, &info.protocol, &info.settings_app, &info.address_hint].into_iter().chain(&info.group_address).any(bad) {
         return Err(Error::new(Code::Failed, "unreadable reply: not a plausible description"));
     }
     Ok(info)

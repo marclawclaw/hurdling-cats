@@ -21,7 +21,8 @@ ColumnLayout {
             return all
         return all.concat(a.accounts.filter(function (x) { return !root.forGroups || x.new_groups !== "none" }).map(function (x) {
             return { key: JSON.stringify([a.module, x.id]), label: Logic.accountLabel(a.accounts, x, a.info.protocol),
-                     module: a.module, account: x.id, address: x.address, newGroups: x.new_groups, hint: Logic.clean(a.info.address_hint) }
+                     module: a.module, account: x.id, address: x.address, newGroups: x.new_groups, hint: Logic.clean(a.info.address_hint),
+                     groupAddress: a.info.group_address }
         }))
     }, [])
     // The key of the chosen account. The picker's index means another one when accounts come and go.
