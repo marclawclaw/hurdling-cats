@@ -255,6 +255,7 @@ impl Chat for Fake {
             detail: held.why.clone(),
             anonymity: held.anonymity.clone(),
             private_network: held.private_network.clone(),
+            key_in: if held.running { "keyring" } else { "" }.into(),
         })
     }
     fn accounts(&self) -> chat::Result<Vec<Ours>> {
@@ -1838,8 +1839,10 @@ fn a_private_network_is_joined_before_the_account_starts() {
     assert_eq!((preview.name.as_str(), preview.hosts, preview.known), ("The cats", vec!["cats.example.org".to_string()], false));
     assert!(a.settings().networks.private.is_none() && fake.held.lock().unwrap().inits.is_empty(), "only looked at");
 
+    assert_eq!(a.settings().key_in, None);
     a.join(&preview.text).unwrap();
     until("started", || a.settings().running && !a.settings().busy);
+    assert_eq!(a.settings().key_in.as_deref(), Some("keyring"));
     let networks = a.settings().networks;
     assert_eq!((networks.private.unwrap().name.as_str(), networks.after_restart), ("The cats", false));
     assert_eq!(fake.held.lock().unwrap().inits, ["/dns4/cats.example.org/tcp/60000/p2p/16Uiu2"]);

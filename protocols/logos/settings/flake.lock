@@ -107653,17 +107653,17 @@
         "logos-module-builder": "logos-module-builder_20"
       },
       "locked": {
-        "lastModified": 1798910603,
-        "narHash": "sha256-sxG039WT5poXqkrnxXSxY+g1d7zbJpi3SSNEaznBSCA=",
+        "lastModified": 1798915186,
+        "narHash": "sha256-aEqpAr1JesKXD/BDsvh5mJ/eI9HeKVizrkeFE7AXzsA=",
         "owner": "marclawclaw",
         "repo": "logos-chat-module",
-        "rev": "1387a2ae041fe821dc05e05ba0b3b979eda8f320",
+        "rev": "dbf857be63a3b5c4221da6e5c52fc8ee3951a4cc",
         "type": "github"
       },
       "original": {
         "owner": "marclawclaw",
         "repo": "logos-chat-module",
-        "rev": "1387a2ae041fe821dc05e05ba0b3b979eda8f320",
+        "rev": "dbf857be63a3b5c4221da6e5c52fc8ee3951a4cc",
         "type": "github"
       }
     },

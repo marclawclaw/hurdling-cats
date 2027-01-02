@@ -131,6 +131,8 @@ pub struct Settings {
     pub error: Option<String>,
     /// The file of the backup that was saved last, until something else is asked for.
     pub backed_up: Option<String>,
+    /// Where the key of what is on this computer is, "keyring" or "file", once chat_module runs.
+    pub key_in: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -1691,6 +1693,7 @@ impl State {
             busy: self.busy > 0,
             error: self.error.clone(),
             backed_up: self.backed_up.clone(),
+            key_in: Some(self.delivery.key_in.clone()).filter(|k| self.running() && !k.is_empty()),
         }
     }
 

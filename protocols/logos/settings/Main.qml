@@ -511,6 +511,21 @@ Rectangle {
                     message: (root.trouble ? root.trouble.replace(/[.]?$/, ". ") : "") + "Your account and its chats are still on this computer."
                              + (root.starting ? "" : " Try again below. If that doesn't help, quit Basecamp and start it again.")
                 }
+
+                LogosNotice {
+                    objectName: "keyInFile"
+                    Layout.fillWidth: true
+                    severity: LogosNotice.Warning
+                    shown: root.settings !== null && root.settings.key_in === "file"
+                    title: "Your chats are barely protected on this computer"
+                    message: "No system keyring can be reached, so the key that encrypts your identities and messages lies in a file "
+                             + "beside them. Any program you run, and anyone who gets hold of your files or a backup, "
+                             + "can read your messages and write as you.\n\n"
+                             + "Hurdling Cats uses GNOME Keyring or KWallet where it can. In a container, such as podman's, it "
+                             + "needs a way to them: see \"Keyring\" in the README. Then open Basecamp again, and the key "
+                             + "moves there by itself."
+                }
+
                 Note {
                     visible: root.settings === null
                     text: "Starting…"
@@ -1003,6 +1018,11 @@ Rectangle {
                     text: "Good to know"
                 }
                 Note {
+                    objectName: "keyInKeyring"
+                    visible: root.settings !== null && root.settings.key_in === "keyring"
+                    text: "Your identities and messages are encrypted on this computer, with the key in the system keyring."
+                }
+                Note {
                     objectName: "limits"
                     visible: root.ready
                     text: "Chats and groups go on after you restart Basecamp. What was written to you meanwhile is fetched, as long as the "
@@ -1014,8 +1034,7 @@ Rectangle {
                           + "“Delivered” only shows on the computer that you wrote on. How many computers you use is public.\n\n"
                           + "Pictures, files and voice messages only work with people who use Hurdling Cats too, in this version or a later one. "
                           + "At most 40 KB fits: a small picture, or 50 seconds of speech.\n\n"
-                          + "Nobody is told whether you read their messages. Messages are kept on this computer without "
-                          + "real encryption.\n\n"
+                          + "Nobody is told whether you read their messages.\n\n"
                           + "These identities are separate from the one in Logos' own Chat app."
                 }
                 RowLayout {
