@@ -15,8 +15,8 @@ Item {
     // By id: {source, error}. Nothing for one on its way.
     property var got: ({})
     // By id: how many items show it, and what to ask for.
-    property var _shown: ({})
-    property var _asks: ({})
+    property var _shown: new Map()
+    property var _asks: new Map()
     // The last one asked for is first: it is what the person is looking at.
     property var _queue: []
     property int _running: 0
@@ -37,8 +37,8 @@ Item {
     // `what` is {id, place, key} for a message's picture, or {id, image} for one that we have.
     function show(what) {
         var id = what.id
-        _shown[id] = (_shown[id] || 0) + 1
-        _asks[id] = what
+        _shown.set(id, (_shown.get(id) || 0) + 1)
+        _asks.set(id, what)
         _order = _order.filter(function (o) { return o !== id })
         if (got[id])
             _order.push(id)
@@ -49,9 +49,12 @@ Item {
     }
 
     function hide(id) {
-        if (--_shown[id] > 0)
+        var left = _shown.get(id) - 1
+        if (left > 0) {
+            _shown.set(id, left)
             return
-        delete _shown[id]
+        }
+        _shown.delete(id)
         _queue = _queue.filter(function (q) { return q !== id })
         _tidy()
     }
@@ -71,7 +74,7 @@ Item {
         while (_running < atOnce && _queue.length) {
             var id = _queue.shift()
             if (!got[id])
-                _fetch(id, _asks[id])
+                _fetch(id, _asks.get(id))
         }
     }
 
@@ -105,14 +108,14 @@ Item {
 
     function _tidy() {
         var spare = _order.length - most
-        var gone = _order.filter(function (id) { return !_shown[id] && spare-- > 0 })
+        var gone = _order.filter(function (id) { return !_shown.has(id) && spare-- > 0 })
         if (!gone.length)
             return
         var next = Object.assign({}, got)
         var sources = gone.map(function (id) {
             var source = next[id].source
             delete next[id]
-            delete _asks[id]
+            _asks.delete(id)
             return source
         })
         _order = _order.filter(function (id) { return gone.indexOf(id) < 0 })

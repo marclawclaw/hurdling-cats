@@ -30,6 +30,17 @@ TestCase {
         waitForRendering(app)
     }
 
+    // A dialog that is still open when its app goes keeps the keyboard from the next test.
+    function cleanup() {
+        bridge.hold = false
+        bridge.release()
+        for (let i = 0; i < 3 && app.dialogOpen; ++i) {
+            keyClick(Qt.Key_Escape)
+            wait(0)
+        }
+        tryCompare(app, "dialogOpen", false)
+    }
+
     // Every item below `item` with the objectName, as they are.
     function all(name, item, found) {
         found = found || []
@@ -183,7 +194,7 @@ TestCase {
         open(1)
         open(0)
         verify(!one("attached").visible, "what was sent is no draft")
-        compare(app.store.drafts, {})
+        compare(app.store.drafts.size, 0)
         composer.attach("/home/me/my cat.png")
         one("messageField").text = "my cat"
         keyClick(Qt.Key_Return)
@@ -606,6 +617,15 @@ TestCase {
         verify(all("newLine", one("message:x70"))[0].visible)
         verify(one("jumpButton").visible)
         tryVerify(() => /^\d+ new$/.test(one("newBelow").text))
+        // And it rests there: it once went back and forth to the same place for ever, which kept
+        // the processor busy.
+        wait(300)
+        let moves = 0
+        const count = () => ++moves
+        list.contentYChanged.connect(count)
+        wait(300)
+        list.contentYChanged.disconnect(count)
+        compare(moves, 0)
         // Nothing moves when more arrives.
         const before = top()
         bridge.history.x.push(bridge.message("late", "late\nlate\nlate", false))

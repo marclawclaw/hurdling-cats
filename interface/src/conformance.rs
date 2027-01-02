@@ -406,6 +406,22 @@ fn send_and_read(p: &dyn Provider, account: &str, conversation: &str, action: Ac
     find(p, account, conversation, &key)?.ok_or(format!("send: {key} is not in the next window"))
 }
 
+/// Our message once it has gone out and what it offers stays the same, as both it and its edits take a moment to go out.
+fn settled(p: &dyn Provider, account: &str, conversation: &str, key: &str) -> std::result::Result<Message, String> {
+    let read = || find(p, account, conversation, key)?.ok_or(format!("{key} is gone"));
+    let start = Instant::now();
+    let (mut m, mut since) = (read()?, start);
+    while (m.sent == Some(Sent::Queued) || since.elapsed() < Duration::from_millis(200)) && start.elapsed() < PATIENCE {
+        std::thread::sleep(Duration::from_millis(10));
+        let now = read()?;
+        if now.can != m.can {
+            since = Instant::now();
+        }
+        m = now;
+    }
+    Ok(m)
+}
+
 pub fn send_once(p: &dyn Provider, account: &str, conversation: &str) -> Check {
     let text = unique();
     let action = say(p, account, &text, None);
@@ -506,8 +522,8 @@ pub fn can_matches_act(p: &dyn Provider, account: &str, conversation: &str) -> C
         }
     }
 
-    let mine = send_and_read(p, a, c, say(p, a, "conformance: can", None))?;
-    let key = mine.key.clone();
+    let key = send_and_read(p, a, c, say(p, a, "conformance: can", None))?.key;
+    let mine = settled(p, a, c, &key)?;
     refused(p, a, c, &mine)?;
     if mine.sent != Some(Sent::Failed { retry: true }) {
         expect_code(p.act(a, c, Action::Retry { key: key.clone() }), Code::NotPossible, "retry of a message that didn't fail")?;
@@ -525,6 +541,7 @@ pub fn can_matches_act(p: &dyn Provider, account: &str, conversation: &str) -> C
         ensure!(matches!(&m.body, Body::Text { plain, .. } if *plain == text), "edit: {key} still reads {:?}", m.body);
     }
     if mine.can.contains(&Can::Delete) {
+        ensure!(settled(p, a, c, &key)?.can.contains(&Can::Delete), "delete: no longer offered after an edit");
         p.act(a, c, Action::Delete { key: key.clone() }).context("delete, which can offers")?;
         if let Some(m) = find(p, a, c, &key)? {
             ensure!(m.body == Body::Deleted, "delete: {key} still reads {:?}", m.body);

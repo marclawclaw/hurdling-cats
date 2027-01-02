@@ -65,12 +65,12 @@ ColumnLayout {
     // What was typed over a message that is not saved yet, or could not be, is there again.
     function edit(message) {
         _save()
-        var kept = store.edits[_editKey(message.key)]
+        var kept = store.edits.get(_editKey(message.key))
         replyTo = null
         editing = message.key
         field.text = kept !== undefined ? kept : message.body.value.plain
         if (kept === undefined)
-            delete store.edits[_editKey(message.key)]
+            store.edits.delete(_editKey(message.key))
         field.cursorPosition = field.length
         focusField()
     }
@@ -88,7 +88,7 @@ ColumnLayout {
 
     function cancel() {
         if (editing !== "") {
-            delete store.edits[_editKey(editing)]
+            store.edits.delete(_editKey(editing))
             stopEditing()
         } else {
             replyTo = null
@@ -161,7 +161,7 @@ ColumnLayout {
             return
         if (editing !== "") {
             var k = _editKey(editing), edits = store.edits
-            store.act(timeline.place, { type: "edit", key: editing, text: value }, "Couldn't edit", function () { delete edits[k] })
+            store.act(timeline.place, { type: "edit", key: editing, text: value }, "Couldn't edit", function () { edits.delete(k) })
             stopEditing()
         } else {
             var to = replyTo ? replyTo.key : null
@@ -188,7 +188,7 @@ ColumnLayout {
         if (shownKey === "")
             return
         if (editing !== "") {
-            store.edits[_editKey(editing)] = field.text
+            store.edits.set(_editKey(editing), field.text)
             return
         }
         store.setDraft(shownKey, field.text === "" && !replyTo && !attached && lost === "" ? null
@@ -196,7 +196,7 @@ ColumnLayout {
     }
 
     function _load() {
-        var draft = store.drafts[shownKey]
+        var draft = store.drafts.get(shownKey)
         // Setting the text saves, so take the rest first.
         replyTo = draft ? draft.replyTo : null
         attached = draft && draft.attached || null

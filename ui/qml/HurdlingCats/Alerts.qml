@@ -22,10 +22,10 @@ Item {
     // is still opening may have no chats yet.
     property var _online: ({})
     // The chats that have a notification, as far as we know, by their keys.
-    property var _told: ({})
+    property var _told: new Map()
     // What to ask of the desktop, by chat: one thing at a time, and of a chat only the last. However slow the desktop
     // is, it takes up one of the hub's threads.
-    property var _due: ({})
+    property var _due: new Map()
 
     onCountChanged: _ask("count", "set_count", [count])
     // What is there may show more than was chosen now.
@@ -60,7 +60,7 @@ Item {
                 var start = _account(a.module, x.id)
                 _online[start] = true
                 // Left, or an invitation that was declined elsewhere.
-                Object.keys(_told).forEach(function (k) {
+                Array.from(_told.keys()).forEach(function (k) {
                     if (k.indexOf(start) === 0 && !store.index.byKey[k])
                         _withdraw(k)
                 })
@@ -77,30 +77,29 @@ Item {
         var account = store.account(listed.place)
         // The desktop may write down what it showed, and of a throwaway identity nothing may be.
         var what = Logic.alert(listed, n, !account || account.temporary ? "bare" : level)
-        _told[k] = listed.place
+        _told.set(k, listed.place)
         _ask(k, "notify", [JSON.stringify(listed.place), what.title, what.text])
     }
 
     function _withdraw(k) {
-        if (!_told[k])
+        if (!_told.has(k))
             return
-        _ask(k, "withdraw", [JSON.stringify(_told[k])])
-        delete _told[k]
+        _ask(k, "withdraw", [JSON.stringify(_told.get(k))])
+        _told.delete(k)
     }
 
     function _ask(k, method, args) {
         if (!store.bridge)
             return
-        _due[k] = { method: method, args: args }
+        _due.set(k, { method: method, args: args })
         store.coalesce("desktop", _next)
     }
 
     function _next(done) {
-        var k = Object.keys(_due)[0]
-        if (k === undefined)
+        if (!_due.size)
             return done()
-        var now = _due[k]
-        delete _due[k]
+        var first = Array.from(_due)[0], now = first[1]
+        _due.delete(first[0])
         store.call(now.method, now.args, function (r) {
             if (now.method === "notify")
                 why = r.ok !== undefined ? "" : Logic.clean(r.error.message)
@@ -110,7 +109,7 @@ Item {
 
     // Takes away the notifications of chats whose key starts so.
     function forget(start) {
-        Object.keys(_told).filter(function (k) { return k.indexOf(start) === 0 }).forEach(_withdraw)
+        Array.from(_told.keys()).filter(function (k) { return k.indexOf(start) === 0 }).forEach(_withdraw)
     }
 
     function clicked(json) {
