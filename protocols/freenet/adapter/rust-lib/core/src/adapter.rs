@@ -376,6 +376,7 @@ impl<N: Node> Provider for Adapter<N> {
             // Nobody has an address here.
             address_is_key: false,
             icon: include_str!("icon.b64").into(),
+            group_address: Some(String::new()),
         })
     }
 

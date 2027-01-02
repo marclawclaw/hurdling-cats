@@ -1566,6 +1566,56 @@ TestCase {
         compare(bridge.called("invite").length, 0)
     }
 
+    // What the adapters say, with what each takes.
+    function test_the_name_is_asked_only_for_a_person_data() {
+        const matrix = "^([#!]|https://matrix\\.to/#/(#|!|%23|%21)|matrix:(r|roomid)/)"
+        const zoe = "ab".repeat(32)
+        return [
+            { tag: "Matrix person", groups: matrix, label: "Address or invitation", typed: "@zoe:x.org", joins: false },
+            { tag: "Matrix link to a person", groups: matrix, label: "Address or invitation", typed: "https://matrix.to/#/@zoe:x.org", joins: false },
+            { tag: "Matrix room", groups: matrix, label: "Address or invitation", typed: " #cats:x.org", joins: true },
+            { tag: "Matrix link to a room", groups: matrix, label: "Address or invitation", typed: "https://matrix.to/#/#cats:x.org", joins: true },
+            { tag: "Logos person", groups: "/", label: "Address or invitation", typed: zoe, joins: false },
+            { tag: "Logos invitation", groups: "/", label: "Address or invitation", typed: zoe + "/" + "cd".repeat(16), joins: true },
+            { tag: "Freenet before pasting", groups: "", label: "Invitation", typed: "", joins: true },
+            { tag: "Freenet invitation", groups: "", label: "Invitation", typed: "5Kd3NBUAd", joins: true },
+            { tag: "Signal", groups: null, label: "Address", typed: "+41791234567", joins: false },
+            { tag: "an adapter from before", groups: undefined, label: "Address", typed: "#cats", joins: false },
+            { tag: "nonsense", groups: "(", label: "Address or invitation", typed: "(", joins: false }
+        ]
+    }
+
+    function test_the_name_is_asked_only_for_a_person(d) {
+        bridge.adapterList[0].info.group_address = d.groups
+        bridge.event("adapters_changed")
+        keyClick(Qt.Key_N, Qt.ControlModifier)
+        tryVerify(() => child("addressField").visible)
+        const name = child("nameField")
+        tryCompare(child("addressLabel"), "text", d.label)
+        if (!d.joins)
+            name.text = "Zoë"
+        child("addressField").text = d.typed
+        compare([name.visible, child("startButton").text], d.joins ? [false, "Join"] : [true, "Start chat"])
+        if (d.typed === "")
+            return
+        mouseClick(child("startButton"))
+        tryCompare(app, "dialogOpen", false)
+        compare(bridge.called("open_chat").length, 1)
+    }
+
+    // A name that was typed before the invitation was pasted isn't given to the group.
+    function test_a_hidden_name_is_not_used() {
+        bridge.adapterList[0].info.group_address = "^#"
+        bridge.event("adapters_changed")
+        keyClick(Qt.Key_N, Qt.ControlModifier)
+        tryVerify(() => child("nameField").visible)
+        child("nameField").text = "Zoë"
+        child("addressField").text = "#cats"
+        mouseClick(child("startButton"))
+        tryCompare(app, "dialogOpen", false)
+        compare(bridge.called("name_person").length + bridge.called("name_conversation").length, 0)
+    }
+
     function test_a_link_to_a_group_asks_before_joining() {
         bridge.intentRequested("l1", "chat.group.join", { protocol: "P-one", invitation: "@zoe/secret", name: "Cat herders" }, "link")
         tryVerify(() => child("linkSays").visible)

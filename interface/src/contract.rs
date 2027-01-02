@@ -18,7 +18,7 @@ use std::hash::{BuildHasher, Hasher, RandomState};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The contract's version. While it is 0.x, hub and adapter must agree on the first two numbers.
-pub const VERSION: &str = "0.8.2";
+pub const VERSION: &str = "0.8.3";
 
 /// The most messages one window holds. A larger `limit` is treated as this.
 pub const MAX_WINDOW: u32 = 200;
@@ -104,6 +104,11 @@ pub struct Info {
     /// seventh of an inch. Empty for the first letter of `protocol`. Came after 0.8.1.
     #[serde(default)]
     pub icon: String,
+    /// What in `open_chat` leads to a group and not to a person: a regular expression, as JavaScript takes it, that is found in a
+    /// room's address or an invitation and never in a person's address. Empty where all are groups, and `None` where none
+    /// is, or the adapter doesn't say. Only for what the UI calls things: `open_chat` has the last word. Came after 0.8.2.
+    #[serde(default)]
+    pub group_address: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

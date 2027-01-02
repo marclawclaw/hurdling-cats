@@ -311,9 +311,10 @@ see none of it.
   admin and could make somebody else one, it asks for that first. Where leaving only deletes the chat here, it doesn't.
 - A group that you left, or were removed from, is ended: it stays open to read, and moves to "Earlier chats".
 
-**New chat**, `LogosDialog`: "From" (account; hidden if there is one, else the last used), "Address" (`address_hint` as placeholder), "Name, only for you"
-(optional, sets the local name). Under a line: "Your address, to give to others" with a copy button and "QR code or link". An account without an address has "Invitation or address"
-for the first and nothing for the second. Line breaks in a pasted invitation are dropped. Last line, unless every account's `new_groups` is `none`: the link
+**New chat**, `LogosDialog`: "From" (account; hidden if there is one, else the last used), "Address" (`address_hint` as placeholder), "Name for this person
+(only you see it)" (optional, sets the local name). Where `group_address` says that what is typed leads to a group, which has a name already, that field goes and the
+main button says "Join". Under a line: "Your address, to give to others" with a copy button and "QR code or link". Where rooms or invitations are taken too, the field is "Address or invitation", and "Invitation" where nothing else is.
+An account without an address has nothing under the line. Line breaks in a pasted invitation are dropped. Last line, unless every account's `new_groups` is `none`: the link
 "Make a group instead", to New group with the same account. Main button "Start chat".
 
 **Your address as a QR code**, `LogosDialog`: account and protocol, the code (`LogosQrCode`, black on white in both themes) of exactly the address, the address in

@@ -16,7 +16,9 @@ LogosDialog {
     })
     // Somebody's link that this starts a chat from, as Logic.asked has it. Null where the person types an address.
     property var link: null
-    readonly property bool joins: !!link && link.intent === "chat.group.join"
+    // Which addresses lead to groups: see `group_address` in the contract.
+    readonly property var groupAddress: from && from.groupAddress !== undefined ? from.groupAddress : null
+    readonly property bool joins: link ? link.intent === "chat.group.join" : Logic.leadsToGroup(groupAddress, address.text)
     property bool busy: false
     property string error: ""
     // Marks the request whose answer still matters.
@@ -62,7 +64,7 @@ LogosDialog {
         error = ""
         var mine = ++asked
         store.setUi({ from: from.key })
-        store.openChat(from.module, from.account, to, name.text.trim(), function (r) {
+        store.openChat(from.module, from.account, to, joins ? "" : name.text.trim(), function (r) {
             if (mine !== asked)
                 return
             busy = false
@@ -77,7 +79,7 @@ LogosDialog {
         })
     }
 
-    title: joins ? "Join this group?" : link ? "Start this chat?" : "New chat"
+    title: !link ? "New chat" : joins ? "Join this group?" : "Start this chat?"
     focus: true
     preferredWidth: 440
     onClosed: {
@@ -119,8 +121,9 @@ LogosDialog {
             enabled: !root.busy
         }
         Label {
-            visible: !root.joins
-            text: root.from && root.from.address === "" ? "Invitation or address" : root.link ? "Their address" : "Address"
+            objectName: "addressLabel"
+            visible: !root.link || !root.joins
+            text: root.link ? "Their address" : root.groupAddress === null ? "Address" : root.groupAddress === "" ? "Invitation" : "Address or invitation"
         }
         LogosCopyableText {
             objectName: "linkAddress"
@@ -148,7 +151,7 @@ LogosDialog {
             Keys.onReturnPressed: root.start()
             Keys.onEnterPressed: root.start()
         }
-        Label { visible: name.visible; text: "Name, only for you" }
+        Label { visible: name.visible; text: "Name for this person (only you see it)" }
         LogosTextField {
             id: name
             objectName: "nameField"

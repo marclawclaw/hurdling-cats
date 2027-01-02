@@ -604,6 +604,7 @@ impl Provider for Mock {
             // They are made up, like its chats. It plays a protocol where they are keys, so that verifying can be tried.
             address_is_key: s.config.address_is_key,
             icon: s.config.icon.clone(),
+            group_address: Some("^#".into()),
         })
     }
 

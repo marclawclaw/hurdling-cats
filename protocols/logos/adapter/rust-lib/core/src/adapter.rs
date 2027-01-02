@@ -2797,6 +2797,8 @@ impl Provider for Adapter {
             address_hint: "64 letters and digits, 0-9 and a-f".into(),
             address_is_key: true,
             icon: include_str!("icon.b64").into(),
+            // As `joining::link` writes it.
+            group_address: Some("/".into()),
         })
     }
 
