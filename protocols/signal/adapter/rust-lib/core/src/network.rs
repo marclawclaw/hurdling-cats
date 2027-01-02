@@ -238,16 +238,16 @@ fn timers(mut file: &[u8]) -> Result<Vec<Timer>, Trouble> {
     Ok(timers)
 }
 
-/// Only what the sender's pointer describes, without the padding.
+/// Only what the sender's pointer describes, without the padding. Its digest is of the encrypted file, or from the phone's
+/// archive of the decrypted one.
 fn decrypt(picture: &AttachmentPointer, mut file: Vec<u8>) -> Result<Vec<u8>, Trouble> {
     let damaged = || Trouble::Other("the picture is damaged.".into());
     let key = picture.key().try_into().map_err(|_| damaged())?;
-    if Sha256::digest(&file)[..] != *picture.digest() {
-        return Err(damaged());
-    }
+    let described = |file: &[u8]| Sha256::digest(file)[..] == *picture.digest();
+    let whole = described(&file);
     decrypt_in_place(key, &mut file).map_err(|_| damaged())?;
     file.truncate(picture.size() as usize);
-    Ok(file)
+    if whole || described(&file) { Ok(file) } else { Err(damaged()) }
 }
 
 fn no_server() -> Trouble {
@@ -324,6 +324,9 @@ mod tests {
         let digest = Some(Sha256::digest(&file).to_vec());
         let pointer = AttachmentPointer { key: Some(key.into()), size: Some(5), digest, ..Default::default() };
         assert_eq!(decrypt(&pointer, file.clone()).unwrap(), b"a cat");
+        let in_archive = |contents: &[u8]| AttachmentPointer { digest: Some(Sha256::digest(contents).to_vec()), ..pointer.clone() };
+        assert_eq!(decrypt(&in_archive(b"a cat"), file.clone()).unwrap(), b"a cat");
+        assert!(decrypt(&in_archive(b"a dog"), file.clone()).is_err());
         assert!(decrypt(&pointer, file[1..].to_vec()).is_err());
         assert!(decrypt(&AttachmentPointer { key: Some(vec![8; 64]), ..pointer.clone() }, file.clone()).is_err());
         assert!(decrypt(&AttachmentPointer { digest: None, ..pointer }, file).is_err());

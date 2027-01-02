@@ -298,8 +298,7 @@ fn range(r: &BodyRange) -> proto::BodyRange {
     proto::BodyRange { start: Some(r.start), length: Some(r.length), associated_value: mention }
 }
 
-/// Signal's servers have it for some weeks. One that the phone describes only by its decrypted contents has no digest,
-/// and shows as its name.
+/// Signal's servers have it for some weeks.
 fn file(f: &FilePointer) -> AttachmentPointer {
     let at = &f.locatorInfo;
     AttachmentPointer {
@@ -307,7 +306,7 @@ fn file(f: &FilePointer) -> AttachmentPointer {
         cdn_number: at.transitCdnNumber,
         key: Some(at.key.clone()),
         digest: match &at.integrityCheck {
-            Some(IntegrityCheck::EncryptedDigest(digest)) => Some(digest.clone()),
+            Some(IntegrityCheck::EncryptedDigest(digest) | IntegrityCheck::PlaintextHash(digest)) => Some(digest.clone()),
             _ => None,
         },
         size: Some(at.size),

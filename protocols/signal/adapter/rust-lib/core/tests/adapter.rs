@@ -1954,6 +1954,57 @@ fn those_who_linked_before_are_told() {
 }
 
 #[test]
+fn old_pictures_can_be_seen() {
+    use old::file_pointer::{LocatorInfo, locator_info::IntegrityCheck};
+    let w = World::expecting();
+    let at = w.server.photo("cat.jpg", b"a cat");
+    let Some(AttachmentIdentifier::CdnKey(key)) = at.attachment_identifier.clone() else { panic!("{at:?}") };
+    let locator = LocatorInfo {
+        key: at.key().into(),
+        size: at.size(),
+        transitCdnKey: Some(key),
+        transitCdnNumber: Some(3),
+        integrityCheck: Some(IntegrityCheck::PlaintextHash(vec![1; 32])),
+        ..Default::default()
+    };
+    let pointer = old::FilePointer {
+        contentType: Some("image/jpeg".into()),
+        fileName: Some("cat.jpg".into()),
+        width: Some(4),
+        height: Some(3),
+        locatorInfo: MessageField::some(locator),
+        ..Default::default()
+    };
+    let cat = old::MessageAttachment { pointer: MessageField::some(pointer), ..Default::default() };
+    let m = old::StandardMessage { attachments: vec![cat], ..Default::default() };
+    w.phone_sends(with(everybody(0), [past(A_BOB, A_BOB, now_ms() - 60_000, old::chat_item::Item::StandardMessage(m))]));
+    w.here();
+    let bob = id(BOB);
+    assert_eq!(w.image(&bob, &w.newest_photo(&bob)).unwrap(), b"a cat");
+}
+
+#[test]
+fn years_of_chats_come_while_others_write() {
+    let w = World::expecting();
+    let (bob, t, many) = (id(BOB), now_ms() - 1_000_000_000, 20_000);
+    let messages = (0..many).map(|n| past(A_BOB, [A_ME, A_BOB][n as usize % 2], t + n, said(&format!("old {n}"))));
+    w.phone_sends(with(everybody(0), messages));
+    w.arrive(EVE, now_ms(), text("hello?"));
+    until("read", || w.texts(&id(EVE)) == ["hello?"]);
+    until("all there", || w.history() == History::Here);
+    // It took minutes while each page read the whole chat.
+    let began = Instant::now();
+    let mut older: Vec<Message> = vec![];
+    while older.len() < many as usize {
+        let page = w.a().window(&id(ME), &bob, older.first().map(|m| &*m.key), 500).unwrap().messages;
+        assert!(!page.is_empty());
+        older.splice(..0, page);
+    }
+    assert!(older.iter().zip(t..).all(|(m, at)| m.timestamp_ms == at));
+    assert!(began.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
 fn an_edit_that_would_lose_a_file_is_refused() {
     let w = World::expecting();
     let t = now_ms() - 1000;

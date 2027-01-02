@@ -89,6 +89,9 @@ CREATE TABLE IF NOT EXISTS messages (
   UNIQUE (chat, author, ts, part));
 CREATE INDEX IF NOT EXISTS by_time ON messages (chat, at, id);
 CREATE INDEX IF NOT EXISTS by_expiry ON messages (expires) WHERE expires IS NOT NULL;
+CREATE INDEX IF NOT EXISTS by_unread ON messages (chat, at, id) WHERE unread;
+CREATE INDEX IF NOT EXISTS by_waiting ON messages (chat, at, id) WHERE expires IS NULL AND expire IS NOT NULL;
+CREATE INDEX IF NOT EXISTS by_mine ON messages (chat) WHERE mine;
 CREATE TABLE IF NOT EXISTS pictures (
   message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE, pointer BLOB NOT NULL, file BLOB);
 CREATE TABLE IF NOT EXISTS revisions (
@@ -726,11 +729,13 @@ fn read_up_to(db: &Connection, chat: &str, last: &Row, at: u64) -> rusqlite::Res
         .query_map(up_to, row)?
         .map(|r| r.map(|r| Name { author: r.name.author, ts: r.latest }))
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    // Apart, as each has its index: a chat may hold years.
     db.execute(
-        "UPDATE messages SET unread = 0, mention = 0, expires = coalesce(expires, ?4 + expire * 1000)
-        WHERE chat = ?1 AND (at, id) <= (?2, ?3) AND NOT mine",
+        "UPDATE messages SET expires = ?4 + expire * 1000
+        WHERE chat = ?1 AND (at, id) <= (?2, ?3) AND expires IS NULL AND expire IS NOT NULL AND NOT mine",
         params![chat, int(last.at), last_id, int(at)],
     )?;
+    db.execute("UPDATE messages SET unread = 0, mention = 0 WHERE chat = ? AND (at, id) <= (?, ?) AND unread", up_to)?;
     Ok(news)
 }
 
