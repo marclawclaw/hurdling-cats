@@ -95,6 +95,8 @@
   app reads <user> <text>       with Signal: they open this message of alice's, and their app says so
                                 there, `say <user> <text> [group]`, `heard`, `told` and `untold` are about Signal's bob and carol
   app peer react <text> <emoji> with Ratspeak, or Logos Chat with PEER=phi: the peer reacts to this message of ours
+  app peer announce             with Ratspeak: the peer announces a server, at this computer's address in its network.
+                                The app's node hears of it after a minute or so
   app peer away, app peer back  with Ratspeak: the peer's node stops, and starts again
   app connect mock|matrix|logos|freenet|ratspeak|signal  add this account by the shortest way through the UI, as a precondition
   app freeze mock|matrix|hub    its adapter, or the hub, hangs: it is there, and answers nothing, until `app thaw`
@@ -1406,12 +1408,18 @@ def ratspeak_peer(run, what, text="", emoji=""):
     elif what == "react":
         them, message = until(f"the peer didn't get {text!r}", got, 20)[0]
         ratspeakctl(run, "send_reaction", args={"dest_hash": them, "message_id": message["id"], "emoji": emoji})
+    elif what == "announce":
+        # A node announces no address that only reaches itself. Nothing is sent to find out which address this is.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))
+            here = s.getsockname()[0]
+        ratspeakctl(run, "add_tcp_server", args={"name": "cafe", "listen_ip": here, "listen_port": free_port(), "discoverable": True, "reachable_on": here})
     elif what == "away":
         ratspeakctl(run, "stop")
     elif what == "back":
         ratspeak_spawn(run)
     else:
-        raise Failed("with Ratspeak: write, say, heard, lacks, react, away or back")
+        raise Failed("with Ratspeak: write, say, heard, lacks, react, announce, away or back")
 
 
 def peer(run, what, text="", *more):

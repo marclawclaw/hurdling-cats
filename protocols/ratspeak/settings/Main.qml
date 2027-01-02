@@ -28,6 +28,13 @@ Rectangle {
     // Whether there is a name and the node runs. Only then can connections be changed.
     readonly property bool open: settings !== null && settings.open
     readonly property string condition: settings === null ? "" : settings.state.type
+    // Whether there is no way to anybody yet: no server, and no local network.
+    readonly property bool alone: open && condition === "attention"
+    // The server whose limits are shown before connecting to it, or null.
+    property var limited: null
+    // Whether the person asked for more servers than the first.
+    property bool more: false
+    readonly property bool choosing: open && (more || settings.connections.length === 0)
     readonly property bool named: settings !== null && settings.name !== ""
 
     // Text from the network: shown plain, on one line, and unable to reorder what is around it.
@@ -67,6 +74,17 @@ Rectangle {
                 after()
             refresh()
         })
+    }
+
+    function choose(server) {
+        if (server.limits !== "" && limited !== server)
+            return limited = server
+        act("join_server", [server.id, server.limits !== ""], () => { limited = null; more = false })
+    }
+
+    // What the adapter says counts, not what was clicked.
+    function discover(how) {
+        act("discover", [how])
     }
 
     function register() {
@@ -128,6 +146,59 @@ Rectangle {
         color: Theme.palette.textSecondary
     }
 
+    // Servers to choose from, or that were found, each with a button.
+    component Servers: ColumnLayout {
+        id: servers
+        required property string name
+        property alias title: title.text
+        property alias model: rows.model
+        property var about: server => ""
+        signal chosen(var server)
+        visible: rows.count > 0
+        Layout.fillWidth: true
+        spacing: Theme.spacing.small
+        LogosText {
+            id: title
+            visible: text !== ""
+            color: Theme.palette.textSecondary
+            font.pixelSize: Theme.typography.secondaryText
+            font.weight: Theme.typography.weightBold
+        }
+        Repeater {
+            id: rows
+            RowLayout {
+                id: row
+                required property var modelData
+                required property int index
+                Layout.fillWidth: true
+                spacing: Theme.spacing.medium
+                LogosText {
+                    objectName: servers.name + row.index
+                    Layout.maximumWidth: root.width / 3
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: root.clean(row.modelData.name)
+                }
+                LogosText {
+                    objectName: servers.name + "About" + row.index
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    color: Theme.palette.textSecondary
+                    text: root.clean(servers.about(row.modelData))
+                }
+                LogosButton {
+                    objectName: servers.name + "Connect" + row.index
+                    visible: !row.modelData.joined
+                    compact: true
+                    text: "Connect"
+                    Accessible.name: "Connect to " + root.clean(row.modelData.name)
+                    onClicked: servers.chosen(row.modelData)
+                }
+            }
+        }
+    }
+
     LogosScrollView {
         anchors.fill: parent
 
@@ -157,6 +228,7 @@ Rectangle {
                     shown: root.adding !== ""
                     title: root.asker + " asks to show your Ratspeak chats"
                     message: "They are your private chats with people on Ratspeak, and on other apps for LXMF messages."
+                             + (root.alone ? "\n\nNobody can be reached yet. Connect to a server below first." : "")
                     actions: [
                         LogosButton {
                             objectName: "allow"
@@ -211,7 +283,7 @@ Rectangle {
                         LogosText {
                             objectName: "state"
                             text: ({ "": "", online: "Connected", connecting: "Connecting…", offline: "No connection" })[root.condition]
-                                  ?? (root.named ? "Add a connection below" : "Choose your name to start")
+                                  ?? (root.named ? "Connect to a server below" : "Choose your name to start")
                         }
                     }
                     LogosFormField {
@@ -243,8 +315,8 @@ Rectangle {
                 }
                 Note {
                     visible: root.open
-                    text: "Ratspeak has no servers of its own. Connect to a Reticulum server that somebody you trust runs, or that "
-                          + "the people you want to write to use. The local network needs no server."
+                    text: "To reach people outside your local network, connect to at least one server. You and the other person don't "
+                          + "need the same one, as long as the servers are connected to each other."
                 }
                 Repeater {
                     model: root.open ? root.settings.connections : []
@@ -271,23 +343,6 @@ Rectangle {
                         }
                     }
                 }
-                RowLayout {
-                    visible: root.open
-                    Layout.fillWidth: true
-                    spacing: Theme.spacing.medium
-                    LogosTextField {
-                        id: server
-                        objectName: "server"
-                        Layout.fillWidth: true
-                        placeholderText: "Server, such as mesh.example.org:4242"
-                    }
-                    LogosButton {
-                        objectName: "addConnection"
-                        text: "Add"
-                        enabled: server.text.trim() !== ""
-                        onClicked: root.act("add_connection", [server.text.trim()], () => server.text = "")
-                    }
-                }
                 LogosSwitch {
                     objectName: "local"
                     visible: root.open
@@ -301,6 +356,129 @@ Rectangle {
                 }
 
                 LogosButton {
+                    objectName: "moreServers"
+                    visible: root.open && !root.choosing
+                    text: "Connect to another server"
+                    onClicked: root.more = true
+                }
+                Heading {
+                    visible: root.choosing
+                    text: "Servers"
+                }
+                Note {
+                    objectName: "sees"
+                    visible: root.choosing
+                    text: "Whoever runs a server sees your IP address, and when messages pass and to which address. They can't read them. "
+                          + "Nothing connects until you press Connect."
+                }
+                Servers {
+                    name: "ratspeaks"
+                    title: "Run by Ratspeak"
+                    model: root.choosing ? root.settings.servers.filter(s => s.runs_it === "ratspeak") : []
+                    about: server => server.limits !== "" ? "Has stricter limits" : ""
+                    onChosen: server => root.choose(server)
+                }
+                LogosNotice {
+                    objectName: "limited"
+                    Layout.fillWidth: true
+                    severity: LogosNotice.Warning
+                    shown: root.choosing && root.limited !== null
+                    title: root.limited ? root.limited.name + " has limits" : ""
+                    message: root.limited ? root.limited.limits : ""
+                    actions: [
+                        LogosButton {
+                            objectName: "acceptLimits"
+                            text: "Connect anyway"
+                            onClicked: root.choose(root.limited)
+                        },
+                        LogosButton {
+                            objectName: "refuseLimits"
+                            text: "Cancel"
+                            onClicked: root.limited = null
+                        }
+                    ]
+                }
+                Servers {
+                    name: "communitys"
+                    title: "Run by others in the community"
+                    model: root.choosing ? root.settings.servers.filter(s => s.runs_it === "community") : []
+                    about: server => server.place
+                    onChosen: server => root.choose(server)
+                }
+                LogosText {
+                    visible: root.choosing
+                    text: "Another server"
+                    color: Theme.palette.textSecondary
+                    font.pixelSize: Theme.typography.secondaryText
+                    font.weight: Theme.typography.weightBold
+                }
+                RowLayout {
+                    visible: root.choosing
+                    Layout.fillWidth: true
+                    spacing: Theme.spacing.medium
+                    LogosTextField {
+                        id: server
+                        objectName: "server"
+                        Layout.fillWidth: true
+                        placeholderText: "Its address, such as mesh.example.org:4242"
+                    }
+                    LogosButton {
+                        objectName: "addConnection"
+                        text: "Connect"
+                        enabled: server.text.trim() !== ""
+                        onClicked: root.act("add_connection", [server.text.trim()], () => { server.text = ""; root.more = false })
+                    }
+                }
+
+                Heading {
+                    visible: find.visible
+                    text: "Find more servers"
+                }
+                Note {
+                    visible: find.visible
+                    text: "People who run a server can announce it. Most do so every few hours, so the list takes a while to fill. "
+                          + "Anybody can announce one, under any name, and sees your IP address once you are connected to it."
+                }
+                LogosSwitch {
+                    id: find
+                    objectName: "find"
+                    // It takes a connection to hear of others.
+                    visible: root.open && (root.settings.connections.length > 0 || root.settings.discovery !== "off")
+                    text: "List servers that others announce"
+                    checked: root.open && root.settings.discovery !== "off"
+                    onToggled: {
+                        root.discover(checked ? "list" : "off")
+                        checked = Qt.binding(() => root.open && root.settings.discovery !== "off")
+                    }
+                }
+                LogosSwitch {
+                    objectName: "join"
+                    visible: find.visible && root.settings.discovery !== "off"
+                    text: "Connect to up to 3 of them without asking"
+                    checked: root.open && root.settings.discovery === "join"
+                    onToggled: {
+                        root.discover(checked ? "join" : "list")
+                        checked = Qt.binding(() => root.open && root.settings.discovery === "join")
+                    }
+                }
+                Servers {
+                    name: "found"
+                    model: root.open ? root.settings.found : []
+                    about: server => server.address + (server.joined ? ", connected" : "")
+                    onChosen: server => root.act("join_found", [server.id])
+                }
+                Note {
+                    objectName: "foundNone"
+                    visible: root.open && root.settings.discovery !== "off" && root.settings.found.length === 0
+                    text: "None found so far. You can leave this page; looking goes on."
+                }
+
+                Note {
+                    objectName: "alone"
+                    visible: root.alone
+                    text: "Nobody can be reached yet, and nobody can reach you. Connect to a server first, or turn on the local network."
+                }
+                LogosButton {
                     objectName: "register"
                     visible: root.settings !== null && !root.settings.in_hub
                     text: "Add to Hurdling Cats"
@@ -310,7 +488,7 @@ Rectangle {
                 Note {
                     objectName: "connected"
                     visible: text !== ""
-                    text: root.settings !== null && root.settings.in_hub
+                    text: root.settings !== null && root.settings.in_hub && !root.alone
                           ? "Hurdling Cats shows your Ratspeak chats. Paste somebody's address under New chat to write to them." : root.connected
                 }
 

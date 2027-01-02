@@ -21,8 +21,9 @@ and its README says why. This is not made, supported or endorsed by the Ratspeak
 1. Build `ratspeak_node_module-lgx` and `lgx` of `./protocols/ratspeak/adapter` and `lgx` of `./protocols/ratspeak/settings`
    with `nix build`, and install the three files in this order in a Basecamp that has Hurdling Cats.
 2. Open "φ Ratspeak Settings", choose your name and save. The node starts then and makes your address, in a few seconds.
-3. Add a connection, `host:port` of a Reticulum server for TCP that you and the other person can both reach. We suggest none,
-   since whoever runs it sees your IP address. Or turn on the local network, if you share one.
+3. Connect to a server: choose one from the list, or type the `host:port` of another Reticulum server for TCP. Whoever runs it
+   sees your IP address, so nothing connects before you choose. The other person can be on another server, as long as the two
+   are connected to each other. Or turn on the local network, if you share one.
 4. Press "Add to Hurdling Cats". Paste somebody's address under "New chat", or give them yours.
 
 ## What works
@@ -30,6 +31,10 @@ and its README says why. This is not made, supported or endorsed by the Ratspeak
 - Chats with one person: sending, replies, reactions, and how far a message went. Strangers who write show up too.
 - Unread counts that only reading takes away.
 - Your name and address, connections to servers, and the local network, in the settings app.
+- Public servers to choose from: Ratspeak's own, and those of the community that its app offers too. Our copy of that list is
+  [servers.rs](adapter/rust-lib/core/src/servers.rs), which says how to keep it up to date.
+- Finding more servers, which those who run them announce in the network. It is off until asked for, and so is connecting to
+  a few of them automatically. Reticulum announces a server every 6 hours unless told otherwise, so finding them takes time.
 
 ## How it works
 
@@ -57,6 +62,7 @@ and its README says why. This is not made, supported or endorsed by the Ratspeak
 - Ratspeak's threads within a chat: their messages show in the chat, and a reply goes to the right thread.
 - A backup of your address, or moving it to another device. If you lose the profile, you lose it.
 - Radios on USB or Bluetooth.
+- Letting others connect to this computer. That would help two people who share a VPN, or one whose computer can be reached.
 - Blocking somebody. "Leave" deletes a chat here, and it comes back when they write again.
 
 ## Tests
@@ -74,3 +80,8 @@ and its README says why. This is not made, supported or endorsed by the Ratspeak
 - `settings/tests/run.sh`: the settings app.
 
 The local network was tried only where there is none, which the settings app then says.
+
+## Before the first release
+
+- Ask the Ratspeak project whether other apps may send people to its servers.
+- Try it on the real network: two people, on different internet connections and servers, starting from nothing.

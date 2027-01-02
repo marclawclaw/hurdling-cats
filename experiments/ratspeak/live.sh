@@ -10,4 +10,4 @@ if [[ -z ${HC_RATSPEAKD:-} || -z ${HC_RATSPEAKCTL:-} ]]; then
   exit 0
 fi
 cargo test --locked --test live --no-run
-"$here/../freenet/offline.sh" cargo test --locked --offline --test live -- --ignored "$@"
+ALSO=10.9.9.9 "$here/../freenet/offline.sh" cargo test --locked --offline --test live -- --ignored "$@"

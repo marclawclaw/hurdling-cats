@@ -2,6 +2,7 @@
 
 use crate::{
     interface::{Body, Sent, contract::*},
+    servers,
     wire::{Client, Failure},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -9,6 +10,10 @@ use serde_json::{Value, json};
 
 /// The node answers with this many of a conversation's newest messages, and has no way to ask for more.
 pub const PAGE: usize = 100;
+/// How many servers that others announce to show. The node gives the best first.
+const FOUND: usize = 20;
+/// To how many of them to stay connected, for somebody who wants that.
+const JOINED: u8 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Me {
@@ -21,6 +26,9 @@ pub struct Me {
 pub struct Connection {
     pub name: String,
     pub state: ConnectionState,
+    /// Which of `servers::ALL` it is, if any.
+    #[serde(skip)]
+    pub server: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -32,6 +40,33 @@ pub enum ConnectionState {
     Failing,
 }
 
+/// What to do about servers that others announce in the network.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Discovery {
+    #[default]
+    Off,
+    List,
+    /// Also connect to a few of them.
+    Join,
+}
+
+impl Discovery {
+    pub fn named(name: &str) -> Result<Self> {
+        serde_json::from_value(name.into()).map_err(|_| Error::new(Code::Invalid, "There is no such way to find servers."))
+    }
+}
+
+/// A server that somebody announced.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Found {
+    pub id: String,
+    pub name: String,
+    pub address: String,
+    /// The node connected to it by itself.
+    pub joined: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Network {
     /// Over any way, the local network included.
@@ -39,6 +74,15 @@ pub struct Network {
     pub connections: Vec<Connection>,
     /// Whether others are looked for in the local network.
     pub local: bool,
+    pub discovery: Discovery,
+    pub found: Vec<Found>,
+}
+
+impl Network {
+    /// Whether there is a connection to this public server, under whatever name.
+    pub fn has(&self, server: &servers::Server) -> bool {
+        self.connections.iter().any(|c| c.server.as_deref() == Some(server.id))
+    }
 }
 
 /// One row of the node's list.
@@ -232,6 +276,7 @@ pub fn rename(node: &Client, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// All but what was found, which the node tells only a `NetworkApp`.
 pub fn network(node: &Client) -> Result<Network> {
     #[derive(Deserialize)]
     struct Status {
@@ -249,15 +294,24 @@ pub fn network(node: &Client) -> Result<Network> {
         state: String,
         #[serde(default)]
         trouble_code: Option<String>,
+        #[serde(default)]
+        public_server_id: Option<String>,
     }
     #[derive(Deserialize)]
     struct Interfaces {
         /// Present even where this computer has no network to use it on.
         auto: Vec<Value>,
     }
+    #[derive(Deserialize)]
+    struct Settings {
+        discover: bool,
+        autojoin: u8,
+    }
     let status: Status = ask(node, "api_network_status", json!({}))?;
     let interfaces: Interfaces = ask(node, "api_hub_interfaces", json!({}))?;
+    let settings: Settings = ask(node, "api_network_settings", json!({}))?;
     let connection = |i: Item| Connection {
+        server: i.public_server_id,
         name: i.name,
         state: match (i.state.as_str(), i.trouble_code.as_deref()) {
             ("up", _) => ConnectionState::Up,
@@ -269,6 +323,12 @@ pub fn network(node: &Client) -> Result<Network> {
         connected: status.connected,
         connections: status.ways.into_iter().filter(|w| w.kind == "tcp").flat_map(|w| w.items).map(connection).collect(),
         local: interfaces.auto.iter().any(|i| i["enabled"] != false),
+        discovery: match (settings.discover, settings.autojoin) {
+            (false, _) => Discovery::Off,
+            (true, 0) => Discovery::List,
+            (true, _) => Discovery::Join,
+        },
+        found: vec![],
     })
 }
 
@@ -347,6 +407,55 @@ pub fn add_connection(node: &Client, name: &str, host: &str, port: u16) -> Resul
 /// Only for a client of the kind `NetworkApp`.
 pub fn remove_connection(node: &Client, name: &str) -> Result<()> {
     ask::<Value>(node, "remove_tcp_connection", json!({ "name": name })).map(drop)
+}
+
+/// Joins one of Ratspeak's own servers. Only for a client of the kind `NetworkApp`.
+pub fn join_ratspeaks(node: &Client, id: &str, accept_limits: bool) -> Result<()> {
+    ask::<Value>(node, "join_official_server", json!({ "id": id, "acceptLimits": accept_limits })).map(drop)
+}
+
+/// Starts the node's network anew, so every connection is gone for a moment. Only for a client of the kind `NetworkApp`.
+pub fn discover(node: &Client, how: Discovery) -> Result<()> {
+    // The rest of the settings is the node's business.
+    let mut settings: Value = ask(node, "api_network_settings", json!({}))?;
+    settings["discover"] = (how != Discovery::Off).into();
+    settings["autojoin"] = if how == Discovery::Join { JOINED } else { 0 }.into();
+    ask::<Value>(node, "set_network_settings", json!({ "args": settings })).map(drop)
+}
+
+/// The servers that others announced, and that we can connect to or are connected to because of that. Not those that the
+/// person can choose anyway, as their limits are to be seen first. Only for a client of the kind `NetworkApp`.
+pub fn found(node: &Client) -> Result<Vec<Found>> {
+    #[derive(Deserialize)]
+    struct Discovered {
+        entries: Vec<Entry>,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        id: String,
+        name: String,
+        status: String,
+        #[serde(default)]
+        address: Option<String>,
+        #[serde(default)]
+        port: Option<u16>,
+        joined: bool,
+        connectable: bool,
+    }
+    let all: Discovered = ask(node, "api_discovered_interfaces", json!({}))?;
+    let shown = |e: Entry| {
+        let (host, port) = (e.address?, e.port?);
+        // Nobody has heard of a stale one for days.
+        let useful = e.joined || (e.connectable && e.status != "stale" && servers::at(&host, port).is_none());
+        let address = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
+        useful.then_some(Found { id: e.id, name: e.name, address, joined: e.joined })
+    };
+    Ok(all.entries.into_iter().filter_map(shown).take(FOUND).collect())
+}
+
+/// Stays connected to a found server from now on. Only for a client of the kind `NetworkApp`.
+pub fn join_found(node: &Client, id: &str) -> Result<()> {
+    ask::<Value>(node, "connect_discovered_interface", json!({ "id": id })).map(drop)
 }
 
 #[cfg(test)]

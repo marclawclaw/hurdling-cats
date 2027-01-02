@@ -32,6 +32,10 @@ struct State {
     letters: BTreeMap<String, Vec<Value>>,
     connections: Vec<(String, String)>,
     local: bool,
+    /// What the node calls its network settings.
+    network: Value,
+    /// Servers that others announced, as the node lists them.
+    found: Vec<Value>,
     clock: f64,
     /// Every call: who asked, what.
     calls: Vec<(String, String)>,
@@ -57,6 +61,7 @@ impl Node {
         let dir = tempfile::tempdir().unwrap().keep();
         let node = Self { socket: dir.join("s"), state: Arc::default() };
         node.state().session = 1;
+        node.state().network = json!({ "discover": false, "autojoin": 0, "block_list_sources": ["ab"] });
         let listener = UnixListener::bind(&node.socket).unwrap();
         let served = node.clone();
         thread::spawn(move || {
@@ -150,6 +155,18 @@ impl Node {
     pub fn connection(&self, name: &str, state: &str) {
         self.state().connections.iter_mut().find(|c| c.0 == name).unwrap().1 = state.into();
         self.tell("network_status", json!({}));
+    }
+
+    /// Somebody announces a server. The node has no word for it.
+    pub fn announces(&self, id: &str, address: &str, more: Value) {
+        let mut entry = json!({ "id": id, "name": format!("{id}'s"), "kind": "tcp", "status": "available", "address": address, "port": 4242,
+                                "joined": false, "connectable": true });
+        entry.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        self.state().found.push(entry);
+    }
+
+    pub fn network_settings(&self) -> Value {
+        self.state().network.clone()
     }
 
     pub fn has(&self, chat: &str) -> Vec<String> {
@@ -269,7 +286,14 @@ impl State {
                 Ok(json!({}))
             }
             "api_network_status" => {
-                let item = |(name, state): &(String, String)| json!({ "name": name, "state": state, "trouble_code": if state == "down" { "refused" } else { "start" } });
+                let item = |(name, state): &(String, String)| {
+                    let id = match name.as_str() {
+                        "Ruby" | "Diamond" => Some(format!("ratspeak-{}", name.to_lowercase())),
+                        "RMAP" => Some("rmap".into()),
+                        _ => None,
+                    };
+                    json!({ "name": name, "state": state, "trouble_code": if state == "down" { "refused" } else { "start" }, "public_server_id": id })
+                };
                 let up = self.connections.iter().any(|c| c.1 == "up");
                 Ok(
                     json!({ "connected": up, "ways": [{ "kind": "local", "items": [] }, { "kind": "tcp", "items": self.connections.iter().map(item).collect::<Vec<_>>() }] }),
@@ -282,9 +306,40 @@ impl State {
                 self.local = name == "enable_auto_interface";
                 Ok(json!({ "status": "queued" }))
             }
-            "add_tcp_connection" | "remove_tcp_connection" if kind != "network_app" => {
+            "add_tcp_connection"
+            | "remove_tcp_connection"
+            | "set_network_settings"
+            | "api_discovered_interfaces"
+            | "connect_discovered_interface"
+                if kind != "network_app" =>
+            {
                 Err(("forbidden", "Not for this kind of app.".into()))
             }
+            "api_network_settings" => Ok(self.network.clone()),
+            "set_network_settings" => {
+                self.network = args.clone();
+                Ok(args.clone())
+            }
+            "api_discovered_interfaces" => Ok(json!({ "enabled": self.network["discover"], "entries": self.found })),
+            "connect_discovered_interface" => match self.found.iter().position(|e| e["id"] == payload["id"]) {
+                None => bad("That connection is no longer discovered."),
+                Some(at) => {
+                    let entry = self.found.remove(at);
+                    self.connections.push((text(&entry["name"]), "pending".into()));
+                    Ok(json!({}))
+                }
+            },
+            "join_official_server" => match (text(&payload["id"]).as_str(), &payload["acceptLimits"]) {
+                ("ratspeak-ruby", _) => {
+                    self.connections.push(("Ruby".into(), "pending".into()));
+                    Ok(json!({}))
+                }
+                ("ratspeak-diamond", Value::Bool(true)) => {
+                    self.connections.push(("Diamond".into(), "pending".into()));
+                    Ok(json!({}))
+                }
+                _ => bad("Show Diamond's limits before joining it."),
+            },
             "add_tcp_connection" => {
                 self.connections.push((text(&args["name"]), "pending".into()));
                 Ok(json!({}))
