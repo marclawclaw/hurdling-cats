@@ -67,7 +67,8 @@ quick() {
   done
   audit=$(tool cargo-audit)/bin/cargo-audit
   for lock in $(git ls-files '*/rust-lib/Cargo.lock' ':!*/test-ui/*'); do try shipped_lock "$lock"; done
-  qt=$(tool qt6.qtdeclarative) svg=$(tool qt6.qtsvg)
+  # Basecamp's own, as a newer Qt hides what crashes in it.
+  qt=$(basecamp_tool qt6.qtdeclarative) svg=$(basecamp_tool qt6.qtsvg)
   for dir in $(git ls-files '*/tests/run.sh'); do
     try env PATH="$qt/bin:$PATH" QT_PLUGIN_PATH="$svg/lib/qt-6/plugins" "$dir" -import "$qt/lib/qt-6/qml" -silent
   done

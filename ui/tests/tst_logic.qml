@@ -27,8 +27,8 @@ TestCase {
 
     function test_several_accounts_can_be_told_apart() {
         const account = (id, name, more) => Object.assign({ id: id, address: id, name: name }, more)
-        const long = "a2a5fa09" + "0".repeat(50) + "989d60"
-        const all = [account("@a", "Fry"), account(long, "Fry", { temporary: true }), account("@c", null)]
+        const lengthy = "a2a5fa09" + "0".repeat(50) + "989d60"
+        const all = [account("@a", "Fry"), account(lengthy, "Fry", { temporary: true }), account("@c", null)]
         compare(all.map(a => Logic.accountLabel(all, a, "P")), ["Fry @a · P", "Fry a2a5fa09…989d60 · throwaway · P", "@c · P"])
         compare(Logic.accountLabel(all.slice(0, 1), all[0], "P"), "Fry · P")
         const adapters = [{ module: "m", accounts: all }]
@@ -405,12 +405,12 @@ TestCase {
     }
 
     function test_found_words_are_bold_data() {
-        const long = "one two three four five six seven eight nine ten eleven twelve"
+        const lengthy = "one two three four five six seven eight nine ten eleven twelve"
         return [
             { tag: "case and accents", text: "Le Café est fermé", query: "CAFE ferme", html: "Le <b>Café</b> est <b>fermé</b>" },
             { tag: "accents of their own", text: "Cafe\u0301 noir", query: "café", html: "<b>Cafe\u0301</b> noir" },
             { tag: "a letter that becomes two", text: "İstanbul'da", query: "istanbul", html: "<b>İstanbul</b>'da" },
-            { tag: "in the middle", text: long, query: "ten", html: "…eight nine <b>ten</b> eleven twelve" },
+            { tag: "in the middle", text: lengthy, query: "ten", html: "…eight nine <b>ten</b> eleven twelve" },
             { tag: "over each other", text: "concatenate", query: "cat ten caten", html: "con<b>caten</b>ate" },
             { tag: "lines", text: "a\n\n  b\tc", query: "b", html: "a <b>b</b> c" },
             { tag: "markup", text: "<img src='x'> & <b>cat</b> &lt;", query: "cat",
@@ -513,14 +513,14 @@ TestCase {
     function test_only_what_fits_is_kept_and_messages_go_first() {
         const message = { request: "r", state: "failed", note: "no", place: { module: "m", account: "a", conversation: "c" },
                           text: "small", replyTo: null, chat: "c", parent: null, run: "3" }
-        const long = "é".repeat(300000)
-        const made = Logic.toKeep({ a: { text: long }, b: { text: long }, c: { text: "short" } }, { k: [message] })
+        const lengthy = "é".repeat(300000)
+        const made = Logic.toKeep({ a: { text: lengthy }, b: { text: lengthy }, c: { text: "short" } }, { k: [message] })
         compare(made.all, false)
         const back = Logic.fromKept(made.text)
         compare(Object.keys(back.drafts), ["a", "c"])
         compare([back.outbox.length, back.outbox[0].text, back.outbox[0].note], [1, "small", "no"])
         verify(made.text.length * 3 <= 1 << 20)
-        compare(Logic.toKeep({ a: { text: long } }, {}).all, true)
+        compare(Logic.toKeep({ a: { text: lengthy } }, {}).all, true)
     }
 
     function test_how_long_messages_stay() {

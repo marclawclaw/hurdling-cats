@@ -30,6 +30,17 @@ TestCase {
         waitForRendering(app)
     }
 
+    // A dialog that is still open when its app goes keeps the keyboard from the next test.
+    function cleanup() {
+        bridge.hold = false
+        bridge.release()
+        for (let i = 0; i < 3 && app.dialogOpen; ++i) {
+            keyClick(Qt.Key_Escape)
+            wait(0)
+        }
+        tryCompare(app, "dialogOpen", false)
+    }
+
     // Every item below `item` with the objectName, as they are.
     function all(name, item, found) {
         found = found || []

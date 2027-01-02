@@ -8,6 +8,9 @@ nixpkgs=github:NixOS/nixpkgs/08188e72276848880a783b2a36619fe3766f3173
 # The store path of a tool from nixpkgs.
 tool() { nix build --no-link --print-out-paths "$nixpkgs#$1"; }
 
+# The same from the nixpkgs that Basecamp 0.4.2 is built with, whose Qt, 6.9.2, our QML runs in.
+basecamp_tool() { nix build --no-link --print-out-paths "github:NixOS/nixpkgs/e9f00bd893984bc8ce46c895c3bf7cac95331127#$1"; }
+
 # The modules in scaffold.toml with this role (project or dependency, or both if not given), one a
 # line: name, directory, flake output.
 modules() {
