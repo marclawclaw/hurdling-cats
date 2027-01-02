@@ -42,7 +42,7 @@ Preconditions:
 - Both nodes are real ones, on one computer. Nothing here shows how long rooms take on the real Freenet.
 - The app's node knows only the other one because of a file `test-arguments` in its module's directory, which `app start freenet` writes. Without it, it would join the real Freenet.
 - An invitation is a secret, so `steps.log` has none. `app wait inviteLink` would write it there: use `linkNote`. The screenshots `invitation` and `pasted` do show one, for a room that ends with the run.
-- The run has no keyring, so "Your rooms are barely protected on this computer" is right here.
+- The run has no keyring, so "Your rooms are barely protected on this computer" is right here. With one: [keyring](keyring.md).
 - River changes a private room's key when somebody joins. An invitation made before that works, but its taker can't write until the owner's app is online. So each invitation here is used at once.
 - `app peer say`, `heard` and `lacks` are about the room that Pia joined or made last.
 - Not driven: replies, edits, reactions and deletions, a room with more than 100 messages, a node that stops, and a message that the room refuses. `experiments/freenet/live.sh` tests them with a real node, without the app.

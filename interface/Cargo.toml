@@ -6,16 +6,22 @@ license = "MIT OR Apache-2.0"
 description = "The common chat model every Hurdling Cats adapter translates to."
 
 [dependencies]
+secret-service = { version = "6", default-features = false, features = ["rt-default", "crypto-rust"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [features]
 mock = []
+keys = ["dep:secret-service"]
 conformance = []
 
 [[test]]
 name = "conformance"
 required-features = ["mock", "conformance"]
+
+[[test]]
+name = "keys"
+required-features = ["keys"]
 
 [[test]]
 name = "mock"

@@ -137,7 +137,7 @@ pub struct Playing {
     pub of_ms: u32,
 }
 
-/// Where the key is that `Kept` is encrypted with.
+/// Where the key is that `Kept`, or an adapter's files, are encrypted with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KeyIn {

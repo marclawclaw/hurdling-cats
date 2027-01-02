@@ -673,10 +673,12 @@ impl Inner {
         }
     }
 
-    async fn reopen(self: Arc<Self>, account: Known) {
+    async fn reopen(self: Arc<Self>, mut account: Known) {
         let opened = async {
             let dir = self.dir.join(&account.id);
-            let key = secrets::load(&dir, &account.id, account.key_in).await?;
+            let moved = serde_json::to_vec(&Known { key_in: KeyIn::Keyring, ..account.clone() }).map_err(text)?;
+            let (key, key_in) = secrets::load(&dir, &account.id, account.key_in, (self.dir.join("account.json"), moved)).await?;
+            account.key_in = key_in;
             let saved: Saved =
                 secrets::unseal(&dir.join("session"), &key).map_err(|e| format!("This account's session can't be read: {e}"))?;
             // Not looked up again, so that this works offline.

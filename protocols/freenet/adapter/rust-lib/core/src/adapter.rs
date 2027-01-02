@@ -301,7 +301,8 @@ impl<N: Node> Inner<N> {
         let (key, key_in): (Key, KeyIn) = match fs::read(&note) {
             Ok(json) => {
                 let known: Known = serde_json::from_slice(&json).map_err(|e| format!("key.json is damaged: {e}"))?;
-                (secrets::load(&self.dir, &known.id, known.key_in).await?, known.key_in)
+                let moved = serde_json::to_vec(&Known { id: known.id.clone(), key_in: KeyIn::Keyring }).map_err(|e| e.to_string())?;
+                secrets::load(&self.dir, &known.id, known.key_in, (note.clone(), moved)).await?
             }
             // A new key would never open what is there.
             Err(e) if e.kind() != std::io::ErrorKind::NotFound || db.exists() => return Err(format!("key.json can't be read: {e}")),

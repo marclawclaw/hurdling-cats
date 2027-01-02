@@ -547,10 +547,12 @@ impl Shared {
         }
     }
 
-    async fn reopen<N: Network>(&self, network: &N, account: Known) -> Option<Running<N::Line>> {
+    async fn reopen<N: Network>(&self, network: &N, mut account: Known) -> Option<Running<N::Line>> {
         let opened = async {
             let dir = self.dir.join(&account.id);
-            let key = secrets::load(&dir, &account.id, account.key_in).await?;
+            let moved = serde_json::to_vec(&Known { key_in: KeyIn::Keyring, ..account.clone() }).map_err(text)?;
+            let (key, key_in) = secrets::load(&dir, &account.id, account.key_in, (self.dir.join("account.json"), moved)).await?;
+            account.key_in = key_in;
             let store = store(&dir, &key).await?;
             let chats = Chats::open(&dir.join("chats.db"), &key).map_err(text)?;
             let session = Session::new(&store, chats, self.events.clone()).await?;

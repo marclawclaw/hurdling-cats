@@ -37,7 +37,7 @@ Best with an account that you can afford to have trouble with. Signal doesn't su
   its store and lacks Signal's post-quantum protocol.
 - `signal.db` is presage's store: keys, contacts, groups. Messages move from there to our `chats.db`, which also
   knows what is unread, unsent and about to disappear. Both are SQLCipher files. Their key is in the system
-  keyring, or in a file beside them if there is none, which the settings app says.
+  keyring, or in a file beside them if there is none, which the settings app says. Once there is one, the key moves there.
 - A picture is downloaded when it is first shown, and kept in `chats.db` with the chat, as Signal's servers forget it
   after some weeks. It goes when its message does.
 - The code to scan says that we can take the phone's chats, as Signal Desktop's does. If the person agrees, the phone

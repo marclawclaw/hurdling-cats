@@ -39,10 +39,33 @@ every protocol are in one list; Matrix spaces are in another. New groups can be 
 - The number of chats with something new is on Basecamp's icon in KDE Plasma and Ubuntu's dock. GNOME as Fedora has it
   shows no numbers. The desktop also has to know Basecamp as an app, which `dogfood.sh` leaves out.
 
+## Keyring
+
+The keys that encrypt your logins and messages on disk belong in the system keyring: GNOME Keyring, KWallet, or any other
+that has the Secret Service. Fedora's GNOME and KDE desktops have one. If it is there, it is used. A key that lies in a file,
+because there was no keyring, moves when Basecamp opens and finds one. `dogfood.sh` says as it starts whether there is one.
+
+**A container has no way to it unless you give it one.** With podman, on the host, give it the keyring and nothing else of
+your desktop (`sudo dnf install xdg-dbus-proxy`):
+
+```sh
+xdg-dbus-proxy "$DBUS_SESSION_BUS_ADDRESS" "$XDG_RUNTIME_DIR/keyring-bus" --filter --talk=org.freedesktop.secrets &
+podman run --userns=keep-id --security-opt label=disable \
+  -v "$XDG_RUNTIME_DIR/keyring-bus:/tmp/keyring-bus" -e DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/keyring-bus ...
+```
+
+- `--userns=keep-id` is needed, because the bus refuses anyone who says that they are another user than they are.
+- `label=disable` lets the container open the socket under SELinux.
+- Add `--talk=org.freedesktop.Notifications` to get notifications too.
+- Everything in the container can then read what is in your keyring. Don't give it the whole session bus: over that, it
+  could start programs on the host.
+
+Without a container, [KeePassXC](https://keepassxc.org) or `gnome-keyring` gives a plain window manager a keyring.
+
 ## Before you use a real Matrix account
 
-- Your login and messages are encrypted on disk. The key goes in the system keyring; without one it lies in
-  a file next to them, which protects little, and the settings app says so.
+- Your login and messages are encrypted on disk. The key goes in the [system keyring](#keyring); without
+  one it lies in a file next to them, which protects little, and the settings app says so.
 - Verify it with your recovery key, or by comparing emoji with another of your devices. Until then, old
   encrypted messages stay unreadable. Emoji verification hasn't been tried with Element yet.
 - In a group, "Admin" is whoever may change what others may do. Matrix knows levels between that and nothing, such as

@@ -8,6 +8,8 @@ pub mod check;
 pub mod conformance;
 pub mod contract;
 pub mod hub;
+#[cfg(feature = "keys")]
+pub mod keys;
 #[cfg(feature = "mock")]
 pub mod mock;
 pub mod text_ui;

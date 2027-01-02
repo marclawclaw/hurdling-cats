@@ -38,7 +38,7 @@ Preconditions:
 
 - Basecamp's own windows ("Choose an app", "Use this app?") come before our question. With one app that fits, Basecamp shows "Use this app?" with "Open".
 - A row names its protocol only once two protocols are connected.
-- "This account is barely protected" in Matrix Settings is right here: the run hides the person's keyring from the app. Whether the keyring is used is therefore not covered.
+- "This account is barely protected" in Matrix Settings is right here: the run hides the person's keyring from the app. With one: [keyring](keyring.md).
 - "localhost Admin Room" comes from the test homeserver, because alice is its first user.
 - The way through Settings > "Add account" is not driven here. `app connect` takes it for a second account.
 - Signing in through a browser (OAuth) isn't covered: this homeserver has only passwords.

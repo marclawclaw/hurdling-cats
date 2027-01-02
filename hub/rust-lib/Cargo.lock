@@ -445,7 +445,6 @@ dependencies = [
  "ogg",
  "pulseaudio",
  "ropus",
- "secret-service",
  "serde",
  "serde_json",
  "sha2",
@@ -456,6 +455,7 @@ dependencies = [
 name = "hurdling-cats-interface"
 version = "0.0.1"
 dependencies = [
+ "secret-service",
  "serde",
  "serde_json",
 ]

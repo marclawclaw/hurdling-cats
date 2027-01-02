@@ -8,9 +8,7 @@ use chacha20poly1305::aead::{Aead, Generate, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hurdling_cats_interface::contract::{Code, Error, Result};
 use hurdling_cats_interface::hub::{Kept, KeyIn, MAX_KEPT};
-use secret_service::blocking::SecretService;
-use secret_service::{EncryptionType, Error as KeyringError};
-use std::collections::HashMap;
+use hurdling_cats_interface::keys::{self, Attributes};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -91,14 +89,13 @@ impl Opened {
     fn open(file: PathBuf, keyring: &dyn Keyring) -> std::result::Result<Self, String> {
         let why = match fs::read(&file) {
             Ok(bytes) => match Self::read(&file, &bytes, keyring)? {
-                Some(opened) => return Ok(opened),
+                Some(opened) => return Ok(opened.move_key(keyring)),
                 None => "it is damaged, of another version, or its key is gone".into(),
             },
             Err(e) if e.kind() == ErrorKind::NotFound => return Self::create(file, keyring),
             Err(e) => e.to_string(),
         };
-        let free = |n: &u32| !file.with_extension(format!("unreadable-{n}")).exists();
-        let aside = file.with_extension(format!("unreadable-{}", (1..).find(free).unwrap_or_default()));
+        let aside = aside(&file, (1..).find(|&n| !aside(&file, n).exists()).unwrap_or_default());
         eprintln!("hurdling_cats: {} is unreadable ({why}), moving it to {}", file.display(), aside.display());
         fs::rename(&file, aside).map_err(|e| format!("The file with unsent messages can't be read or moved: {e}"))?;
         Self::create(file, keyring)
@@ -121,6 +118,26 @@ impl Opened {
             String::from_utf8(text).ok()
         });
         Ok(text.map(|text| Opened { file: file.into(), head: head.into(), key_in, key, text }))
+    }
+
+    /// Into the keyring, once there is one.
+    fn move_key(self, keyring: &dyn Keyring) -> Self {
+        let id = name(&self.head[MAGIC.len() + 1..]);
+        if self.key_in == KeyIn::Keyring || keyring.keep(&id, &self.key) != Ok(true) {
+            return self;
+        }
+        let mut head = self.head.clone();
+        head[MAGIC.len()] = b'k';
+        let moved = Opened { head, key_in: KeyIn::Keyring, file: self.file.clone(), key: self.key, text: self.text.clone() };
+        let found = keyring.find(&id).ok().flatten().is_some_and(|k| k == self.key);
+        if !found || moved.write(&moved.text).is_err() {
+            return self;
+        }
+        // What was set aside may still need it.
+        if !aside(&self.file, 1).exists() {
+            let _ = fs::remove_file(key_file(&self.file));
+        }
+        moved
     }
 
     fn create(file: PathBuf, keyring: &dyn Keyring) -> std::result::Result<Self, String> {
@@ -156,6 +173,10 @@ fn key_file(file: &Path) -> PathBuf {
     file.with_extension("key")
 }
 
+fn aside(file: &Path, n: u32) -> PathBuf {
+    file.with_extension(format!("unreadable-{n}"))
+}
+
 fn name(id: &[u8]) -> String {
     id.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -165,35 +186,14 @@ pub struct SystemKeyring;
 
 impl Keyring for SystemKeyring {
     fn keep(&self, name: &str, key: &Key) -> std::result::Result<bool, String> {
-        let Ok(keyring) = SecretService::connect(EncryptionType::Dh) else { return Ok(false) };
-        let Ok(place) = keyring.get_default_collection() else { return Ok(false) };
-        let label = "Hurdling Cats: key for unsent messages";
-        let keep = || {
-            place.ensure_unlocked().or_else(|_| place.unlock())?;
-            place.create_item(label, attributes(name), key, true, "application/octet-stream").map(drop)
-        };
-        keep().map_err(why)?;
-        Ok(true)
+        keys::keep("Hurdling Cats: key for unsent messages", attributes(name), *key, false)
     }
 
     fn find(&self, name: &str) -> std::result::Result<Option<Vec<u8>>, String> {
-        let keyring = SecretService::connect(EncryptionType::Dh).map_err(why)?;
-        let found = keyring.search_items(attributes(name)).map_err(why)?;
-        if let Some(item) = found.unlocked.first() {
-            return item.get_secret().map(Some).map_err(why);
-        }
-        let Some(item) = found.locked.first() else { return Ok(None) };
-        item.unlock().and_then(|()| item.get_secret()).map(Some).map_err(why)
+        keys::find(attributes(name))
     }
 }
 
-fn attributes(name: &str) -> HashMap<&str, &str> {
-    HashMap::from([("application", "hurdling-cats"), ("kept", name)])
-}
-
-fn why(e: KeyringError) -> String {
-    match e {
-        KeyringError::Prompt | KeyringError::Locked => "The system keyring is locked.".into(),
-        e => format!("The system keyring failed: {e}"),
-    }
+fn attributes(name: &str) -> Attributes {
+    Attributes(vec![("application", "hurdling-cats".into()), ("kept", name.into())])
 }

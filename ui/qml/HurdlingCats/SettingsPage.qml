@@ -303,7 +303,7 @@ ColumnLayout {
                         subtitle: root.store.keptIn === "opening" ? "Not kept yet: the system keyring hasn't answered"
                                 : root.store.keptWhy !== "" ? "Lost when you quit: " + root.store.keptWhy
                                 : root.store.keptIn === "keyring" ? "Kept on this computer when you quit, encrypted"
-                                : "Kept on this computer when you quit, without real encryption: there is no system keyring for the key"
+                                : "Kept on this computer when you quit, without real encryption: no system keyring can be reached for the key"
                         subtitleWraps: true
                         showSeparator: false
                     }

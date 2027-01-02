@@ -341,7 +341,7 @@ person; after a failure, the reason and "Try again". The link is gone when the d
 - *Accounts.* A card per adapter: protocol, state, and per account its name, address with a copy button and "QR code or link" (if it has one), state. Buttons "Open settings" and, in `⋯`,
   "Disconnect…". Page button "Add account". "Reconnect" when one isn't running. The module name is small print.
 - *Chats.* "Send with" (Enter / Ctrl+Enter), "Mark chats read when I see them" (on), "Show message previews in the list" (on), and a line without a switch, "Drafts and
-  unsent messages": "Kept on this computer when you quit, encrypted", or "…, without real encryption: there is no system keyring for the key", or "Lost when you quit:
+  unsent messages": "Kept on this computer when you quit, encrypted", or "…, without real encryption: no system keyring can be reached for the key", or "Lost when you quit:
   <reason>". A third section, *Keyboard*, is the table below.
 
 ## First run and more accounts
