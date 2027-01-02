@@ -18,12 +18,15 @@ use std::hash::{BuildHasher, Hasher, RandomState};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The contract's version. While it is 0.x, hub and adapter must agree on the first two numbers.
-pub const VERSION: &str = "0.8.1";
+pub const VERSION: &str = "0.8.2";
 
 /// The most messages one window holds. A larger `limit` is treated as this.
 pub const MAX_WINDOW: u32 = 200;
 
 pub const MAX_THREADS: usize = 50;
+
+/// The longest `Info::icon`.
+pub const MAX_ICON: usize = 16 << 10;
 
 /// The largest file, in bytes, that `image` answers and `Send` and `SendFile` take.
 pub const MAX_IMAGE: usize = 10 << 20;
@@ -97,6 +100,10 @@ pub struct Info {
     /// else. Only then does comparing addresses prove who it is. Came after 0.4.0, so an adapter that says nothing says no.
     #[serde(default)]
     pub address_is_key: bool,
+    /// What tells the protocol's chats apart at a glance: a square PNG in base64, at most `MAX_ICON` long, that is clear at a
+    /// seventh of an inch. Empty for the first letter of `protocol`. Came after 0.8.1.
+    #[serde(default)]
+    pub icon: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

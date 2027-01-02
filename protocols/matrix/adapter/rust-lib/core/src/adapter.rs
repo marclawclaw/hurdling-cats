@@ -572,6 +572,7 @@ impl Provider for Adapter {
             address_hint: "@user:server".into(),
             // The server says which keys a user has.
             address_is_key: false,
+            icon: include_str!("icon.b64").into(),
         })
     }
 

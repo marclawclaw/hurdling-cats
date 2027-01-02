@@ -91,7 +91,7 @@ const FAR_BACK: usize = 5000;
 const UNREAD_THREADS: &[u8] = b"hurdling-cats.unread-threads";
 
 pub const ENCRYPTED: &str = "End-to-end encrypted";
-const NOT_ENCRYPTED: &str = "Not encrypted: the servers can read it";
+const NOT_ENCRYPTED: &str = "Not encrypted";
 pub const UNKNOWN: &str = "Not known yet whether this is encrypted";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -9,6 +9,8 @@ Rectangle {
 
     required property var face
     property int size: 32
+    // {name, icon} of the protocol to mark it with, or null.
+    property var protocol: null
 
     implicitWidth: size
     implicitHeight: size
@@ -31,5 +33,11 @@ Rectangle {
             size: Math.round(root.size * 0.6)
             color: Tints.of(root.face.tint)
         }
+    }
+    Loader {
+        x: parent.width - width + 4
+        y: parent.height - height + 3
+        active: !!root.protocol
+        sourceComponent: ProtocolBadge { objectName: "protocolBadge"; protocol: root.protocol; size: root.size < 28 ? 12 : 14 }
     }
 }

@@ -2796,6 +2796,7 @@ impl Provider for Adapter {
             settings_app: "hurdling_cats_logos_ui".into(),
             address_hint: "64 letters and digits, 0-9 and a-f".into(),
             address_is_key: true,
+            icon: include_str!("icon.b64").into(),
         })
     }
 

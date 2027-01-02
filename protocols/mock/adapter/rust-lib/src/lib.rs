@@ -22,6 +22,7 @@ impl Default for Module {
                 marks_unread: false,
                 invites: Invites::Link,
                 address_is_key: false,
+                icon: String::new(),
                 temporary: false,
             };
         }

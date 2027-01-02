@@ -12,6 +12,7 @@ Item {
     id: root
 
     required property var row
+    property var protocol: null
     readonly property var look: ({
         failed: { icon: "warning", color: Theme.palette.error },
         draft: { icon: "edit", color: Theme.palette.info },
@@ -29,6 +30,7 @@ Item {
         anchors.leftMargin: Theme.spacing.medium
         anchors.verticalCenter: parent.verticalCenter
         face: root.row.face
+        protocol: root.protocol
     }
 
     ColumnLayout {

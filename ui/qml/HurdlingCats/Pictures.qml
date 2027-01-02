@@ -22,6 +22,17 @@ Item {
     property int _running: 0
     // Those in `got`, the longest unseen first.
     property var _order: []
+    // The protocols' icons by their data URLs: few, small and always on screen, so they stay.
+    property var _icons: ({})
+
+    // Where Basecamp shows an icon, or "".
+    function icon(url) {
+        if (!url || !host)
+            return ""
+        if (!_icons[url])
+            _icons[url] = host.sourceFor(url)
+        return _icons[url] || ""
+    }
 
     // `what` is {id, place, key} for a message's picture, or {id, image} for one that we have.
     function show(what) {
