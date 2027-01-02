@@ -227,8 +227,8 @@ TestCase {
         compare(row({}), ["", "hey"])
         compare(row(ended), ["ended", "Ended"])
         compare(row(invited), ["invited", "hey"])
-        compare(row(ended, { drafts: on({ text: "yo" }) }), ["draft", "Draft: yo"])
-        compare(row(invited, { drafts: on({ text: "yo" }), failed: on(true) }), ["failed", "Not sent"])
+        compare(row(ended, { drafts: new Map([[k, { text: "yo" }]]) }), ["draft", "Draft: yo"])
+        compare(row(invited, { drafts: new Map([[k, { text: "yo" }]]), failed: on(true) }), ["failed", "Not sent"])
     }
 
     // --- badges ---
@@ -269,7 +269,7 @@ TestCase {
     }
 
     function options(more) {
-        return Object.assign({ selected: "", drafts: {}, failed: {}, filter: { unread: false, account: "" }, open: {}, closed: {},
+        return Object.assign({ selected: "", drafts: new Map(), failed: {}, filter: { unread: false, account: "" }, open: {}, closed: {},
                                expanded: {} }, more)
     }
 
@@ -514,13 +514,13 @@ TestCase {
         const message = { request: "r", state: "failed", note: "no", place: { module: "m", account: "a", conversation: "c" },
                           text: "small", replyTo: null, chat: "c", parent: null, run: "3" }
         const lengthy = "é".repeat(300000)
-        const made = Logic.toKeep({ a: { text: lengthy }, b: { text: lengthy }, c: { text: "short" } }, { k: [message] })
+        const made = Logic.toKeep(new Map([["a", { text: lengthy }], ["b", { text: lengthy }], ["c", { text: "short" }]]), { k: [message] })
         compare(made.all, false)
         const back = Logic.fromKept(made.text)
         compare(Object.keys(back.drafts), ["a", "c"])
         compare([back.outbox.length, back.outbox[0].text, back.outbox[0].note], [1, "small", "no"])
         verify(made.text.length * 3 <= 1 << 20)
-        compare(Logic.toKeep({ a: { text: lengthy } }, {}).all, true)
+        compare(Logic.toKeep(new Map([["a", { text: lengthy }]]), {}).all, true)
     }
 
     function test_how_long_messages_stay() {

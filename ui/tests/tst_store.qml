@@ -648,7 +648,7 @@ TestCase {
     }
 
     function test_a_failed_send_and_a_draft_show_on_the_row() {
-        store.drafts[JSON.stringify(["two", "a", "y"])] = { text: "later", replyTo: null }
+        store.drafts.set(JSON.stringify(["two", "a", "y"]), { text: "later", replyTo: null })
         store.open(place(0))
         verify(rows().some(r => r.line === "Draft: later"))
         bridge.failures = { act: "not_possible" }
@@ -1019,7 +1019,7 @@ TestCase {
         bridge.chatList[0].conversation.state = { type: "ended", value: "over" }
         bridge.event("conversations_changed")
         store.open(place(0))
-        store.drafts[store.selectedKey] = { text: "half a thought", replyTo: null }
+        store.drafts.set(store.selectedKey, { text: "half a thought", replyTo: null })
         bridge.hold = true
         store.continueChat(store.current)
         compare(store.waiting[store.selectedKey], "open_chat")
@@ -1027,7 +1027,7 @@ TestCase {
         bridge.release()
         compare(bridge.called("open_chat")[0].args, ["one", "a", "@bob"])
         compare(store.selected.conversation, "with @bob")
-        compare(store.drafts[store.selectedKey].text, "half a thought")
+        compare(store.drafts.get(store.selectedKey).text, "half a thought")
     }
 
     // --- threads ---
@@ -1181,17 +1181,17 @@ TestCase {
         bridge.event("conversations_changed")
         const from = JSON.stringify(["one", "a", "x"]), to = JSON.stringify(["one", "a", "with @bob"])
         store.open(place(0))
-        store.drafts[from] = { text: "old", replyTo: null }
-        store.drafts[to] = { text: "already here", replyTo: null }
+        store.drafts.set(from, { text: "old", replyTo: null })
+        store.drafts.set(to, { text: "already here", replyTo: null })
         store.continueChat(store.current)
-        compare(store.drafts[to].text, "already here")
-        compare(store.drafts[from].text, "old")
+        compare(store.drafts.get(to).text, "already here")
+        compare(store.drafts.get(from).text, "old")
         // A quote stays behind: its message is not in the new chat.
-        delete store.drafts[to]
-        store.drafts[from] = { text: "old", replyTo: { key: "x1", sender: "Bob", preview: "" } }
+        store.drafts.delete(to)
+        store.drafts.set(from, { text: "old", replyTo: { key: "x1", sender: "Bob", preview: "" } })
         store.open(place(0))
         store.continueChat(store.current)
-        compare([store.drafts[to].text, store.drafts[to].replyTo], ["old", null])
+        compare([store.drafts.get(to).text, store.drafts.get(to).replyTo], ["old", null])
     }
 
     function test_a_send_that_ends_elsewhere_reads_nothing() {

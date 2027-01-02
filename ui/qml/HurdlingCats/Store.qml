@@ -67,7 +67,7 @@ Item {
     property var members: []
 
     // By Logic.key(place). These two survive quitting. Drafts change through setDraft() only.
-    property var drafts: ({})
+    property var drafts: new Map()
     property var outbox: ({})
     readonly property alias pictures: loadedPictures
     readonly property alias sounds: allSounds
@@ -79,7 +79,7 @@ Item {
     property string keptIn: "opening"
     property string keptWhy: ""
     // Edits that were not saved, by [Logic.key(place), message key].
-    property var edits: ({})
+    property var edits: new Map()
 
     // The adapter waiting for the person's yes or no, or a refusal to show.
     property var confirm: null
@@ -99,13 +99,16 @@ Item {
     // Somebody's link was opened, as Logic.asked has it.
     signal linkOpened(var link)
 
+    // What gets entries added and taken away for as long as the app runs is a Map: in Basecamp's Qt, 6.9.2, a plain
+    // object crashes after some hundred rounds of that. A copy that is made for each change is safe too.
+
     property int _generation: 0
     // Counts what was last asked to be in the panel.
     property int _panelAsked: 0
-    property var _busy: ({})
+    property var _busy: new Map()
     // Accounts that are gone with Basecamp, as starts of their keys. Nothing of them is written down.
     property var _temporary: ({})
-    property var _read: ({})
+    property var _read: new Map()
     property int _requests: 0
     // What the hub has, and who waits for it to have what there is now.
     property string _kept: ""
@@ -121,7 +124,7 @@ Item {
         unread: store.current ? store.current.conversation.unread : 0
         markedUnread: !!store.current && store.current.conversation.marked_unread
         // Reading the same message once more is what takes the mark away.
-        onMarkedUnreadChanged: if (markedUnread && store.selected) delete store._read[Logic.key(store.selected)]
+        onMarkedUnreadChanged: if (markedUnread && store.selected) store._read.delete(Logic.key(store.selected))
     }
 
     Timeline {
@@ -145,19 +148,19 @@ Item {
     property var backend: null
     property int _asked: 0
     // By the number of the call, what waits for its reply.
-    property var _waiting: ({})
+    property var _waiting: new Map()
 
     function call(method, args, done, timeout) {
         if (!backend)
             return done(Logic.failure("unavailable", "Hurdling Cats isn't running"))
         var id = ++_asked
-        _waiting[id] = done
+        _waiting.set(id, done)
         backend.ask(id, method, JSON.stringify(args), timeout || 15000)
     }
 
     function _answered(id, reply) {
-        var done = _waiting[id]
-        delete _waiting[id]
+        var done = _waiting.get(id)
+        _waiting.delete(id)
         if (done)
             done(Logic.reply(reply))
     }
@@ -197,21 +200,21 @@ Item {
 
     // One run of `job` at a time. Asking while it runs makes it run once more afterwards.
     function coalesce(name, job) {
-        if (_busy[name] !== undefined) {
-            _busy[name] = job
+        if (_busy.has(name)) {
+            _busy.set(name, job)
             return
         }
-        _busy[name] = null
+        _busy.set(name, null)
         job(function () {
-            var again = _busy[name]
-            delete _busy[name]
+            var again = _busy.get(name)
+            _busy.delete(name)
             if (again)
                 coalesce(name, again)
         })
     }
 
     function isBusy(name) {
-        return _busy[name] !== undefined
+        return _busy.has(name)
     }
 
     function refreshAll() {
@@ -447,7 +450,7 @@ Item {
             _kept = r.ok.text
             var was = Logic.fromKept(_kept)
             // What was typed meanwhile wins.
-            drafts = Object.assign(was.drafts, drafts)
+            drafts = new Map(Object.entries(was.drafts).concat(Array.from(drafts)))
             // The last first, as each goes before what is there.
             was.outbox.reverse().forEach(function (e) {
                 var k = Logic.key(e.place)
@@ -502,18 +505,18 @@ Item {
     // Null takes it away. A picture or file that wasn't kept is there as `lost`, its name.
     function setDraft(k, draft) {
         if (draft)
-            drafts[k] = Object.assign({ chat: selectedKey }, draft)
+            drafts.set(k, Object.assign({ chat: selectedKey }, draft))
         else
-            delete drafts[k]
+            drafts.delete(k)
         if (!saveDrafts.running)
             saveDrafts.start()
     }
 
     // What was written in a chat goes with it. `gone` says so of a key.
     function _forget(gone) {
-        Object.keys(drafts).forEach(function (k) {
-            if (gone(k) || gone(drafts[k].chat))
-                delete drafts[k]
+        Array.from(drafts).forEach(function (d) {
+            if (gone(d[0]) || gone(d[1].chat))
+                drafts.delete(d[0])
         })
         Object.keys(outbox).forEach(function (k) {
             outbox[k] = outbox[k].filter(function (e) { return !gone(k) && !gone(e.chat) })
@@ -725,13 +728,14 @@ Item {
         var k = Logic.key(place)
         var run = runOf(place)
         // A restarted adapter may have forgotten what it was told.
-        if (_read[k] && _read[k].run === run && known(_read[k].key))
+        var before = _read.get(k)
+        if (before && before.run === run && known(before.key))
             return
         var mark = { run: run, key: last }
-        _read[k] = mark
+        _read.set(k, mark)
         call("act", [JSON.stringify(place), JSON.stringify({ type: "mark_read", key: last })], function (r) {
-            if (r.ok === undefined && _read[k] === mark)
-                delete _read[k]
+            if (r.ok === undefined && _read.get(k) === mark)
+                _read.delete(k)
         })
     }
 
@@ -1129,8 +1133,8 @@ Item {
                 return _failed("Couldn't start a chat", r.error)
             // It may be a chat that was there already, with a draft of its own.
             var to = Logic.key(r.ok)
-            if (from && to !== k && to !== selectedKey && drafts[k] && !drafts[to]) {
-                setDraft(to, Object.assign({}, drafts[k], { replyTo: null, chat: to }))
+            if (from && to !== k && to !== selectedKey && drafts.has(k) && !drafts.has(to)) {
+                setDraft(to, Object.assign({}, drafts.get(k), { replyTo: null, chat: to }))
                 setDraft(k, null)
             }
             // Unless the person went elsewhere while it was made.
@@ -1390,8 +1394,7 @@ Item {
                 return store._start()
             // It stopped, so nobody answers any more. Basecamp says to open the app again.
             store.backend = null
-            for (var id in store._waiting)
-                store._answered(id, '{"error":"unavailable"}')
+            Array.from(store._waiting.keys()).forEach(function (id) { store._answered(id, '{"error":"unavailable"}') })
         }
     }
 

@@ -194,7 +194,7 @@ TestCase {
         open(1)
         open(0)
         verify(!one("attached").visible, "what was sent is no draft")
-        compare(app.store.drafts, {})
+        compare(app.store.drafts.size, 0)
         composer.attach("/home/me/my cat.png")
         one("messageField").text = "my cat"
         keyClick(Qt.Key_Return)

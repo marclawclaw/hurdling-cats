@@ -48,7 +48,7 @@ function cut(text) {
 // The hub keeps 1 MiB, and a character takes up to 3 bytes.
 var KEEP = Math.floor((1 << 20) / 3)
 
-// Drafts and messages that aren't sent, as the text that the hub keeps, or "" for none. Messages go first, and what no
+// Drafts, a Map, and messages that aren't sent, as the text that the hub keeps, or "" for none. Messages go first, and what no
 // longer fits is left out: then `all` is false. Of a picture or a file only the name is kept, as `lost`.
 // Nothing of accounts that are `gone` with Basecamp, which are starts of keys.
 function toKeep(drafts, outbox, gone) {
@@ -74,9 +74,9 @@ function toKeep(drafts, outbox, gone) {
         })
     })
     var written = {}
-    Object.keys(drafts).forEach(function (k) {
-        var draft = Object.assign({}, drafts[k], { attached: undefined, lost: lost(drafts[k]) })
-        if (!goes(k) && !goes(drafts[k].chat) && fits([k, draft]))
+    drafts.forEach(function (d, k) {
+        var draft = Object.assign({}, d, { attached: undefined, lost: lost(d) })
+        if (!goes(k) && !goes(d.chat) && fits([k, draft]))
             written[k] = draft
     })
     var none = !messages.length && !Object.keys(written).length
@@ -463,14 +463,14 @@ function inChats(x, l) {
     return isInvited(l) || !isJoinable(l) && (l.conversation.kind !== "channel" || l.mark.pinned || !x.spacesOf[key(l.place)])
 }
 
-// `o` is {selected, drafts, failed}: a key, and maps from keys to a text and to true.
+// `o` is {selected, drafts, failed}: a key, a Map from keys to what setDraft() was given, and from keys to true.
 // `mark` is the state that `line` tells: failed, draft, invited, ended or "".
 function chatRow(x, l, o) {
     var c = l.conversation, k = key(l.place)
     var b = badge(l, l.mark.muted)
     var protocol = protocolLabel(x.adapters, l.place.module, l.place.account, l.protocol)
     var preview = x.previews ? clean(c.preview) : ""
-    var kept = k !== o.selected && o.drafts[k]
+    var kept = k !== o.selected && o.drafts.get(k)
     var draft = kept ? clean(kept.text).trim() || (kept.attached || kept.lost ? attachedKind(kept.attached) : "") : ""
     var says = isInvited(l) ? preview || "Invited you" : isEnded(l) ? "Ended" : preview
     var mark = o.failed[k] ? "failed" : draft ? "draft" : isInvited(l) ? "invited" : isEnded(l) ? "ended" : ""
