@@ -120,6 +120,17 @@ LogosDialog {
             store: root.store
             enabled: !root.busy
         }
+        // The dialog stays open meanwhile, with what was typed.
+        StatusLine {
+            objectName: "newChatTrouble"
+            visible: !!root.from && root.from.state.type === "attention"
+            Layout.fillWidth: true
+            margin: Theme.spacing.small
+            severity: "warning"
+            text: visible ? Logic.clean(root.from.state.value || "") : ""
+            action: "Open settings"
+            onActivated: root.store.launch(root.from.settings)
+        }
         Label {
             objectName: "addressLabel"
             visible: !root.link || !root.joins
