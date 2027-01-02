@@ -497,7 +497,8 @@ Rectangle {
                     visible: root.settings !== null && !root.settings.in_hub
                     text: "Add to Hurdling Cats"
                     variant: LogosButton.Variant.Primary
-                    onClicked: root.register()
+                    // Hurdling Cats may be asking already, at the top, and takes one request at a time.
+                    onClicked: root.adding !== "" ? root.answer(true) : root.register()
                 }
                 Note {
                     objectName: "connected"

@@ -258,6 +258,10 @@ TestCase {
         press("allow")
         compare(bridge.responses[1], ["r2", true, { module: "hurdling_cats_ratspeak_module" }, ""])
         verify(!shown("adding"))
+        bridge.intentRequested("r3", "chat.account.add", {}, "")
+        press("register")
+        compare(bridge.responses[2], ["r3", true, { module: "hurdling_cats_ratspeak_module" }, ""])
+        compare(bridge.requests.length, 0)
     }
 
     function test_refusals_and_silence_show() {
