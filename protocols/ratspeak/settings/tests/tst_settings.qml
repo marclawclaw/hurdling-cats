@@ -130,7 +130,31 @@ TestCase {
         bridge.now(some({ state: { type: "connecting" }, connections: [{ name: "Ruby", state: "connecting" }] }))
         verify(!shown("ratspeaks0") && !shown("alone"))
         press("moreServers")
-        verify(shown("ratspeaks0"))
+        press("ratspeaksConnect1")
+        verify(shown("limited"))
+        press("moreServers")
+        verify(!shown("ratspeaks0"))
+        press("moreServers")
+        verify(shown("ratspeaks0") && !shown("limited"))
+    }
+
+    function test_a_connection_says_where_it_leads() {
+        start(some({ connections: [{ name: "Ruby", state: "up", address: "false.example.org:1" }, { name: "Emerald", state: "up" }] }))
+        compare(shown("connectionState0").text, "Connected, false.example.org:1")
+        compare(shown("connectionState1").text, "Connected")
+    }
+
+    function test_a_refusal_comes_into_view() {
+        height = 500
+        start(some())
+        const view = app.children.find(c => c.contentItem && c.contentItem.contentY !== undefined).contentItem
+        view.contentY = 300
+        bridge.refusal = "No."
+        press("moreServers")
+        shown("server").text = "x"
+        press("addConnection")
+        compare(view.contentY, 0)
+        height = 1200
     }
 
     function test_limits_are_shown_before_connecting() {

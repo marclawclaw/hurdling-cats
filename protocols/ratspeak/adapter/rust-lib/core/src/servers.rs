@@ -51,6 +51,8 @@ pub const ALL: [Server; 10] = [
     communitys("washmesh", "Washmesh", "reticulum.washmesh.net", 7242, "Washington, US"),
 ];
 
+/// The one at this address, which others may spell with capitals or a dot at the end.
 pub fn at(host: &str, port: u16) -> Option<&'static Server> {
+    let host = host.trim_end_matches('.');
     ALL.iter().find(|s| s.host.eq_ignore_ascii_case(host) && s.port == port)
 }

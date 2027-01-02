@@ -29,6 +29,9 @@ pub struct Connection {
     /// Which of `servers::ALL` it is, if any.
     #[serde(skip)]
     pub server: Option<String>,
+    /// Where it leads, if that is neither its name nor one of `servers::ALL`. Whoever announced it chose the name.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub address: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -301,6 +304,16 @@ pub fn network(node: &Client) -> Result<Network> {
     struct Interfaces {
         /// Present even where this computer has no network to use it on.
         auto: Vec<Value>,
+        tcp_client: Vec<Saved>,
+        backbone_client: Vec<Saved>,
+    }
+    #[derive(Deserialize)]
+    struct Saved {
+        name: String,
+        #[serde(default)]
+        target_host: String,
+        #[serde(default)]
+        target_port: String,
     }
     #[derive(Deserialize)]
     struct Settings {
@@ -310,7 +323,12 @@ pub fn network(node: &Client) -> Result<Network> {
     let status: Status = ask(node, "api_network_status", json!({}))?;
     let interfaces: Interfaces = ask(node, "api_hub_interfaces", json!({}))?;
     let settings: Settings = ask(node, "api_network_settings", json!({}))?;
+    let leads_to = |i: &Item| {
+        let saved = interfaces.tcp_client.iter().chain(&interfaces.backbone_client).find(|s| s.name == i.name);
+        saved.filter(|_| i.public_server_id.is_none()).map(|s| address(&s.target_host, &s.target_port)).filter(|a| *a != i.name)
+    };
     let connection = |i: Item| Connection {
+        address: leads_to(&i).unwrap_or_default(),
         server: i.public_server_id,
         name: i.name,
         state: match (i.state.as_str(), i.trouble_code.as_deref()) {
@@ -330,6 +348,10 @@ pub fn network(node: &Client) -> Result<Network> {
         },
         found: vec![],
     })
+}
+
+fn address(host: &str, port: impl std::fmt::Display) -> String {
+    if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
 }
 
 pub fn rows(node: &Client) -> Result<Vec<Row>> {
@@ -447,10 +469,13 @@ pub fn found(node: &Client) -> Result<Vec<Found>> {
         let (host, port) = (e.address?, e.port?);
         // Nobody has heard of a stale one for days.
         let useful = e.joined || (e.connectable && e.status != "stale" && servers::at(&host, port).is_none());
-        let address = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
-        useful.then_some(Found { id: e.id, name: e.name, address, joined: e.joined })
+        useful.then(|| Found { id: e.id, name: e.name, address: address(&host, port), joined: e.joined })
     };
-    Ok(all.entries.into_iter().filter_map(shown).take(FOUND).collect())
+    let mut found: Vec<Found> = all.entries.into_iter().filter_map(shown).collect();
+    // Never cut one that sees the person's IP address.
+    found.sort_by_key(|f| !f.joined);
+    found.truncate(FOUND);
+    Ok(found)
 }
 
 /// Stays connected to a found server from now on. Only for a client of the kind `NetworkApp`.

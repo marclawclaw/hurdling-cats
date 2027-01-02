@@ -254,6 +254,10 @@ impl Adapter {
         if self.inner.world().network.has(server) {
             return Err(invalid(CONNECTED_ALREADY));
         }
+        // The node would replace it. Whoever announces a server can give it any name.
+        if self.inner.world().network.connections.iter().any(|c| c.name == server.name) {
+            return Err(invalid(format!("You have another connection called {}. Remove it first.", server.name)));
+        }
         if !server.limits.is_empty() && !accept_limits {
             return Err(invalid(format!("{} has limits that you should know first. Choose it in the list of servers.", server.name)));
         }
@@ -535,7 +539,11 @@ impl Inner {
         let _reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
         let mut now = node::network(node)?;
         if now.discovery != Discovery::Off {
-            now.found = self.as_network_app(node::found)?;
+            // The rest counts without it, and the chats above all.
+            now.found = self.as_network_app(node::found).unwrap_or_else(|_| {
+                eprintln!("hurdling_cats_ratspeak: the node doesn't list the servers it found");
+                self.world().network.found.clone()
+            });
         }
         self.update(|world| world.network = now);
         Ok(())

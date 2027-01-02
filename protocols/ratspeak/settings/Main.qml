@@ -35,6 +35,9 @@ Rectangle {
     // Whether the person asked for more servers than the first.
     property bool more: false
     readonly property bool choosing: open && (more || settings.connections.length === 0)
+    onChoosingChanged: limited = null
+    // It shows at the top, and what was clicked may be far below.
+    onRefusedChanged: if (refused !== "") scroll.contentItem.contentY = 0
     readonly property bool named: settings !== null && settings.name !== ""
 
     // Text from the network: shown plain, on one line, and unable to reorder what is around it.
@@ -200,6 +203,7 @@ Rectangle {
     }
 
     LogosScrollView {
+        id: scroll
         anchors.fill: parent
 
         ColumnLayout {
@@ -328,13 +332,18 @@ Rectangle {
                         spacing: Theme.spacing.medium
                         LogosText {
                             objectName: "connection" + connection.index
+                            Layout.maximumWidth: root.width / 3
+                            elide: Text.ElideRight
                             text: root.clean(connection.modelData.name)
                         }
                         LogosText {
                             objectName: "connectionState" + connection.index
                             Layout.fillWidth: true
                             color: Theme.palette.textSecondary
-                            text: ({ up: "Connected", connecting: "Connecting…" })[connection.modelData.state] ?? "Can't be reached"
+                            elide: Text.ElideRight
+                            text: (({ up: "Connected", connecting: "Connecting…" })[connection.modelData.state] ?? "Can't be reached")
+                                  // Whoever announced it chose its name.
+                                  + (connection.modelData.address ? ", " + root.clean(connection.modelData.address) : "")
                         }
                         LogosButton {
                             objectName: "removeConnection" + connection.index
@@ -357,9 +366,9 @@ Rectangle {
 
                 LogosButton {
                     objectName: "moreServers"
-                    visible: root.open && !root.choosing
-                    text: "Connect to another server"
-                    onClicked: root.more = true
+                    visible: root.open && root.settings.connections.length > 0
+                    text: root.more ? "Hide the servers" : "Connect to another server"
+                    onClicked: root.more = !root.more
                 }
                 Heading {
                     visible: root.choosing
@@ -460,6 +469,11 @@ Rectangle {
                         root.discover(checked ? "join" : "list")
                         checked = Qt.binding(() => root.open && root.settings.discovery === "join")
                     }
+                }
+                Note {
+                    visible: root.open && root.settings.discovery === "join"
+                    text: "It can be any server that passes on other people's messages, Ratspeak's Diamond too, which shuts out whoever "
+                          + "has 50 others connected through them, or more than 20 connections from one IP address."
                 }
                 Servers {
                     name: "found"

@@ -36,6 +36,8 @@ struct State {
     network: Value,
     /// Servers that others announced, as the node lists them.
     found: Vec<Value>,
+    /// It fails to list them.
+    mute: bool,
     clock: f64,
     /// Every call: who asked, what.
     calls: Vec<(String, String)>,
@@ -163,6 +165,10 @@ impl Node {
                                 "joined": false, "connectable": true });
         entry.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         self.state().found.push(entry);
+    }
+
+    pub fn mute(&self) {
+        self.state().mute = true;
     }
 
     pub fn network_settings(&self) -> Value {
@@ -300,7 +306,12 @@ impl State {
                 )
             }
             "api_hub_interfaces" => {
-                Ok(json!({ "auto": if self.local { json!([{ "name": "local", "enabled": true }]) } else { json!([]) } }))
+                let saved = |(name, _): &(String, String)| match name.split_once(':') {
+                    Some((host, port)) => json!({ "name": name, "target_host": host, "target_port": port }),
+                    None => json!({ "name": name, "target_host": "named.example.org", "target_port": "1" }),
+                };
+                let auto = if self.local { json!([{ "name": "local", "enabled": true }]) } else { json!([]) };
+                Ok(json!({ "auto": auto, "tcp_client": self.connections.iter().map(saved).collect::<Vec<_>>(), "backbone_client": [] }))
             }
             "enable_auto_interface" | "disable_auto_interface" => {
                 self.local = name == "enable_auto_interface";
@@ -311,6 +322,7 @@ impl State {
             | "set_network_settings"
             | "api_discovered_interfaces"
             | "connect_discovered_interface"
+            | "join_official_server"
                 if kind != "network_app" =>
             {
                 Err(("forbidden", "Not for this kind of app.".into()))
@@ -320,6 +332,7 @@ impl State {
                 self.network = args.clone();
                 Ok(args.clone())
             }
+            "api_discovered_interfaces" if self.mute => Err(("internal", "No list.".into())),
             "api_discovered_interfaces" => Ok(json!({ "enabled": self.network["discover"], "entries": self.found })),
             "connect_discovered_interface" => match self.found.iter().position(|e| e["id"] == payload["id"]) {
                 None => bad("That connection is no longer discovered."),

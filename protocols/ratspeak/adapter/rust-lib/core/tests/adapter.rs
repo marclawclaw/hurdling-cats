@@ -91,7 +91,7 @@ fn a_server_is_chosen_from_a_list() {
     // Ratspeak's own, one of the community, and one with limits.
     alice.join_server("ratspeak-ruby", false).unwrap();
     alice.join_server("rmap", false).unwrap();
-    for refused in [alice.join_server("ratspeak-diamond", false), alice.add_connection("3.ratspeak.org:4343")] {
+    for refused in [alice.join_server("ratspeak-diamond", false), alice.add_connection("3.Ratspeak.org.:4343")] {
         let why = refused.unwrap_err();
         assert!(why.code == Code::Invalid && why.message.starts_with("Diamond has limits"), "{why:?}");
     }
@@ -143,6 +143,44 @@ fn servers_are_found_only_when_asked() {
     assert_eq!(node.network_settings(), json!({ "discover": false, "autojoin": 0, "block_list_sources": ["ab"] }));
     assert!(found().is_empty());
     assert!(Discovery::named("join").unwrap() == Discovery::Join && Discovery::named("all").is_err());
+}
+
+#[test]
+fn a_found_server_can_call_itself_anything() {
+    let node = Node::new();
+    let alice = online(&node);
+    for n in 0..30 {
+        node.announces(&format!("s{n}"), "s.example.org", json!({}));
+    }
+    node.announces("mine", "mine.example.org", json!({ "joined": true, "connectable": false }));
+    node.announces("gem", "3.ratspeak.org.", json!({ "port": 4343 }));
+    node.announces("false", "false.example.org", json!({ "name": "Emerald", "status": "unknown" }));
+    alice.discover(Discovery::List).unwrap();
+    let found = alice.settings().found;
+    assert_eq!((found.len(), found[0].id.as_str()), (20, "mine"), "what is connected is always listed");
+    assert!(found.iter().all(|f| f.id != "gem"));
+
+    alice.join_found("false").unwrap();
+    let mine = &alice.settings().connections[1];
+    assert_eq!((mine.name.as_str(), mine.address.as_str()), ("Emerald", "named.example.org:1"));
+    assert!(alice.join_server("ratspeak-emerald", false).unwrap_err().message.contains("another connection called Emerald"));
+    assert_eq!(connections(&alice), ["mesh.example.org:4242", "Emerald"]);
+}
+
+#[test]
+fn chats_open_without_the_list_of_found_servers() {
+    let node = Node::new();
+    let mut alice = online(&node);
+    node.announces("cafe", "cafe.example.org", json!({}));
+    alice.discover(Discovery::List).unwrap();
+    node.mute();
+    node.connection("mesh.example.org:4242", "down");
+    alice.becomes(AccountState::Offline("mesh.example.org:4242 can't be reached.".into()));
+    assert_eq!(alice.settings().found.len(), 1, "what was known stays");
+    alice.stop();
+    alice.start();
+    alice.becomes(AccountState::Offline("mesh.example.org:4242 can't be reached.".into()));
+    assert!(alice.settings().open);
 }
 
 #[test]
