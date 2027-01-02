@@ -586,7 +586,7 @@ Item {
         titled = listed || null
         members = []
         threads = []
-        main.open(place, listed ? listed.conversation.unread : 0)
+        main.open(place, listed ? listed.conversation.unread : 0, !!listed && listed.conversation.marked_unread)
         if (listed && listed.conversation.marked_unread && !going)
             _unmark(place)
         showRows()

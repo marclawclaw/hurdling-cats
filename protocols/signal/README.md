@@ -54,8 +54,8 @@ Best with an account that you can afford to have trouble with. Signal doesn't su
   link again, which the settings app says. Videos, voice messages and other files are names only.
 - Pictures from before linking that are older than some weeks can't be loaded: the archive only says where they were on
   Signal's servers. Calls, and notes such as who joined a group, aren't taken over.
-- A chat with messages from before linking that the phone hasn't read opens at its newest message, not at the first of
-  them, and they all count as read then.
+- A chat with more than 200 messages from before linking that the phone hasn't read opens at its newest message, not at
+  the first of them, and they all count as read then.
 - An archive of more than 512 MB isn't read.
 - A picture that takes more than 65 seconds to upload fails: libsignal-service-rs waits no longer.
 - Bold, spoilers and other formatting are lost. Stories and calls don't show; stickers, polls and messages to
