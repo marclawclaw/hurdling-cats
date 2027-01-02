@@ -315,7 +315,8 @@ see none of it.
 (only you see it)" (optional, sets the local name). Where `group_address` says that what is typed leads to a group, which has a name already, that field goes and the
 main button says "Join". Under a line: "Your address, to give to others" with a copy button and "QR code or link". Where rooms or invitations are taken too, the field is "Address or invitation", and "Invitation" where nothing else is.
 An account without an address has nothing under the line. Line breaks in a pasted invitation are dropped. Last line, unless every account's `new_groups` is `none`: the link
-"Make a group instead", to New group with the same account. Main button "Start chat".
+"Make a group instead", to New group with the same account. Main button "Start chat". If the account is `attention`, the adapter's text and "Open settings" are
+under "From", such as "Nobody can be reached yet…". The dialog stays open meanwhile, and the line goes once the account is well.
 
 **Your address as a QR code**, `LogosDialog`: account and protocol, the code (`LogosQrCode`, black on white in both themes) of exactly the address, the address in
 full with a copy button, and what to do with it. "Copy link" copies a link that starts a chat with you. "QR code or link" opens it beside your address in New chat,

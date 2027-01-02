@@ -1603,6 +1603,30 @@ TestCase {
         compare(bridge.called("open_chat").length, 1)
     }
 
+    function test_a_new_chat_says_that_its_account_needs_attention() {
+        const a = bridge.adapter("one"), b = bridge.adapter("two")
+        a.accounts[0].state = { type: "attention", value: "Nobody can be <b>reached</b> yet.\u202e" }
+        bridge.adapterList = [a, b]
+        bridge.event("adapters_changed")
+        keyClick(Qt.Key_N, Qt.ControlModifier)
+        const line = child("newChatTrouble"), picker = child("accountPicker")
+        tryVerify(() => line.visible)
+        compare(line.text, "Nobody can be <b>reached</b> yet.")
+        child("addressField").text = "@zoe:x.org"
+        // Another account is well.
+        picker.activated(1)
+        verify(!line.visible)
+        picker.activated(0)
+        verify(line.visible)
+        line.activated()
+        compare(bridge.requests[bridge.requests.length - 1].params.app, "one_ui")
+        verify(app.dialogOpen)
+        a.accounts[0].state = { type: "online" }
+        bridge.event("adapters_changed")
+        tryVerify(() => !line.visible)
+        compare(child("addressField").text, "@zoe:x.org")
+    }
+
     // A name that was typed before the invitation was pasted isn't given to the group.
     function test_a_hidden_name_is_not_used() {
         bridge.adapterList[0].info.group_address = "^#"

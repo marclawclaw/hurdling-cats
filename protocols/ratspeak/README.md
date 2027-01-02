@@ -18,8 +18,8 @@ and its README says why. This is not made, supported or endorsed by the Ratspeak
 
 ## First try
 
-1. Build `ratspeak_node_module-lgx` and `lgx` of `./protocols/ratspeak/adapter` and `lgx` of `./protocols/ratspeak/settings`
-   with `nix build`, and install the three files in this order in a Basecamp that has Hurdling Cats.
+1. Run `./dogfood.sh` in this repository, or `./dogfood.sh --nightly`, which compiles nothing. It starts a Basecamp of its own
+   with all that Ratspeak needs.
 2. Open "φ Ratspeak Settings", choose your name and save. The node starts then and makes your address, in a few seconds.
 3. Connect to a server: choose one from the list, or type the `host:port` of another Reticulum server for TCP. Whoever runs it
    sees your IP address, so nothing connects before you choose. The other person can be on another server, as long as the two
