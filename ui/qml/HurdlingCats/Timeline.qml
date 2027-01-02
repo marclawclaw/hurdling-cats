@@ -48,6 +48,8 @@ Item {
 
     property int _generation: 0
     property int _unreadThen: 0
+    // Marked unread then, which comes without a number.
+    property bool _markedThen: false
     property string _newestThen: ""
     property string _readTo: ""
     property string _sample: ""
@@ -72,7 +74,7 @@ Item {
         _skipped = _skipped || _astray
     }
 
-    function open(at, unreadNow) {
+    function open(at, unreadNow, markedNow) {
         _generation++
         seekAgain.stop()
         lookAgain.stop()
@@ -98,6 +100,7 @@ Item {
         newestSeen = ""
         newBelow = 0
         _unreadThen = unreadNow || 0
+        _markedThen = !!markedNow
         _readTo = ""
         _sample = ""
         refresh()
@@ -125,7 +128,7 @@ Item {
                 done()
                 return
             }
-            var wanted = Math.max(store.pageSize, messages.length, loaded ? 0 : Math.min(200, _unreadThen + 10))
+            var wanted = Math.max(store.pageSize, messages.length, loaded ? 0 : _markedThen ? 200 : Math.min(200, _unreadThen + 10))
             var oldest = messages.length ? messages[0].key : ""
             var page = function (before, newer, readTo) {
                 var limit = Math.min(200, before === "" ? wanted : wanted - newer.length + store.pageSize)
@@ -168,7 +171,7 @@ Item {
             _newestThen = list.length ? list[list.length - 1].key : ""
         else if (farNew)
             _findFirst("")
-        if (first && _unreadThen > 0) {
+        if (first && (_unreadThen > 0 || _markedThen)) {
             if (readTo !== "" || olderThan !== "more")
                 newFrom = Logic.firstNew(list, readTo)
             else

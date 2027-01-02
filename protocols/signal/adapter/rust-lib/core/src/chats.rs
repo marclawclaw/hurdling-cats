@@ -3,6 +3,7 @@
 //! file from another connection while a call waits here.
 
 use crate::{
+    history::{History, Old, Past},
     interface::{
         Body, Sent,
         contract::{Code, Error, Result},
@@ -46,6 +47,8 @@ pub struct Row {
 pub struct Summary {
     pub unread: u32,
     pub mentions: u32,
+    /// Whether some were unread on the phone when this device was linked. They are no news: the phone told of them.
+    pub unread_there: bool,
 }
 
 /// Something Signal has still to be told. Kept until it was, and through restarts.
@@ -86,6 +89,9 @@ CREATE TABLE IF NOT EXISTS messages (
   UNIQUE (chat, author, ts, part));
 CREATE INDEX IF NOT EXISTS by_time ON messages (chat, at, id);
 CREATE INDEX IF NOT EXISTS by_expiry ON messages (expires) WHERE expires IS NOT NULL;
+CREATE INDEX IF NOT EXISTS by_unread ON messages (chat, at, id) WHERE unread;
+CREATE INDEX IF NOT EXISTS by_waiting ON messages (chat, at, id) WHERE expires IS NULL AND expire IS NOT NULL;
+CREATE INDEX IF NOT EXISTS by_mine ON messages (chat) WHERE mine;
 CREATE TABLE IF NOT EXISTS pictures (
   message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE, pointer BLOB NOT NULL, file BLOB);
 CREATE TABLE IF NOT EXISTS revisions (
@@ -94,7 +100,19 @@ CREATE TABLE IF NOT EXISTS revisions (
 CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT NOT NULL, job TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS names (person TEXT PRIMARY KEY, name TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS timers (person TEXT PRIMARY KEY, seconds INTEGER NOT NULL, version INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS left_groups (chat TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS history (
+  one INTEGER PRIMARY KEY CHECK (one = 1), state TEXT NOT NULL, key BLOB, until INTEGER NOT NULL, done INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS gone (chat TEXT, author TEXT, ts INTEGER, PRIMARY KEY (chat, author, ts)) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS stay_gone AFTER DELETE ON messages WHEN EXISTS (SELECT 1 FROM history WHERE key IS NOT NULL) BEGIN
+  INSERT OR IGNORE INTO gone VALUES (old.chat, old.author, old.ts);
+END;
 ";
+
+// `unread` is 1 for news, and for what was unread on the phone when this device was linked:
+const UNREAD_THERE: u32 = 2;
+// `history` has one row, or none if linked by a version without it. It has the archive's key until that is read, and how
+// many of its frames were. Until then `gone` has what was removed here, which the archive may still hold.
 
 /// Stands among the timers once the phone has told all it knows.
 const ALL_TOLD: &str = "";
@@ -167,13 +185,7 @@ impl Chats {
 
     /// Shows a chat, whether or not it has messages. A group's key is needed to write to it.
     pub fn show(&self, chat: &str, master_key: Option<[u8; 32]>) -> Result<()> {
-        self.db()
-            .execute(
-                "INSERT INTO chats VALUES (?1, ?2) ON CONFLICT DO UPDATE SET master_key = coalesce(?2, master_key)",
-                params![chat, master_key],
-            )
-            .map(drop)
-            .map_err(failed)
+        show(&self.db(), chat, master_key).map_err(failed)
     }
 
     /// The chats shown, with the keys of those that are groups.
@@ -190,7 +202,7 @@ impl Chats {
     pub fn forget(&self, chat: &str) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction().map_err(failed)?;
-        for table in ["messages", "revisions", "outbox", "chats"] {
+        for table in ["messages", "revisions", "outbox", "chats", "left_groups"] {
             tx.execute(&format!("DELETE FROM {table} WHERE chat = ?"), [chat]).map_err(failed)?;
         }
         tx.commit().map_err(failed)
@@ -199,10 +211,13 @@ impl Chats {
     pub fn summary(&self, chat: &str) -> Result<Summary> {
         self.db()
             .prepare_cached(
-                "SELECT count(*), coalesce(sum(mention), 0) FROM messages WHERE chat = ? AND unread AND (expires IS NULL OR expires > ?)",
+                "SELECT count(*) FILTER (WHERE unread = 1), coalesce(sum(mention), 0), coalesce(max(unread) = ?, 0)
+                FROM messages WHERE chat = ? AND unread AND (expires IS NULL OR expires > ?)",
             )
             .map_err(failed)?
-            .query_row(params![chat, int(now_ms())], |r| Ok(Summary { unread: r.get(0)?, mentions: r.get(1)? }))
+            .query_row(params![UNREAD_THERE, chat, int(now_ms())], |r| {
+                Ok(Summary { unread: r.get(0)?, mentions: r.get(1)?, unread_there: r.get(2)? })
+            })
             .map_err(failed)
     }
 
@@ -294,6 +309,18 @@ impl Chats {
                 |r| r.get::<_, i64>(0),
             )
             .map(|n| n as u64)
+            .map_err(failed)
+    }
+
+    /// Whether a message has files of which only the names are here.
+    pub fn lacks_files(&self, chat: &str, name: &Name) -> Result<bool> {
+        self.db()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM messages WHERE chat = ? AND author = ? AND ts = ? AND part > 0
+                AND id NOT IN (SELECT message FROM pictures))",
+                params![chat, name.author, int(name.ts)],
+                |r| r.get(0),
+            )
             .map_err(failed)
     }
 
@@ -480,9 +507,75 @@ impl Chats {
             .map_err(failed)
     }
 
+    /// Waits for the archive that this key opens until then, or says why there won't be one.
+    pub fn expect_history(&self, archive: std::result::Result<(Key, u64), String>) -> Result<()> {
+        let (state, key, until) = match archive {
+            Ok((key, until)) => (History::Coming, Some(key), until),
+            Err(why) => (History::Missing(why), None, 0),
+        };
+        self.db()
+            .execute("INSERT OR REPLACE INTO history VALUES (1, ?, ?, ?, 0)", params![json(&state), key, int(until)])
+            .map(drop)
+            .map_err(failed)
+    }
+
+    pub fn history(&self) -> Result<History> {
+        self.db()
+            .query_row("SELECT state FROM history", [], |r| from_json(r, 0))
+            .optional()
+            .map(|h| h.unwrap_or(History::NotAsked))
+            .map_err(failed)
+    }
+
+    /// The key of the archive that is still to be read, and until when to wait for it.
+    pub fn expected(&self) -> Result<Option<(Key, u64)>> {
+        self.db()
+            .query_row("SELECT key, until FROM history WHERE key IS NOT NULL", [], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))
+            .optional()
+            .map_err(failed)
+    }
+
+    /// Adds what the archive's frames from `first` up to `next` hold, unless an earlier try did.
+    pub fn import(&self, me: &str, first: u64, next: u64, past: &[Past]) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction().map_err(failed)?;
+        if tx.execute("UPDATE history SET done = ? WHERE done = ?", params![int(next), int(first)]).map_err(failed)? > 0 {
+            past.iter().try_for_each(|p| import(&tx, me, p)).map_err(failed)?;
+        }
+        tx.commit().map_err(failed)
+    }
+
+    /// Forgets the archive's key, and what only mattered while it was awaited.
+    pub fn end_history(&self, state: &History) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction().map_err(failed)?;
+        tx.execute("UPDATE history SET state = ?, key = NULL", [json(state)]).map_err(failed)?;
+        tx.execute("DELETE FROM gone", []).map_err(failed)?;
+        tx.commit().map_err(failed)?;
+        // Or the key stays in the log beside the file, if only encrypted.
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).map_err(failed)
+    }
+
+    /// The groups that we had left before this device was linked.
+    pub fn left_groups(&self) -> Result<Vec<String>> {
+        self.db()
+            .prepare_cached("SELECT chat FROM left_groups")
+            .map_err(failed)?
+            .query_map([], |r| r.get(0))
+            .map_err(failed)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(failed)
+    }
+
     pub fn keep_name(&self, person: &str, name: &str) -> Result<()> {
         self.db().execute("INSERT OR REPLACE INTO names VALUES (?, ?)", [person, name]).map(drop).map_err(failed)
     }
+}
+
+fn show(db: &Connection, chat: &str, master_key: Option<[u8; 32]>) -> rusqlite::Result<()> {
+    db.prepare_cached("INSERT INTO chats VALUES (?1, ?2) ON CONFLICT DO UPDATE SET master_key = coalesce(?2, master_key)")?
+        .execute(params![chat, master_key])
+        .map(drop)
 }
 
 fn put(db: &Connection, chat: &str, job: &Job) -> rusqlite::Result<()> {
@@ -537,6 +630,43 @@ fn add(db: &Connection, chat: &str, me: &str, new: &New, sent: Option<Sent>, at:
         }
     }
     Ok(added)
+}
+
+/// What is here already stays as it is: it came later, or from an earlier try.
+fn import(db: &Connection, me: &str, past: &Past) -> rusqlite::Result<()> {
+    let name = |id: &str, name: &str| db.prepare_cached("INSERT OR IGNORE INTO names VALUES (?, ?)")?.execute([id, name]);
+    match past {
+        Past::Person { id, name: n } => name(id, n).map(drop),
+        Past::Group { id, name: n, left } => {
+            name(id, n)?;
+            if *left {
+                db.execute("INSERT OR IGNORE INTO left_groups VALUES (?)", [id])?;
+            }
+            Ok(())
+        }
+        Past::Timer(t) => {
+            db.execute("INSERT OR IGNORE INTO timers VALUES (?, ?, coalesce(?, 1))", params![t.person, t.seconds, t.version]).map(drop)
+        }
+        Past::Message(old) => {
+            let Old { chat, master_key, new, revisions, reactions, sent } = &**old;
+            let Name { author, ts } = &new.name;
+            let gone = db
+                .prepare_cached("SELECT EXISTS (SELECT 1 FROM gone WHERE chat = ? AND author = ? AND ts = ?)")?
+                .query_row(params![chat, author, int(*ts)], |r| r.get(0))?;
+            if gone || !add(db, chat, me, new, sent.clone(), (*ts).min(now_ms()))? {
+                return Ok(());
+            }
+            show(db, chat, *master_key)?;
+            for &revision in revisions {
+                add_revision(db, chat, &new.name, revision)?;
+            }
+            db.prepare_cached(
+                "UPDATE messages SET reactions = ?, unread = unread * ?, mention = 0 WHERE chat = ? AND author = ? AND ts = ? AND part = 0",
+            )?
+            .execute(params![json(reactions), UNREAD_THERE, chat, author, int(*ts)])
+            .map(drop)
+        }
+    }
 }
 
 fn set_body(db: &Connection, chat: &str, name: &Name, body: &Body) -> rusqlite::Result<()> {
@@ -599,11 +729,13 @@ fn read_up_to(db: &Connection, chat: &str, last: &Row, at: u64) -> rusqlite::Res
         .query_map(up_to, row)?
         .map(|r| r.map(|r| Name { author: r.name.author, ts: r.latest }))
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    // Apart, as each has its index: a chat may hold years.
     db.execute(
-        "UPDATE messages SET unread = 0, mention = 0, expires = coalesce(expires, ?4 + expire * 1000)
-        WHERE chat = ?1 AND (at, id) <= (?2, ?3) AND NOT mine",
+        "UPDATE messages SET expires = ?4 + expire * 1000
+        WHERE chat = ?1 AND (at, id) <= (?2, ?3) AND expires IS NULL AND expire IS NOT NULL AND NOT mine",
         params![chat, int(last.at), last_id, int(at)],
     )?;
+    db.execute("UPDATE messages SET unread = 0, mention = 0 WHERE chat = ? AND (at, id) <= (?, ?) AND unread", up_to)?;
     Ok(news)
 }
 

@@ -88,7 +88,9 @@
   app peer join                 with Freenet: the peer takes the invitation that is on screen
   app peer room <name>          with Freenet: the peer makes a private room, whose invitation is {invitation}
                                 there, `peer say`, `heard` and `lacks` are about the peer's last room
-  app phone scan                with Signal: alice's phone scans the QR code that is on the display, and links the app
+  app phone scan [history]      with Signal: alice's phone scans the QR code that is on the display, and links the app.
+                                With history she chooses to send her chats too, if the code says that the app takes them
+  app phone history [damaged|refused]  it sends them, or a damaged archive, or says that it can't
   app phone group <name>        it makes a group with bob and carol, which the app sees once somebody writes in it
   app phone write <user> <text> alice writes to them on her phone, not in the app
   app phone linked <n>          until the server knows so many linked devices of hers
@@ -1335,7 +1337,10 @@ def phone(run, what, *args):
             tool(run, "grim", str(seen))
             read = subprocess.run([str(BUILDS / "zbar/bin/zbarimg"), "--quiet", "--raw", str(seen)], capture_output=True, text=True)
             return read.stdout.strip()
-        ask_phone(run, "scan", url=until("no QR code can be read from the display", code, 20))
+        ask_phone(run, "scan", url=until("no QR code can be read from the display", code, 20), history=args == ("history",))
+    elif what == "history":
+        sent = ask_phone(run, "history", how=args[0] if args else "sent")
+        return f"{sent['messages']} messages, {sent['bytes']} bytes" if sent else ""
     elif what == "group":
         ask_phone(run, "group", name=args[0])
     elif what == "write":
@@ -1343,7 +1348,7 @@ def phone(run, what, *args):
     elif what == "linked":
         until(f"alice doesn't have {args[0]} linked devices", lambda: ask_phone(run, "devices") == int(args[0]), 20)
     else:
-        raise Failed("scan, group, write or linked")
+        raise Failed("scan, history, group, write or linked")
 
 
 # --- Ratspeak: another person at a node of their own, with Ratspeak's own programs ----------------------
@@ -1668,7 +1673,7 @@ def main():
         elif command == "visit": visit(run, *args)
         elif command == "follow": return follow(run, *args)
         elif command == "peer": peer(run, *args)
-        elif command == "phone": phone(run, *args)
+        elif command == "phone": result = phone(run, *args) or ""
         elif command == "reads": ask_phone(run, "receipt", who=args[0], text=args[1], type="Read")
         elif command == "room": room(run, *args)
         elif command == "join": join(run, *args)

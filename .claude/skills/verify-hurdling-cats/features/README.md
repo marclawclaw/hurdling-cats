@@ -69,6 +69,7 @@ Leave out how it is built. Never weaken a journey to make it pass: a journey tha
 - [Freenet](./freenet.md): adding the account, another node, making a River room, inviting with a link, talking, taking an invitation, after a restart.
 - [Ratspeak](./ratspeak.md): making an address, a server, writing first, a reaction, somebody who is away, unread, after a restart.
 - [Signal](./signal.md): linking with the QR code, reading, answering, a group, writing on the phone, after a restart, unlinking.
+- [Older messages in Signal](./signal-history.md): the phone sends its chats when it links the app, what comes of them, a damaged archive, a phone that declines.
 - [Matrix groups](./matrix-groups.md): making a group, an invite that fails, inviting later, talking.
 - [Running a group](./manage-group.md): renaming it, who can invite, admins, removing somebody, leaving it, being removed.
 - [Invitation links](./invite-link.md): getting a link to a group, copying it, another one, a new chat from a pasted one that is refused.

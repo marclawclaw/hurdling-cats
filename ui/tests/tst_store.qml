@@ -329,6 +329,19 @@ TestCase {
         compare(marks("mark_unread"), [{ type: "mark_unread", on: false }])
     }
 
+    function test_a_chat_marked_unread_without_a_number_opens_at_its_first_new_message() {
+        bridge.fill("x", 150)
+        bridge.readTo = { x: "x20" }
+        bridge.chatList[0].conversation.marked_unread = true
+        bridge.event("conversations_changed")
+        store.open(place(0))
+        compare(store.main.newFrom, "x21")
+        bridge.readTo = { x: "x149" }
+        store.open(null)
+        store.open(place(0))
+        compare(store.main.newFrom, "", "marked by the person, with nothing new in it")
+    }
+
     function test_a_mark_set_elsewhere_is_read_away_when_seen() {
         bridge.fill("x", 3)
         store.open(place(0))
