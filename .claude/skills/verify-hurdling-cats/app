@@ -76,6 +76,7 @@
   app peer joined <group>       until the peer is in that group: about two minutes
   app peer out <group>          until the peer is no longer in that group: about two minutes
   app peer restart              the peer's Logos Chat stops and starts again
+  app peer kill, app peer load  it ends at once, as when the power goes, and starts again later
   app peer reply <text> <answer>  with PEER=phi: the peer answers this message of ours
   app peer answered <text> <answer>  until the peer has our answer, as an answer to this message
   app peer reacted <text> <emoji>  until the peer sees this reaction of ours on it, or none if given as '!emoji'
@@ -114,6 +115,8 @@
   app crash mock|matrix|hub     its process ends at once. Whoever needs it next starts it again
   app restart                   quit Basecamp with Ctrl+Q and start it again on the same profile
   app quit, app open            the two halves of it, for what happens in between
+  app kill                      end Basecamp and its modules at once, as when the power goes. `app open` starts it again
+  app open <module>             the same, but this module, such as phi_chat_module, hangs as it starts, until `app thaw`
   app unreadable <text>         no file that the app wrote has this text in it: its profile, its home, its log
   app follow <feature>          run every `app ...` in features/<feature>.md in order, until one fails
   app stop                      end everything this run started. The evidence stays
@@ -125,7 +128,7 @@ as on screen.
 {server} in any argument is the test homeserver's address, {peer} the peer's in Logos Chat or Ratspeak, {node} the
 peer's Freenet or Ratspeak node's. RUN=<name> names the run ("main" if not given): runs with different names don't touch each other.
 """
-import base64, concurrent.futures, datetime, json, os, random, re, secrets, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, time, urllib.parse, urllib.request
+import base64, concurrent.futures, contextlib, datetime, json, os, random, re, secrets, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -429,11 +432,21 @@ def source():
     return commit + (" with changes " + hashlib.sha256(diff).hexdigest()[:10] if diff else "")
 
 
-def basecamp(run):
+def hang(run, module):
+    """Stop it as soon as its library is there, so before it has answered anything."""
+    def there():
+        return next((pid for pid, _ in ours(run, f"logos_host.*--name {module} ") if f"{module}_plugin" in Path(f"/proc/{pid}/maps").read_text()), None)
+    os.kill(until(f"{module} doesn't start", there, 120), signal.SIGSTOP)
+
+
+def basecamp(run, hung=""):
     if "net" in run:
         network_config(run, "app", hiding(run))
     spawn(run, "basecamp", [exe("LogosBasecamp"), "--user-dir", f"{run['root']}/profile"],
           QML_INSPECTOR_PORT=str(run["port"]), QT_QPA_PLATFORM="wayland", LOGOS_NO_SCHEME_REGISTER="1")
+    if hung:
+        # It is loaded when Hurdling Cats is opened first.
+        spawn(run, "hang", [sys.executable, "-I", __file__, "hang", hung], RUN=RUN)
     until("Basecamp doesn't show Hurdling Cats; see basecamp.log", lambda: find(run, "text=φ Hurdling Cats"), 90)
 
 
@@ -1488,11 +1501,16 @@ def peer(run, what, text="", *more):
     if what == "restart":
         ctl(run, "daemon", "stop")
         peer_load(run)
+    elif what == "kill":
+        home = f"{run['root']}/peer".encode()
+        kill([p for p in ours(run) if b"HOME=" + home in Path(f"/proc/{p[0]}/environ").read_bytes().split(b"\0")])
+    elif what == "load":
+        peer_load(run)
     elif what == "say":
         ask_peer(run, "send_message", until("the peer has no chat with us", chats, 60)[-1]["convo_id"], text)
     elif what == "write":
-        ours = one(run, more[0] if more else "address")["text"]
-        chat = ask_peer(run, "create_conversation", ours)
+        address = one(run, more[0] if more else "address")["text"]
+        chat = ask_peer(run, "create_conversation", address)
         # As long as a person takes to type. What is sent before we listen in the new chat is lost.
         time.sleep(5)
         ask_peer(run, "send_message", chat, text)
@@ -1609,9 +1627,18 @@ def leave_basecamp(run):
     until("Basecamp doesn't quit", lambda: not ours(run, r"LogosBasecamp|logos_host"), 20)
 
 
+def kill(processes):
+    if not processes:
+        raise Failed("it isn't running")
+    for pid, _ in processes:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+    until("it doesn't end", lambda: not {pid for pid, _ in processes} & {pid for pid, _ in ours(load())}, 10)
+
+
 def signal_to(run, which, what):
     """To an adapter or the hub. Each has a process of its own."""
-    module = "hurdling_cats_module" if which == "hub" else f"hurdling_cats_{which}_module"
+    module = "hurdling_cats_module" if which == "hub" else which if which.endswith("_module") else f"hurdling_cats_{which}_module"
     found = ours(run, f"logos_host.*{module}")
     if not found:
         raise Failed(f"{module} isn't running")
@@ -1701,7 +1728,9 @@ def main():
             leave_basecamp(run)
             basecamp(run)
         elif command == "quit": leave_basecamp(run)
-        elif command == "open": basecamp(run)
+        elif command == "open": basecamp(run, *args)
+        elif command == "hang": hang(run, *args)
+        elif command == "kill": kill(ours(run, r"LogosBasecamp|logos_host"))
         elif command == "network": network(run, *args)
         elif command == "keyring": keyring(run, *args)
         elif command == "keys": keys(run, *args)

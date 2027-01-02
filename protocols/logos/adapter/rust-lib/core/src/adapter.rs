@@ -1626,6 +1626,10 @@ impl State {
         let state = self.connection();
         if self.accounts.is_empty() {
             // Without them, it would look as if they were gone.
+            let state = match state {
+                AccountState::Offline(why) => AccountState::Attention(why),
+                other => other,
+            };
             let waiting = |address: &String| Account {
                 id: address.clone(),
                 address: address.clone(),

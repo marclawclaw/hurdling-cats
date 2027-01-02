@@ -2141,6 +2141,9 @@ TestCase {
         bridge.event("adapters_changed")
         verify(!one("firstRun").visible)
         compare(one("emptyList").title, "No chats yet")
+        bridge.adapterList[0].accounts[0].state = { type: "attention", value: "Logos Chat is not answering" }
+        bridge.event("adapters_changed")
+        compare(one("emptyList").title, "Your chats can't be shown now")
     }
 
     function test_a_silent_hub_is_waited_for() {

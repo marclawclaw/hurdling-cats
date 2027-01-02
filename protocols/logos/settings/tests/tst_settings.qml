@@ -115,8 +115,10 @@ TestCase {
         compare(shown("waiting").title, "Logos Chat is starting…")
         verify(!shown("start"))
 
-        bridge.now(none(Object.assign({ connection: { type: "offline", value: "Logos Chat is not answering" } }, there)))
-        compare(shown("waiting").title, "Logos Chat isn't answering")
+        bridge.now(none(Object.assign({ connection: { type: "offline", value: "Logos Chat is not answering" }, error: "Logos Chat did not answer" }, there)))
+        compare(shown("waiting").title, "Logos Chat isn't working now")
+        verify(shown("waiting").message.startsWith("Logos Chat did not answer. Your account"))
+        verify(!shown("error"))
         verify(shown("waiting").message.includes("still on this computer"))
         compare(shown("start").text, "Try again")
         press("start")

@@ -946,7 +946,7 @@ fn an_account_is_shown_while_chat_module_does_not_answer() {
     let shown = || a.accounts().unwrap();
     // Not the temporary one, which ended.
     assert_eq!(shown().iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), [ME]);
-    until("said", || matches!(&shown()[0].state, AccountState::Offline(why) if why.contains("not answering")));
+    until("said", || matches!(&shown()[0].state, AccountState::Attention(why) if why.contains("not answering")));
     // Nothing can be sent, and that no chats are listed doesn't mean that there are none.
     assert_eq!((shown()[0].run.as_str(), shown()[0].new_groups), ("", Invites::None));
     assert!(a.conversations(ME).is_err());

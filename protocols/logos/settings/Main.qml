@@ -32,6 +32,7 @@ Rectangle {
     // An account is on this computer, and Logos Chat doesn't say so now: it is starting, or doesn't answer.
     readonly property bool waiting: settings !== null && !ready && settings.known && !settings.networks.after_restart
     readonly property bool starting: waiting && settings.connection.type === "connecting"
+    readonly property string trouble: settings ? clean(settings.error) : ""
     readonly property var networks: settings ? settings.networks : { private: null, joined: [], after_restart: false }
     readonly property string networkName: networks.private ? clean(networks.private.name) : "Logos' public network"
     readonly property var identities: settings ? settings.identities : []
@@ -496,17 +497,18 @@ Rectangle {
                     Layout.fillWidth: true
                     severity: LogosNotice.Error
                     message: root.unreachable ? "The Logos Chat adapter is not answering."
-                           : (!joining.visible && root.refused) || (root.settings ? root.clean(root.settings.error) : "")
-                    shown: message !== ""
+                           : (!joining.visible && root.refused) || root.trouble
+                    shown: message !== "" && !silence.shown
                 }
 
                 LogosNotice {
+                    id: silence
                     objectName: "waiting"
                     Layout.fillWidth: true
                     severity: root.starting ? LogosNotice.Info : LogosNotice.Warning
-                    shown: root.waiting
-                    title: root.starting ? "Logos Chat is starting…" : "Logos Chat isn't answering"
-                    message: "Your account and its chats are still on this computer."
+                    shown: root.waiting && !root.unreachable
+                    title: root.starting ? "Logos Chat is starting…" : "Logos Chat isn't working now"
+                    message: (root.trouble ? root.trouble.replace(/[.]?$/, ". ") : "") + "Your account and its chats are still on this computer."
                              + (root.starting ? "" : " Try again below. If that doesn't help, quit Basecamp and start it again.")
                 }
                 Note {
