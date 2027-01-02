@@ -7,7 +7,8 @@ use crate::{
     Events,
     chats::{Chat, can, preview},
     interface::{contract::*, *},
-    node::{self, Connection, ConnectionState, Me, Network},
+    node::{self, Connection, ConnectionState, Found, Me, Network},
+    servers::{self, RunBy, Server},
     wire::{Client, Failure, Kind as As, News},
 };
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub use crate::node::Discovery;
+
 pub const ACCOUNT: &str = "ratspeak";
 pub const SETTINGS_APP: &str = "hurdling_cats_ratspeak_ui";
 /// The longest name that Ratspeak announces, in bytes.
@@ -34,9 +37,12 @@ const HUB_READS: Duration = Duration::from_secs(75);
 const SOON: Duration = Duration::from_secs(1);
 /// The node says when something changes, so this is only for what it might forget to say.
 const CALM: Duration = Duration::from_secs(60);
+/// The node doesn't say when a server was found.
+const FINDS: Duration = Duration::from_secs(15);
 const LOOKS_FOR_NETWORK: Duration = Duration::from_millis(700);
 const NAMELESS: &str = "Choose your name in Ratspeak Settings.";
-const NO_CONNECTION: &str = "Add a connection in Ratspeak Settings.";
+const NO_CONNECTION: &str = "Nobody can be reached yet. Connect to a server in Ratspeak Settings.";
+const CONNECTED_ALREADY: &str = "You have this connection already.";
 
 /// The node that comes with Hurdling Cats, as the module that runs it describes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +66,10 @@ pub struct Settings {
     pub connections: Vec<Connection>,
     /// Whether others are looked for in the local network.
     pub local: bool,
+    /// The public servers that there is no connection to yet.
+    pub servers: Vec<&'static Server>,
+    pub discovery: Discovery,
+    pub found: Vec<Found>,
     /// Whether Hurdling Cats shows the chats.
     pub in_hub: bool,
 }
@@ -207,6 +217,9 @@ impl Adapter {
             address: me.map(|m| m.address).unwrap_or_default(),
             connections: world.network.connections.clone(),
             local: world.network.local,
+            servers: servers::ALL.iter().filter(|s| !world.network.has(s)).collect(),
+            discovery: world.network.discovery,
+            found: world.network.found.clone(),
             in_hub: world.hub_read.is_some_and(|at| at.elapsed() < HUB_READS),
         }
     }
@@ -224,12 +237,44 @@ impl Adapter {
     /// Connects to a server, and stays connected to it from then on.
     pub fn add_connection(&self, server: &str) -> Result<()> {
         let (host, port) = parse_server(server).map_err(invalid)?;
+        if let Some(public) = servers::at(&host, port) {
+            return self.join_server(public.id, false);
+        }
         // The node takes no brackets in names.
         let name = if host.contains(':') { format!("{host} {port}") } else { format!("{host}:{port}") };
         if self.inner.world().network.connections.iter().any(|c| c.name == name) {
-            return Err(invalid("You have this connection already."));
+            return Err(invalid(CONNECTED_ALREADY));
         }
         self.inner.change_network(|node| node::add_connection(node, &name, &host, port))
+    }
+
+    /// Connects to one of `servers::ALL`. `accept_limits` says that the person has seen its limits, if it has any.
+    pub fn join_server(&self, id: &str, accept_limits: bool) -> Result<()> {
+        let server = servers::ALL.iter().find(|s| s.id == id).ok_or_else(|| not_found("server"))?;
+        if self.inner.world().network.has(server) {
+            return Err(invalid(CONNECTED_ALREADY));
+        }
+        // The node would replace it. Whoever announces a server can give it any name.
+        if self.inner.world().network.connections.iter().any(|c| c.name == server.name) {
+            return Err(invalid(format!("You have another connection called {}. Remove it first.", server.name)));
+        }
+        if !server.limits.is_empty() && !accept_limits {
+            return Err(invalid(format!("{} has limits that you should know first. Choose it in the list of servers.", server.name)));
+        }
+        self.inner.change_network(|node| match server.runs_it {
+            RunBy::Ratspeak => node::join_ratspeaks(node, id, accept_limits),
+            RunBy::Community => node::add_connection(node, server.name, server.host, server.port),
+        })
+    }
+
+    /// Whether to look for servers that others announce, and to connect to some.
+    pub fn discover(&self, how: Discovery) -> Result<()> {
+        self.inner.change_network(|node| node::discover(node, how))
+    }
+
+    /// Connects to a server that was found, and stays connected to it from then on.
+    pub fn join_found(&self, id: &str) -> Result<()> {
+        self.inner.change_network(|node| node::join_found(node, id))
     }
 
     pub fn remove_connection(&self, name: &str) -> Result<()> {
@@ -310,7 +355,7 @@ impl Inner {
             Link::Nameless(_) if world.wanted.is_some() || world.making => AccountState::Connecting,
             Link::Nameless(_) => AccountState::Attention(NAMELESS.into()),
             Link::Ready(_) => {
-                let Network { connected, connections, local } = &world.network;
+                let Network { connected, connections, local, .. } = &world.network;
                 match connections.as_slice() {
                     _ if *connected => AccountState::Online,
                     [] if *local => AccountState::Offline("There is no local network, and no other connection.".into()),
@@ -357,16 +402,18 @@ impl Inner {
         if node.subscribe().is_err() || self.enter(node).is_err() {
             return;
         }
+        let mut looked = Instant::now();
         loop {
-            let nameless = {
+            let (nameless, look) = {
                 let world = self.world();
                 if world.closing {
                     return;
                 }
-                !matches!(world.link, Link::Ready(_))
+                let look = if world.network.discovery == Discovery::Off { CALM } else { FINDS };
+                (!matches!(world.link, Link::Ready(_)), look)
             };
             let mut stale = Stale::default();
-            match news.recv_timeout(if nameless { SOON } else { CALM }) {
+            match news.recv_timeout(if nameless { SOON } else { look.saturating_sub(looked.elapsed()) }) {
                 Ok(first) => {
                     let mut next = Some(first);
                     while let Some(one) = next {
@@ -376,7 +423,10 @@ impl Inner {
                         next = news.try_recv().ok();
                     }
                 }
-                Err(RecvTimeoutError::Timeout) => (stale.everything, stale.list, stale.network) = (nameless, true, true),
+                Err(RecvTimeoutError::Timeout) => {
+                    looked = Instant::now();
+                    (stale.everything, stale.list, stale.network) = (nameless, true, true);
+                }
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             // A reading that failed is made up for by the next one, and the last word on a broken connection is `Gone`.
@@ -472,18 +522,29 @@ impl Inner {
         given
     }
 
+    /// Asks what the messenger may not. A connection of its own, and only for this.
+    fn as_network_app<T>(&self, asks: impl FnOnce(&Client) -> Result<T>) -> Result<T> {
+        let socket = self.world().own.socket.clone().ok_or_else(|| node::error(Failure::Lost))?;
+        let (node, _) = Client::connect(&socket, As::NetworkApp).map_err(node::error)?;
+        asks(&node)
+    }
+
     fn change_network(&self, change: impl FnOnce(&Client) -> Result<()>) -> Result<()> {
         let ready = self.node()?;
-        let socket = self.world().own.socket.clone().ok_or_else(|| node::error(Failure::Lost))?;
-        // Only for this: the messenger may not.
-        let (other, _) = Client::connect(&socket, As::NetworkApp).map_err(node::error)?;
-        change(&other)?;
+        self.as_network_app(change)?;
         self.read_network(&ready)
     }
 
     fn read_network(&self, node: &Client) -> Result<()> {
         let _reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = node::network(node)?;
+        let mut now = node::network(node)?;
+        if now.discovery != Discovery::Off {
+            // The rest counts without it, and the chats above all.
+            now.found = self.as_network_app(node::found).unwrap_or_else(|_| {
+                eprintln!("hurdling_cats_ratspeak: the node doesn't list the servers it found");
+                self.world().network.found.clone()
+            });
+        }
         self.update(|world| world.network = now);
         Ok(())
     }

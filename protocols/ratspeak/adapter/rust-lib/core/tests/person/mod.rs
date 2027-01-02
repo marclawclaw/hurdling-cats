@@ -46,13 +46,23 @@ impl std::ops::Deref for Person {
     }
 }
 
-pub fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+pub fn wait_for<T>(what: &str, look: impl FnMut() -> Option<T>) -> T {
+    wait(Duration::from_secs(60), what, look)
+}
+
+/// For what a node does once a minute, and we look at once a minute.
+#[allow(dead_code)]
+pub fn wait_for_minutes<T>(what: &str, look: impl FnMut() -> Option<T>) -> T {
+    wait(Duration::from_secs(180), what, look)
+}
+
+fn wait<T>(most: Duration, what: &str, mut look: impl FnMut() -> Option<T>) -> T {
     let start = Instant::now();
     loop {
         if let Some(t) = look() {
             return t;
         }
-        assert!(start.elapsed() < Duration::from_secs(60), "still waiting: {what}");
+        assert!(start.elapsed() < most, "still waiting: {what}");
         std::thread::sleep(Duration::from_millis(20));
     }
 }

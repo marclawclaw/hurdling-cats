@@ -3,7 +3,7 @@
 mod own_node;
 
 use hurdling_cats_interface::contract::{self, argument, Code, Error, Provider, Result};
-use hurdling_cats_ratspeak::{adapter::Adapter, Events};
+use hurdling_cats_ratspeak::{adapter::Adapter, adapter::Discovery, Events};
 use logos_rust_sdk::{current_caller, LogosCaller, Shutdown};
 use serde::Serialize;
 use std::{path::Path, sync::Arc};
@@ -140,12 +140,24 @@ impl HurdlingCatsRatspeakModule for Ratspeak {
         self.answer(SETTINGS, |a| a.add_connection(&server))
     }
 
+    fn join_server(&self, id: String, accept_limits: bool) -> String {
+        self.answer(SETTINGS, |a| a.join_server(&id, accept_limits))
+    }
+
     fn remove_connection(&self, name: String) -> String {
         self.answer(SETTINGS, |a| a.remove_connection(&name))
     }
 
     fn use_local_network(&self, on: bool) -> String {
         self.answer(SETTINGS, |a| a.use_local_network(on))
+    }
+
+    fn discover(&self, how: String) -> String {
+        self.answer(SETTINGS, |a| a.discover(Discovery::named(&how)?))
+    }
+
+    fn join_found(&self, id: String) -> String {
+        self.answer(SETTINGS, |a| a.join_found(&id))
     }
 }
 

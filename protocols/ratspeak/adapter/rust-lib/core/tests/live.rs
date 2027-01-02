@@ -5,10 +5,10 @@
 mod person;
 
 use hurdling_cats_ratspeak::{
-    adapter::ACCOUNT,
+    adapter::{ACCOUNT, Discovery},
     interface::{conformance, contract::*, *},
 };
-use person::{Person, wait_for};
+use person::{Person, wait_for, wait_for_minutes};
 use serde_json::{Value, json};
 use std::{
     fs::File,
@@ -19,6 +19,12 @@ use std::{
 
 fn program(name: &str) -> Command {
     Command::new(std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set: run experiments/ratspeak/live.sh")))
+}
+
+const ALONE: &str = "Nobody can be reached yet. Connect to a server in Ratspeak Settings.";
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 struct Daemon {
@@ -76,12 +82,22 @@ impl Daemon {
 
     /// Gives the person at `ratspeakctl` a name, and lets others connect to their node. Answers their address and the port.
     fn person(&self, name: &str) -> (String, u16) {
+        let address = self.named(name);
+        (address, self.takes_connections("here", json!({})))
+    }
+
+    fn named(&self, name: &str) -> String {
         let made = self.ask("api_setup_create", json!({ "displayName": name }));
         self.ask("api_setup_restart", json!({}));
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let server = json!({ "args": { "name": "here", "listen_ip": "127.0.0.1", "listen_port": port } });
+        made["lxmf_hash"].as_str().unwrap().into()
+    }
+
+    fn takes_connections(&self, name: &str, more: Value) -> u16 {
+        let port = free_port();
+        let mut server = json!({ "args": { "name": name, "listen_ip": "0.0.0.0", "listen_port": port } });
+        server["args"].as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         wait_for("the node to take connections", || self.try_ask("add_tcp_server", server.clone()).ok());
-        (made["lxmf_hash"].as_str().unwrap().into(), port)
+        port
     }
 
     fn say(&self, to: &str, text: &str) {
@@ -119,7 +135,7 @@ fn two_people_chat() {
     let mut alice = Person::new(&hers.socket());
     alice.becomes(AccountState::Attention("Choose your name in Ratspeak Settings.".into()));
     alice.set_name("Alice").unwrap();
-    alice.becomes(AccountState::Attention("Add a connection in Ratspeak Settings.".into()));
+    alice.becomes(AccountState::Attention(ALONE.into()));
     // Here is no network but loopback, so the node can't do it.
     assert_eq!(alice.use_local_network(true).unwrap_err().code, Code::Failed);
     assert!(!alice.settings().local);
@@ -216,4 +232,82 @@ fn two_people_chat() {
     theirs.say(&me, "are you there?");
     alice.sees(&pia, "are you there?");
     assert_eq!(alice.messages(&pia).len(), 1, "what was deleted stays deleted");
+}
+
+/// An address that a node agrees to announce, which loopback's own is not. `live.sh` gives it to the test's own network.
+const ANNOUNCED: &str = "10.9.9.9";
+
+#[test]
+#[ignore = "needs two real nodes: run experiments/ratspeak/live.sh"]
+fn servers_are_chosen_and_found() {
+    let (hers, theirs) = (Daemon::new(), Daemon::new());
+    let (pia, port) = theirs.person("Pia");
+    let announced = theirs.takes_connections("Cat cafe", json!({ "discoverable": true, "reachable_on": ANNOUNCED }));
+
+    let alice = Person::new(&hers.socket());
+    alice.set_name("Alice").unwrap();
+    alice.becomes(AccountState::Attention(ALONE.into()));
+    assert!(alice.settings().connections.is_empty(), "nothing is joined before it is chosen");
+
+    // The node knows every server of our list at the address we have, or it would stay on offer. None can be reached here.
+    for server in alice.settings().servers {
+        alice.join_server(server.id, true).unwrap();
+        assert!(alice.settings().servers.iter().all(|s| s.id != server.id), "the node doesn't know {}", server.name);
+    }
+    alice.becomes(AccountState::Offline("None of the servers can be reached.".into()));
+    for connection in alice.settings().connections {
+        alice.remove_connection(&connection.name).unwrap();
+    }
+    assert_eq!(alice.settings().servers.len(), 10);
+
+    // The first connection leads to a server that Pia announces, and that one alone is enough to chat.
+    let first = format!("127.0.0.1:{port}");
+    alice.add_connection(&first).unwrap();
+    alice.becomes(AccountState::Online);
+    alice.discover(Discovery::List).unwrap();
+    alice.becomes(AccountState::Online);
+    let found = wait_for_minutes("the announced server", || alice.settings().found.first().cloned());
+    assert_eq!((found.address, found.joined), (format!("{ANNOUNCED}:{announced}"), false));
+    alice.join_found(&found.id).unwrap();
+    alice.remove_connection(&first).unwrap();
+    alice.becomes(AccountState::Online);
+    assert_eq!((alice.settings().connections.len(), alice.settings().found.len()), (1, 0));
+    alice.open_chat(ACCOUNT, &pia).unwrap();
+    let key = alice.say(&pia, "through the cafe");
+    alice.sent(&pia, &key, Sent::Delivered);
+
+    // Off again, and nothing is listed.
+    alice.discover(Discovery::Off).unwrap();
+    assert!(alice.settings().discovery == Discovery::Off && alice.settings().found.is_empty());
+    alice.becomes(AccountState::Online);
+}
+
+#[test]
+#[ignore = "needs two real nodes: run experiments/ratspeak/live.sh"]
+fn found_servers_are_joined_when_asked() {
+    let (hers, theirs) = (Daemon::new(), Daemon::new());
+    let (pia, port) = theirs.person("Pia");
+    // The node joins only servers of one kind, and only those that pass on what others send.
+    theirs.ask("set_transport_mode", json!({ "args": { "mode": "on" } }));
+    let announced = free_port();
+    let relay =
+        json!({ "name": "Relay", "listen_ip": "0.0.0.0", "listen_port": announced, "discoverable": true, "reachable_on": ANNOUNCED });
+    theirs.ask("add_backbone_server", json!({ "args": relay }));
+
+    let alice = Person::new(&hers.socket());
+    alice.set_name("Alice").unwrap();
+    alice.becomes(AccountState::Attention(ALONE.into()));
+    let first = format!("127.0.0.1:{port}");
+    alice.add_connection(&first).unwrap();
+    alice.discover(Discovery::Join).unwrap();
+    let joined = wait_for_minutes("a server to be joined", || alice.settings().found.iter().find(|f| f.joined).cloned());
+    assert_eq!(joined.address, format!("{ANNOUNCED}:{announced}"));
+    alice.remove_connection(&first).unwrap();
+    alice.becomes(AccountState::Online);
+    alice.open_chat(ACCOUNT, &pia).unwrap();
+    let key = alice.say(&pia, "through the relay");
+    alice.sent(&pia, &key, Sent::Delivered);
+
+    alice.discover(Discovery::Off).unwrap();
+    alice.becomes(AccountState::Attention(ALONE.into()));
 }
