@@ -418,7 +418,9 @@ fn nothing_secret_is_readable_on_disk() {
     let at = dir("disk-bob");
     let marker: serde_json::Value = serde_json::from_slice(&std::fs::read(at.join("account.json")).unwrap()).unwrap();
     let id = marker["id"].as_str().unwrap();
-    let key = tokio::runtime::Runtime::new().unwrap().block_on(secrets::load(&at.join(id), id, settings.key_in.unwrap())).unwrap();
+    let note = (at.join("unused"), vec![]);
+    let (key, _) =
+        tokio::runtime::Runtime::new().unwrap().block_on(secrets::load(&at.join(id), id, settings.key_in.unwrap(), note)).unwrap();
     let saved: serde_json::Value = secrets::unseal(&at.join(id).join("session"), &key).unwrap();
     let token = saved["session"]["password"]["access_token"].as_str().unwrap();
     // That the search finds what is there.

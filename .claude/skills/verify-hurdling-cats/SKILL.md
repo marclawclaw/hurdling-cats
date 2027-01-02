@@ -89,7 +89,7 @@ Evidence is never deleted by the script. Old runs, and `builds/` beside them, ca
 
 ## What this doesn't cover
 
-- The person's own desktop, screen scaling, graphics card or keyring: a run has a software-drawn display of 1280 by 800 and no keyring.
+- The person's own desktop, screen scaling, graphics card or keyring: a run has a software-drawn display of 1280 by 800, and no keyring until `app keyring` gives it one of its own.
 - How long things take. The machine draws everything itself.
 - Rare orders of events. For those there are the skills `verify-sending-once` and `verify-read-by-person`.
 

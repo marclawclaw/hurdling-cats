@@ -46,6 +46,6 @@ Preconditions:
 - `app freeze` stops the adapter's process as a computer does that is out of memory. It ends when Basecamp quits, which takes the adapter along. What the adapter hadn't read by then never went out, so Bob gets "Meet at the station" from "Send again" alone.
 - A homeserver that can't be reached is another thing: Matrix takes the message and keeps it itself, and the chat app has nothing to keep.
 - Drafts are written down every half a second and as Basecamp quits. If it crashes, the last half a second is lost.
-- A run has no keyring, so Settings say "without real encryption" and the key lies beside the file. With a keyring is only in the tests of the hub, with one made for them.
+- A run has no keyring, so Settings say "without real encryption" and the key lies beside the file. With one: [keyring](keyring.md).
 - Not driven: replies in threads, a chat that was left, signing out, a locked keyring, a full disk. `ui/tests/tst_store.qml` and `hub/rust-lib/core/tests/kept.rs` have them.
 - `app unreadable` doesn't look at the homeserver, which does have what was sent.

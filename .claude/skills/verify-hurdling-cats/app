@@ -101,6 +101,9 @@
                                 The app's node hears of it after a minute or so
   app peer away, app peer back  with Ratspeak: the peer's node stops, and starts again
   app connect mock|matrix|logos|freenet|ratspeak|signal  add this account by the shortest way through the UI, as a precondition
+  app keyring [unnamed]         from the next `app restart` on, there is a system keyring: GNOME's, open. An unnamed one is
+                                there but isn't the default one, as KWallet says until the person chooses one
+  app keys <n>                  so many of the keys that encrypt the app's files lie in a file beside them
   app freeze mock|matrix|hub    its adapter, or the hub, hangs: it is there, and answers nothing, until `app thaw`
                                 or `app restart`
   app thaw mock|matrix|hub      it goes on, with all that it was asked meanwhile
@@ -152,7 +155,7 @@ TOOLS = {"sway": "sway-unwrapped", "wtype": "wtype", "grim": "grim", "wf-recorde
          "ffmpeg": "ffmpeg-headless^bin", "tuwunel": "matrix-tuwunel", "emoji": "noto-fonts-color-emoji",
          "symbols": "unifont^out",
          "pipewire": "pipewire^out", "wireplumber": "wireplumber^out", "espeak-ng": "espeak-ng^out",
-         "mako": "mako", "dbus": "dbus^out"}
+         "mako": "mako", "dbus": "dbus^out", "gnome-keyring": "gnome-keyring"}
 
 
 class Failed(Exception):
@@ -193,14 +196,14 @@ def exe(name):
 
 
 def environment(run):
-    """Nothing of the person's session gets in: no home, no display, no session bus (so no keyring)."""
+    """Nothing of the person's session gets in: no home, no display, no session bus, no keyring."""
     root = run["root"]
     keep = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "LC_ALL", "TERM", "USER", "LOGNAME", "NIX_SSL_CERT_FILE")}
     if "signal" in run:
         keep["HC_SIGNAL_TEST_SERVER"] = f"{root}/signal/server.json"
     return keep | {
         "HC_VERIFY_RUN": run["id"], "HOME": f"{root}/home", "TMPDIR": f"{root}/tmp", "XDG_RUNTIME_DIR": f"{root}/x",
-        "DBUS_SESSION_BUS_ADDRESS": f"unix:path={root}/{'bus' if run.get('notify') else 'no-bus'}",
+        "DBUS_SESSION_BUS_ADDRESS": f"unix:path={root}/{'bus' if run.get('bus') else 'no-bus'}",
         "WAYLAND_DISPLAY": run.get("display", ""), "SWAYSOCK": f"{root}/x/sway",
     } | run.get("network", {})
 
@@ -500,15 +503,51 @@ def start(what=""):
     print(f"Ready: {run['source']}\nEvidence: {evidence}")
 
 
-def desktop_start(run):
-    """A session bus that starts nothing by itself, so no keyring, and a program that shows notifications."""
-    run["notify"] = True
+def bus_start(run):
+    """A session bus that starts nothing by itself."""
+    if run.get("bus"):
+        return
+    run["bus"] = True
     save(run)
     conf = Path(run["root"], "bus.conf")
     conf.write_text(f"""<busconfig><type>session</type><listen>unix:path={run['root']}/bus</listen><auth>EXTERNAL</auth>
 <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>""")
     spawn(run, "bus", [str(BUILDS / "dbus/bin/dbus-daemon"), "--nofork", f"--config-file={conf}"])
     until("no session bus; see bus.log", lambda: Path(run["root"], "bus").exists(), 10)
+
+
+def keyring(run, kind=""):
+    """GNOME's, open. An unnamed one is there but isn't the default: KWallet says so until the person chooses one."""
+    if kind not in ("", "unnamed") or "keyring" in run["pids"]:
+        raise Failed("app keyring [unnamed], once in a run")
+    bus_start(run)
+    daemon = [str(BUILDS / "gnome-keyring/bin/gnome-keyring-daemon"), "--foreground", "--components=secrets"]
+    if kind:
+        kept = Path(run["root"], "home/.local/share/keyrings")
+        kept.mkdir(parents=True, mode=0o700)
+        (kept / "work.keyring").write_text("[keyring]\ndisplay-name=Work\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n")
+        spawn(run, "keyring", daemon)
+        ask, there = ["org.freedesktop.DBus.Properties.Get", "string:org.freedesktop.Secret.Service", "string:Collections"], "/collection/work"
+    else:
+        password = Path(run["root"], "tmp/keyring")
+        password.write_text("pw")
+        spawn(run, "keyring", ["bash", "-c", 'exec "$@" <"$0"', str(password), *daemon, "--unlock"])
+        ask, there = ["org.freedesktop.Secret.Service.ReadAlias", "string:default"], "/collection/"
+    send = [str(BUILDS / "dbus/bin/dbus-send"), "--session", "--print-reply", "--dest=org.freedesktop.secrets", "/org/freedesktop/secrets"]
+    until("no keyring; see keyring.log", lambda: there in subprocess.run([*send, *ask], env=environment(run), capture_output=True, text=True).stdout, 10)
+
+
+def keys(run, count):
+    found = [str(k.relative_to(run["root"])) for k in Path(run["root"], "profile").rglob("*key") if k.is_file() and k.stat().st_size == 32]
+    log(run, "keys in files: " + (", ".join(found) or "none"))
+    if len(found) != int(count):
+        raise Failed(f"{len(found)} keys in files: {', '.join(found)}")
+
+
+def desktop_start(run):
+    """A session bus, and a program that shows notifications."""
+    run["notify"] = True
+    bus_start(run)
     spawn(run, "icon", [str(BUILDS / "dbus/bin/dbus-monitor"), "--session", "type=signal,interface=com.canonical.Unity.LauncherEntry"])
     spawn(run, "mako", [exe("mako"), "--default-timeout", "0"])
     until("nothing shows notifications; see mako.log", lambda: popups(run) is not None, 10)
@@ -1664,6 +1703,8 @@ def main():
         elif command == "quit": leave_basecamp(run)
         elif command == "open": basecamp(run)
         elif command == "network": network(run, *args)
+        elif command == "keyring": keyring(run, *args)
+        elif command == "keys": keys(run, *args)
         elif command == "popup": result = popup(run, *args) or ""
         elif command == "icon": icon(run, *args)
         elif command == "hide": swaymsg(run, '[app_id="logos-basecamp"] kill')

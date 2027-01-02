@@ -176,6 +176,23 @@ fn the_systems_own_keyring_is_used_if_there_is_one() {
 }
 
 #[test]
+fn a_key_in_a_file_moves_to_the_keyring_once_there_is_one() {
+    let (dir, keyring) = (Dir::new(), TestKeyring::default());
+    keyring.set(Mood::Absent);
+    let hub = dir.start(&keyring);
+    assert_eq!(text(&hub), "");
+    hub.set_kept(TEXT.into()).unwrap();
+    drop(hub);
+    // One that is locked leaves everything as it was.
+    for (mood, key_in) in [(Mood::Locked, KeyIn::File), (Mood::Unlocked, KeyIn::Keyring), (Mood::Unlocked, KeyIn::Keyring)] {
+        keyring.set(mood);
+        let back = kept(&dir.start(&keyring)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((back.text.as_str(), back.key_in), (TEXT, key_in));
+        assert_eq!(dir.0.join("kept.key").exists(), key_in == KeyIn::File);
+    }
+}
+
+#[test]
 fn the_same_text_is_never_the_same_on_disk() {
     let (dir, keyring) = (Dir::new(), TestKeyring::default());
     let hub = dir.start(&keyring);

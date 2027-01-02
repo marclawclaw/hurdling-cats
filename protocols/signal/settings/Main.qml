@@ -182,9 +182,12 @@ Rectangle {
                     severity: LogosNotice.Warning
                     shown: root.settings !== null && root.settings.key_in === "file"
                     title: "This account is barely protected on this computer"
-                    message: "There is no system keyring here, so the key that encrypts your keys and messages lies in a "
-                             + "file beside them. Any program you run, and anyone who gets hold of your files or a backup, "
-                             + "can read your messages and use your account."
+                    message: "No system keyring can be reached, so the key that encrypts your keys and messages lies in a file "
+                             + "beside them. Any program you run, and anyone who gets hold of your files or a backup, "
+                             + "can read your messages and use your account.\n\n"
+                             + "Hurdling Cats uses GNOME Keyring or KWallet where it can. In a container, such as podman's, it "
+                             + "needs a way to them: see \"Keyring\" in the README. Then open Basecamp again, and the key "
+                             + "moves there by itself."
                 }
             }
 

@@ -120,4 +120,15 @@ EOF
 export FONTCONFIG_FILE=$profile/fonts.conf
 
 echo "Profile: $profile, build: $now"
+# Whether it answers, and not what it has. An address that leads nowhere may take long to fail.
+nix_build "$nixpkgs#dbus^out" dbus
+if timeout 5 "$out/dbus/bin/dbus-send" --session --print-reply --dest=org.freedesktop.secrets /org/freedesktop/secrets \
+  org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1; then
+  echo "Keyring: found. The keys that encrypt your logins and messages are in it, or move there now."
+else
+  cat >&2 <<EOF
+Keyring: NOT FOUND. Your logins and messages are barely protected on disk: the keys lie in files beside them.
+  If your desktop has a keyring and this is a container, give it a way there: see "Keyring" in $home#keyring
+EOF
+fi
 LOGOS_NO_SCHEME_REGISTER=1 exec "$basecamp" --user-dir "$profile"
