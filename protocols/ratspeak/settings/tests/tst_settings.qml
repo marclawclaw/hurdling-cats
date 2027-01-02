@@ -181,6 +181,7 @@ TestCase {
         verify(!shown("find").checked)
         bridge.now(some({ discovery: "list" }))
         verify(shown("find").checked && !shown("join").checked && shown("foundNone"))
+        verify(shown("foundNone").text.startsWith("No other servers found so far"))
         bridge.now(some({ discovery: "list", found: [{ id: "c", name: "<b>Cat</b>\u202e cafe", address: "cafe.example.org:4242", joined: false },
                                                      { id: "d", name: "Dog", address: "dog.example.org:1", joined: true }] }))
         verify(!shown("foundNone"))

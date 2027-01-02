@@ -484,7 +484,7 @@ Rectangle {
                 Note {
                     objectName: "foundNone"
                     visible: root.open && root.settings.discovery !== "off" && root.settings.found.length === 0
-                    text: "None found so far. You can leave this page; looking goes on."
+                    text: "No other servers found so far. You can leave this page; looking goes on."
                 }
 
                 Note {
