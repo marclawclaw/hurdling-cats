@@ -2,15 +2,18 @@
 //! Signal's apps send.
 
 use base64::{Engine as _, prelude::BASE64_STANDARD as BASE64};
-use futures_util::StreamExt as _;
+use futures_util::{StreamExt as _, io::Cursor};
 use hurdling_cats_signal::{
     Events,
     adapter::Adapter,
     chats::now_ms,
+    history::History,
     interface::{Reaction as Reaction_, conformance, contract::*, *},
-    network::{Arriving, Line, Live, Network, Trouble},
+    network::{Arriving, Line, Live, Network, Offer, Trouble},
     translate::{Timer, chat_id},
 };
+use libsignal_account_keys::BackupKey;
+use libsignal_message_backup::{export, key::MessageBackupKey, proto::backup as old};
 use presage::{
     libsignal_service::{
         content::{ContentBody, Metadata, sync_message},
@@ -24,13 +27,16 @@ use presage::{
         messages::Received,
     },
     proto::{
-        AttachmentPointer, BodyRange, DataMessage, EditMessage, GroupContextV2, ReceiptMessage, SyncMessage,
+        AddressableMessage, AttachmentPointer, BodyRange, ConversationIdentifier, DataMessage, EditMessage, GroupContextV2, ReceiptMessage,
+        SyncMessage, addressable_message,
         body_range::AssociatedValue,
+        conversation_identifier,
         data_message::{AdminDelete, Delete, Quote, Reaction},
     },
     store::{ContentsStore as _, StateStore as _, Thread},
 };
 use presage_store_sqlite::{OnNewIdentity, SqliteConnectOptions, SqliteStore};
+use protobuf::{Message as _, MessageField};
 use std::{
     collections::{HashMap, VecDeque},
     fs,
@@ -50,6 +56,8 @@ const BOB: Uuid = Uuid::from_u128(0xbbbb);
 const EVE: Uuid = Uuid::from_u128(0xeeee);
 const GROUP: [u8; 32] = [7; 32];
 const LEFT: [u8; 32] = [8; 32];
+/// Of the archive that the phone makes of its chats.
+const ARCHIVE: [u8; 32] = *b"the key of the archive of chats!";
 const URL: &str = "sgnl://linkdevice?uuid=AAAAAAAAAAAAAAAAAAAAAA&pub_key=BTestTestTestTestTestTestTestTestTestTestTest";
 
 fn sid(person: Uuid) -> ServiceId {
@@ -89,6 +97,9 @@ struct Server {
     refuse_uploading: Mutex<Option<Trouble>>,
     /// Connecting has presage write to its store while messages arrive, as it does with new keys.
     writes_keys: Mutex<bool>,
+    /// The person chose to send the chats to new devices, and what the phone does about it, one after the other.
+    sends_history: Mutex<bool>,
+    history: Mutex<VecDeque<Result<Offer, Trouble>>>,
 }
 
 impl Server {
@@ -223,6 +234,15 @@ impl Line for FakeLine {
         }
         let Some(AttachmentIdentifier::CdnKey(name)) = &picture.attachment_identifier else { panic!("{picture:?}") };
         self.0.files.lock().unwrap().get(name).cloned().ok_or(Trouble::Other("the picture is no longer there.".into()))
+    }
+
+    fn history_key(&self) -> Option<[u8; 32]> {
+        self.0.sends_history.lock().unwrap().then_some(ARCHIVE)
+    }
+
+    async fn history(&self) -> Result<Offer, Trouble> {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        self.0.history.lock().unwrap().pop_front().unwrap_or(Ok(Offer::Later))
     }
 
     async fn upload(&self, described: &AttachmentPointer, file: Vec<u8>) -> Result<AttachmentPointer, Trouble> {
@@ -370,6 +390,32 @@ impl World {
     fn link(&self) {
         self.a().link_device(" Hurdling Cats ").unwrap();
         until("linked", || self.online() && (*self.server.phone_off.lock().unwrap() || !self.a().settings().account.unwrap().waiting));
+    }
+
+    /// Linked with a phone that is to send its chats. Anything it says about that is still to come.
+    fn expecting() -> Self {
+        let w = Self::new();
+        *w.server.sends_history.lock().unwrap() = true;
+        w.link();
+        assert_eq!(w.history(), History::Coming);
+        w
+    }
+
+    fn phone_says(&self, offer: Result<Offer, Trouble>) {
+        self.server.history.lock().unwrap().push_back(offer);
+    }
+
+    fn phone_sends(&self, frames: Vec<old::Frame>) {
+        self.phone_says(Ok(Offer::Here(archive(ARCHIVE, frames))));
+    }
+
+    fn history(&self) -> History {
+        self.a().settings().account.unwrap().history.unwrap()
+    }
+
+    fn here(&self) {
+        until("the phone's chats", || self.history() != History::Coming);
+        assert_eq!(self.history(), History::Here);
     }
 
     fn online(&self) -> bool {
@@ -1486,6 +1532,446 @@ fn unlinking() {
     w.a().unlink(true).unwrap();
     until("gone", || w.a().settings().account.is_none() && w.a().settings().busy.is_none());
     assert!(w.dir.files().is_empty());
+}
+
+// The archive of old chats, as the phone makes it.
+
+/// Encrypted as Signal's apps do it.
+fn archive(key: [u8; 32], frames: Vec<old::Frame>) -> Vec<u8> {
+    let info = old::BackupInfo { version: 1, backupTimeMs: now_ms(), ..Default::default() };
+    let mut plain = info.write_length_delimited_to_bytes().unwrap();
+    frames.iter().for_each(|f| plain.extend(f.write_length_delimited_to_bytes().unwrap()));
+    let key: BackupKey = BackupKey(key);
+    let key = MessageBackupKey::derive(&key, &key.derive_backup_id(&ME.into()), None);
+    let mut file = export::gzip_compress(Cursor::new(plain));
+    export::pad_gzipped_bucketed(&mut file);
+    export::aes_cbc_encrypt(&key.aes_key, &[3; 16], &mut file);
+    let mac = export::hmac_checksum(&key.hmac_key, &[3; 16], &file);
+    [&[3; 16][..], &file, &mac].concat()
+}
+
+fn frame(item: old::frame::Item) -> old::Frame {
+    old::Frame { item: Some(item), ..Default::default() }
+}
+
+const STRANGER: Uuid = Uuid::from_u128(0x5555);
+/// The numbers of chats and people in the archive.
+const A_ME: u64 = 1;
+const A_BOB: u64 = 2;
+const A_EVE: u64 = 3;
+const A_STRANGER: u64 = 4;
+const A_GROUP: u64 = 5;
+const A_LEFT: u64 = 6;
+
+/// Everybody, and a chat with each that has the number of who it is with. Bob's has this timer.
+fn everybody(timer: u64) -> Vec<old::Frame> {
+    use old::recipient::Destination;
+    let person = |id: Uuid, name: &str| {
+        Destination::Contact(old::Contact { aci: aci(id), profileGivenName: Some(name.into()), ..Default::default() })
+    };
+    let group = |key: [u8; 32], title: &str, members: &[Uuid]| {
+        let title = old::group::group_attribute_blob::Content::Title(title.into());
+        let member = |m: &Uuid| old::group::Member { userId: m.as_bytes().to_vec(), ..Default::default() };
+        let snapshot = old::group::GroupSnapshot {
+            title: MessageField::some(old::group::GroupAttributeBlob { content: Some(title), ..Default::default() }),
+            members: members.iter().map(member).collect(),
+            ..Default::default()
+        };
+        Destination::Group(old::Group { masterKey: key.into(), snapshot: MessageField::some(snapshot), ..Default::default() })
+    };
+    let recipients = [
+        (A_ME, Destination::Self_(Default::default())),
+        (A_BOB, person(BOB, "Bobby")),
+        (A_EVE, person(EVE, "Eve")),
+        (A_STRANGER, person(STRANGER, "Tom")),
+        (A_GROUP, group(GROUP, "Kittens", &[ME, BOB, EVE])),
+        (A_LEFT, group([9; 32], "Old friends", &[BOB])),
+    ];
+    let mut frames = vec![];
+    for (id, destination) in recipients {
+        frames.push(frame(old::frame::Item::Recipient(old::Recipient { id, destination: Some(destination), ..Default::default() })));
+        let timer = (id == A_BOB && timer > 0).then_some(timer);
+        let chat = old::Chat { id, recipientId: id, expirationTimerMs: timer, expireTimerVersion: 2, ..Default::default() };
+        frames.push(frame(old::frame::Item::Chat(chat)));
+    }
+    frames
+}
+
+fn said(body: &str) -> old::chat_item::Item {
+    let text = MessageField::some(old::Text { body: body.into(), ..Default::default() });
+    old::chat_item::Item::StandardMessage(old::StandardMessage { text, ..Default::default() })
+}
+
+/// A message that the phone has read, or sent and delivered.
+fn past(chat: u64, from: u64, ts: u64, item: old::chat_item::Item) -> old::ChatItem {
+    use old::chat_item::{DirectionalDetails::*, IncomingMessageDetails, OutgoingMessageDetails};
+    let details = if from == A_ME {
+        let status = Some(old::send_status::DeliveryStatus::Delivered(Default::default()));
+        let status = old::SendStatus { recipientId: chat, deliveryStatus: status, ..Default::default() };
+        Outgoing(OutgoingMessageDetails { sendStatus: vec![status], ..Default::default() })
+    } else {
+        Incoming(IncomingMessageDetails { dateReceived: ts + 1, read: true, ..Default::default() })
+    };
+    old::ChatItem { chatId: chat, authorId: from, dateSent: ts, directionalDetails: Some(details), item: Some(item), ..Default::default() }
+}
+
+fn unread(mut m: old::ChatItem) -> old::ChatItem {
+    let Some(old::chat_item::DirectionalDetails::Incoming(i)) = &mut m.directionalDetails else { panic!("it is ours") };
+    i.read = false;
+    m
+}
+
+/// With a timer of these milliseconds, which began then if it has.
+fn vanishing(m: old::ChatItem, timer: u64, began: Option<u64>) -> old::ChatItem {
+    old::ChatItem { expiresInMs: Some(timer), expireStartDate: began, ..m }
+}
+
+fn with(mut frames: Vec<old::Frame>, messages: impl IntoIterator<Item = old::ChatItem>) -> Vec<old::Frame> {
+    frames.extend(messages.into_iter().map(|m| frame(old::frame::Item::ChatItem(m))));
+    frames
+}
+
+#[test]
+fn the_phones_chats_come_with_linking() {
+    let w = World::expecting();
+    assert!(w.a().conversations(&id(ME)).unwrap().iter().all(|c| c.id != id(BOB)));
+    let t = now_ms() - 400 * 24 * 60 * 60 * 1000;
+    let reaction = |from, emoji: &str| old::Reaction { emoji: emoji.into(), authorId: from, ..Default::default() };
+    let answer = old::StandardMessage {
+        text: MessageField::some(old::Text { body: "to that".into(), ..Default::default() }),
+        quote: MessageField::some(old::Quote { targetSentTimestamp: Some(t), authorId: A_BOB, ..Default::default() }),
+        reactions: vec![reaction(A_BOB, "😻"), reaction(A_ME, "😻")],
+        ..Default::default()
+    };
+    let mention = old::body_range::AssociatedValue::MentionAci(EVE.as_bytes().to_vec());
+    let range = old::BodyRange { start: 3, length: 1, associatedValue: Some(mention), ..Default::default() };
+    let to_eve = old::StandardMessage {
+        text: MessageField::some(old::Text { body: "hi \u{fffc}!".into(), bodyRanges: vec![range], ..Default::default() }),
+        ..Default::default()
+    };
+    let edited = old::ChatItem {
+        revisions: vec![past(A_BOB, A_BOB, t + 4, said("frist")), past(A_BOB, A_BOB, t + 5, said("firrst"))],
+        ..past(A_BOB, A_BOB, t + 6, said("first"))
+    };
+    let once = old::MessageAttachment {
+        pointer: MessageField::some(old::FilePointer { fileName: Some("secret.png".into()), ..Default::default() }),
+        ..Default::default()
+    };
+    let once = old::ViewOnceMessage { attachment: MessageField::some(once), ..Default::default() };
+    let messages = [
+        // Not in order: the phone sorts them as it likes.
+        past(A_BOB, A_ME, t + 2, old::chat_item::Item::StandardMessage(answer)),
+        past(A_BOB, A_BOB, t, said("do you remember?")),
+        edited,
+        past(A_BOB, A_BOB, t + 8, old::chat_item::Item::RemoteDeletedMessage(Default::default())),
+        past(A_BOB, A_BOB, t + 9, old::chat_item::Item::ViewOnceMessage(once)),
+        unread(past(A_BOB, A_BOB, t + 10, said("you there?"))),
+        past(A_GROUP, A_EVE, t + 1, said("meow")),
+        past(A_GROUP, A_BOB, t + 2, old::chat_item::Item::StandardMessage(to_eve)),
+        past(A_STRANGER, A_STRANGER, t, said("it's me")),
+        past(A_LEFT, A_BOB, t, said("bye")),
+        past(A_ME, A_ME, t, said("buy milk")),
+    ];
+    w.phone_sends(with(everybody(0), messages));
+    w.here();
+
+    let bob = id(BOB);
+    let shown = w.window(&bob);
+    assert_eq!(w.texts(&bob)[..3], ["do you remember?", "to that", "first"]);
+    assert_eq!(shown.iter().map(|m| m.timestamp_ms - t).collect::<Vec<_>>(), [0, 2, 4, 8, 9, 10]);
+    assert_eq!((shown[1].sender.me, shown[1].sent.clone(), shown[0].sent.clone()), (true, Some(Sent::Delivered), None));
+    assert_eq!(shown[1].reply_to.as_ref().unwrap().preview.as_deref(), Some("do you remember?"));
+    assert_eq!(shown[1].reactions, [Reaction_ { emoji: "😻".into(), count: 2, mine: true }]);
+    assert!(shown[2].edited && shown[3].body == Body::Deleted);
+    assert!(matches!(&shown[4].body, Body::Unsupported(what) if what.contains("once")) && !w.keeps(b"secret.png"));
+    assert_eq!(w.texts(&group()), ["meow", "hi @Eve!"]);
+    // A name saved on the phone counts for more than the one in the archive.
+    until("names", || w.conversation(&id(STRANGER)).name == "Tom");
+    assert_eq!(w.conversation(&bob).name, "Bob Tabby");
+    assert_eq!((w.conversation(&id(ME)).name.as_str(), w.texts(&id(ME))), ("Note to Self", vec!["buy milk".to_owned()]));
+    conformance::reading(w.a()).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+
+    // A group that we had left can be read and taken away, and nothing else.
+    let left = chat_id(&Thread::Group([9; 32]));
+    let c = w.conversation(&left);
+    assert!(c.name == "Old friends" && matches!(c.state, ConversationState::Ended(_)));
+    w.a().leave(&id(ME), &left).unwrap();
+    assert!(w.a().conversations(&id(ME)).unwrap().iter().all(|c| c.id != left));
+
+    // What the phone calls unread is marked so, and is no news that the person would be told of.
+    let c = w.conversation(&bob);
+    assert_eq!((c.unread, c.mentions, c.marked_unread), (0, 0, true));
+    let c = w.conversation(&group());
+    assert_eq!((c.unread, c.mentions, c.marked_unread), (0, 0, false));
+    assert_eq!(w.a().window(&id(ME), &bob, None, 50).unwrap().read_to.as_ref(), Some(&shown[4].key));
+    assert!(w.sent().is_empty(), "{:?}", w.sent());
+    // Until they read it here. An edited message would be named by its last version.
+    w.act(&bob, Action::MarkRead { key: shown[5].key.clone() });
+    assert!(!w.conversation(&bob).marked_unread);
+    until("the phone and Bob are told", || w.sent().len() == 2);
+    assert!(matches!(&w.sent()[1], (Thread::Contact(to), ContentBody::ReceiptMessage(r), _) if *to == sid(BOB) && r.timestamp == [t + 10]));
+
+    // Later changes find them.
+    w.arrive(BOB, now_ms(), EditMessage { target_sent_timestamp: Some(t + 6), data_message: Some(text("the first")) });
+    until("edited again", || w.texts(&bob)[2] == "the first");
+}
+
+#[test]
+fn a_message_in_the_archive_and_the_queue_is_there_once() {
+    let w = World::expecting();
+    let (bob, t) = (id(BOB), now_ms() - 60_000);
+    let reaction = |emoji: &str, ts| DataMessage {
+        reaction: Some(Reaction {
+            emoji: Some(emoji.into()),
+            target_author_aci_binary: aci(BOB),
+            target_sent_timestamp: Some(ts),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let name =
+        |ts| AddressableMessage { author: Some(addressable_message::Author::AuthorServiceId(bob.clone())), sent_timestamp: Some(ts) };
+    let bobs = ConversationIdentifier { identifier: Some(conversation_identifier::Identifier::ThreadServiceId(bob.clone())) };
+    let forget = |ts| {
+        let messages = vec![name(ts)];
+        let deletes = vec![sync_message::delete_for_me::MessageDeletes { conversation: Some(bobs.clone()), messages }];
+        sync(sync_message::Content::DeleteForMe(sync_message::DeleteForMe { message_deletes: deletes, ..Default::default() }))
+    };
+    // While the archive is on its way, the app goes on: messages come, and what is said of those it will bring.
+    w.arrive(BOB, t + 30, text("new"));
+    w.arrive(BOB, t + 31, text("new, and deleted here"));
+    w.reads(&bob, &["new", "new, and deleted here"]);
+    w.arrive(ME, now_ms(), forget(t + 31));
+    w.reads(&bob, &["new"]);
+    w.arrive(BOB, now_ms(), reaction("🙀", t));
+    w.arrive(BOB, now_ms(), reaction("😻", t));
+    w.arrive(BOB, now_ms(), EditMessage { target_sent_timestamp: Some(t + 1), data_message: Some(text("edited")) });
+    w.arrive(BOB, now_ms(), DataMessage { delete: Some(Delete { target_sent_timestamp: Some(t + 2) }), ..Default::default() });
+    w.arrive(ME, now_ms(), forget(t + 3));
+    let read = sync_message::Read { sender_aci_binary: aci(BOB), timestamp: Some(t + 4), ..Default::default() };
+    w.arrive(ME, now_ms(), SyncMessage { read: vec![read], ..Default::default() });
+    w.arrive(EVE, now_ms(), text("the last"));
+    w.reads(&id(EVE), &["the last"]);
+    let key = w.say(&bob, "mine");
+    until("accepted", || w.message(&bob, &key).sent == Some(Sent::Accepted));
+    let mine: u64 = key.rsplit('.').next().unwrap().parse().unwrap();
+
+    let messages = [
+        past(A_BOB, A_BOB, t, said("liked")),
+        past(A_BOB, A_BOB, t + 1, said("as written")),
+        past(A_BOB, A_BOB, t + 2, said("taken back")),
+        past(A_BOB, A_BOB, t + 3, said("removed on the phone")),
+        unread(past(A_BOB, A_BOB, t + 4, said("read on the phone since"))),
+        past(A_BOB, A_BOB, t + 30, said("new")),
+        past(A_BOB, A_BOB, t + 31, said("new, and deleted here")),
+        past(A_BOB, A_ME, mine, said("mine")),
+    ];
+    w.phone_sends(with(everybody(0), messages));
+    w.here();
+    w.reads(&bob, &["liked", "edited", "Deleted", "read on the phone since", "new", "mine"]);
+    let c = w.conversation(&bob);
+    assert_eq!(w.window(&bob)[0].reactions, [Reaction_ { emoji: "😻".into(), count: 1, mine: false }]);
+    // What came while this was linked counts, whatever the archive says.
+    assert_eq!((c.unread, c.marked_unread), (1, false));
+    // And once more by the queue, which is how a server repeats itself.
+    w.arrive(BOB, t, text("liked"));
+    w.arrive(BOB, now_ms(), text("after"));
+    w.reads(&bob, &["liked", "edited", "Deleted", "read on the phone since", "new", "mine", "after"]);
+}
+
+#[test]
+fn a_chat_deleted_on_the_phone_before_its_archive_is_read_goes() {
+    let w = World::expecting();
+    let (bob, t) = (id(BOB), now_ms() - 60_000);
+    w.arrive(BOB, t + 9, text("the newest"));
+    w.reads(&bob, &["the newest"]);
+    let author = Some(addressable_message::Author::AuthorServiceId(bob.clone()));
+    let all = sync_message::delete_for_me::ConversationDelete {
+        conversation: Some(ConversationIdentifier { identifier: Some(conversation_identifier::Identifier::ThreadServiceId(bob.clone())) }),
+        most_recent_messages: vec![AddressableMessage { author, sent_timestamp: Some(t + 9) }],
+        ..Default::default()
+    };
+    let all = sync_message::DeleteForMe { conversation_deletes: vec![all], ..Default::default() };
+    w.arrive(ME, now_ms(), sync(sync_message::Content::DeleteForMe(all)));
+    w.arrive(BOB, now_ms(), text("a new start"));
+    until("the last", || w.texts(&bob).iter().any(|t| t == "a new start"));
+    w.phone_sends(with(everybody(0), [past(A_BOB, A_BOB, t, said("old")), past(A_BOB, A_BOB, t + 9, said("the newest"))]));
+    w.here();
+    w.reads(&bob, &["a new start"]);
+}
+
+#[test]
+fn old_messages_keep_their_time() {
+    let w = World::expecting();
+    let (bob, now) = (id(BOB), now_ms());
+    let hour = 3_600_000;
+    let old = |ts, body: &str| past(A_BOB, A_BOB, ts, said(body));
+    // One that comes, is read and disappears before the archive, which still has it, is read.
+    w.arrive(BOB, now - 100, DataMessage { expire_timer: Some(1), expire_timer_version: Some(3), ..text("blink") });
+    w.reads(&bob, &["blink"]);
+    w.act(&bob, Action::MarkRead { key: w.window(&bob)[0].key.clone() });
+    w.reads(&bob, &[]);
+    let messages = [
+        vanishing(old(now - 2 * hour, "its time is over"), hour, Some(now - hour - 1)),
+        vanishing(old(now - 2 * hour + 1, "read then, though nobody noted when"), hour, None),
+        vanishing(old(now - hour, "nearly"), hour, Some(now - hour + 4000)),
+        vanishing(old(now - 300, "an hour more"), hour, Some(now - 200)),
+        unread(vanishing(old(now - 200, "not begun"), 1000, None)),
+        unread(vanishing(old(now - 100, "blink"), 1000, None)),
+    ];
+    w.phone_sends(with(everybody(hour), messages));
+    w.here();
+    w.reads(&bob, &["nearly", "an hour more", "not begun"]);
+    w.reads(&bob, &["an hour more", "not begun"]);
+    assert!(!w.keeps(b"its time is over") && !w.keeps(b"nearly"));
+    w.act(&bob, Action::MarkRead { key: w.window(&bob)[1].key.clone() });
+    w.reads(&bob, &["an hour more"]);
+    // The timer that came with a newer message isn't undone by the archive's.
+    w.say(&bob, "mine");
+    until("sent with the timer", || w.server.timed.lock().unwrap().last() == Some(&Some(1)));
+}
+
+#[test]
+fn the_archive_tells_a_chats_timer() {
+    let w = World::new();
+    *w.server.phone_off.lock().unwrap() = true;
+    *w.server.sends_history.lock().unwrap() = true;
+    w.link();
+    w.phone_sends(with(everybody(60_000), [past(A_BOB, A_BOB, now_ms() - 10, said("hello"))]));
+    w.here();
+    assert_eq!(w.conversation(&id(BOB)).state, ConversationState::Joined);
+    w.say(&id(BOB), "hi");
+    until("sent with the timer", || w.server.timed.lock().unwrap().last() == Some(&Some(60)));
+}
+
+#[test]
+fn without_the_phones_chats_linking_still_works() {
+    let missing = |w: &World, why: &str| {
+        until(why, || matches!(w.history(), History::Missing(w) if w.contains(why)));
+        w.arrive(BOB, now_ms(), text("hello"));
+        w.reads(&id(BOB), &["hello"]);
+        assert!(w.online() && w.a().settings().error.is_none());
+    };
+    let w = World::linked();
+    missing(&w, "chose not to send them");
+
+    let offers = [
+        (Ok(Offer::None("Your phone couldn't send them.".into())), "couldn't send"),
+        (Err(Trouble::TooLarge), "too large"),
+        (Ok(Offer::Here(vec![])), "can't be read"),
+        (Ok(Offer::Here(vec![7; 5000])), "can't be read"),
+        (Ok(Offer::Here(archive([1; 32], everybody(0)))), "can't be read"),
+        (
+            Ok(Offer::Here({
+                let mut damaged = archive(ARCHIVE, with(everybody(0), [past(A_BOB, A_BOB, 5, said("x"))]));
+                damaged[60] ^= 1;
+                damaged
+            })),
+            "can't be read",
+        ),
+    ];
+    for (offer, why) in offers {
+        let w = World::expecting();
+        // It is usable before that is known.
+        w.arrive(EVE, now_ms(), text("meow"));
+        w.reads(&id(EVE), &["meow"]);
+        w.phone_says(offer);
+        missing(&w, why);
+    }
+
+    // The phone went away. Nobody waits for it for ever.
+    let mut w = World::expecting();
+    let Some(db) = w.chats() else { return };
+    w.adapter = None;
+    db.execute("UPDATE history SET until = 1", []).unwrap();
+    w.start();
+    until("online", || w.online());
+    missing(&w, "in time");
+}
+
+#[test]
+fn reading_the_archive_goes_on_after_a_stop() {
+    let mut w = World::expecting();
+    let Some(db) = w.chats() else { return };
+    // Stopped before it came.
+    w.start();
+    until("online", || w.online());
+    assert_eq!(w.history(), History::Coming);
+    let t = now_ms() - 1_000_000;
+    let all = || with(everybody(0), (0..6000).map(|n| past(A_BOB, A_BOB, t + n, said(&format!("old {n}")))));
+    w.phone_sends(all());
+    let done = || db.query_row("SELECT done FROM history", [], |r| r.get::<_, i64>(0)).unwrap();
+    until("a part", || done() > 0);
+    w.adapter = None;
+    let part = done();
+    assert!(part < 6000, "it was all read before it could be stopped");
+    // One of those that are here is removed meanwhile.
+    db.execute("DELETE FROM messages WHERE ts = ?", [t as i64]).unwrap();
+    w.start();
+    until("online", || w.online());
+    assert_eq!(w.history(), History::Coming);
+    w.phone_sends(all());
+    w.here();
+    let count = |what: &str| db.query_row(&format!("SELECT {what} FROM messages"), [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!((count("count(*)"), count("count(DISTINCT ts)"), count("min(ts)")), (5999, 5999, t as i64 + 1));
+    let newest = w.texts(&id(BOB));
+    assert_eq!((newest.len(), &*newest[0], &*newest[49]), (50, "old 5950", "old 5999"));
+}
+
+#[test]
+fn the_archive_and_its_key_are_never_readable_on_disk_and_go() {
+    let w = World::expecting();
+    let Some(db) = w.chats() else { return };
+    let kept = || db.query_row("SELECT key FROM history", [], |r| r.get::<_, Option<Vec<u8>>>(0)).unwrap();
+    assert_eq!(kept().as_deref(), Some(&ARCHIVE[..]));
+    let file = archive(ARCHIVE, with(everybody(0), [past(A_BOB, A_BOB, now_ms() - 5, said("a secret of old"))]));
+    let nowhere = |what: &str| {
+        for path in w.dir.files() {
+            let on_disk = fs::read(&path).unwrap();
+            for secret in [&ARCHIVE[..], b"a secret of old", &file[..64]] {
+                assert!(!on_disk.windows(secret.len()).any(|w| w == secret), "{what}: {}", path.display());
+            }
+        }
+    };
+    nowhere("before");
+    w.phone_says(Ok(Offer::Here(file.clone())));
+    w.here();
+    w.reads(&id(BOB), &["a secret of old"]);
+    nowhere("after");
+    assert!(kept().is_none() && !w.keeps(&ARCHIVE));
+}
+
+#[test]
+fn those_who_linked_before_are_told() {
+    let mut w = World::linked();
+    let Some(db) = w.chats() else { return };
+    w.adapter = None;
+    // As the last version left it.
+    db.execute_batch("DROP TRIGGER stay_gone; DROP TABLE history; DROP TABLE gone; DROP TABLE left_groups;").unwrap();
+    w.start();
+    until("open", || w.a().settings().account.unwrap().open);
+    assert_eq!(w.history(), History::NotAsked);
+}
+
+#[test]
+fn an_edit_that_would_lose_a_file_is_refused() {
+    let w = World::expecting();
+    let t = now_ms() - 1000;
+    let video = old::MessageAttachment {
+        pointer: MessageField::some(old::FilePointer { contentType: Some("video/mp4".into()), ..Default::default() }),
+        ..Default::default()
+    };
+    let m = old::StandardMessage {
+        text: MessageField::some(old::Text { body: "look".into(), ..Default::default() }),
+        attachments: vec![video],
+        ..Default::default()
+    };
+    w.phone_sends(with(everybody(0), [past(A_BOB, A_ME, t, old::chat_item::Item::StandardMessage(m))]));
+    w.here();
+    w.reads(&id(BOB), &["look", "<video Video>"]);
+    let edit = Action::Edit { key: w.window(&id(BOB))[0].key.clone(), text: "see".into() };
+    assert_eq!(w.a().act(&id(ME), &id(BOB), edit).unwrap_err().code, Code::NotPossible);
+    assert!(w.sent().is_empty());
 }
 
 /// The real thing, as far as it goes without a network. Run it only where there is none:

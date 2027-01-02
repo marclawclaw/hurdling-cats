@@ -1,7 +1,7 @@
 //! What goes to and comes from Signal's servers, and nothing else, so that tests can put their own here.
 //! `Live` has run against Signal's mock server (see `../../../../test-server`), and never against Signal.
 
-use crate::{interface::contract::MAX_IMAGE, translate::Timer};
+use crate::{interface::contract::MAX_IMAGE, secrets::Key, translate::Timer};
 use futures_util::{AsyncReadExt as _, Stream, future};
 use presage::{
     Error, Manager,
@@ -9,13 +9,13 @@ use presage::{
         attachment_cipher::decrypt_in_place,
         configuration::SignalServers,
         content::ContentBody,
-        prelude::{MessageSenderError, ProfileKey, ProtobufMessage as _, Uuid},
+        prelude::{AttachmentIdentifier, MessageSenderError, ProfileKey, ProtobufMessage as _, Uuid},
         protocol::{Aci, ServiceId},
         provisioning::ProvisioningError,
         push_service::{PushService, ServiceError},
         sender::{AttachmentSpec, AttachmentUploadError},
     },
-    manager::Registered,
+    manager::{Registered, TransferArchive},
     model::messages::Received,
     proto::{AttachmentPointer, ContactDetails},
     store::Thread,
@@ -23,11 +23,15 @@ use presage::{
 use presage_store_sqlite::{SqliteStore, SqliteStoreError};
 use reqwest_websocket::HandshakeError;
 use sha2::{Digest as _, Sha256};
-use std::pin::Pin;
+use std::{pin::Pin, time::Duration};
 use tokio::{sync::oneshot, task::spawn_blocking};
 
 /// The most that is read for a picture. Padded and encrypted, a file is up to a twentieth longer.
 const MAX_DOWNLOAD: usize = MAX_IMAGE + MAX_IMAGE / 10;
+/// The most that is read for the archive of old chats, which is held in memory. It has no pictures or other files.
+const MAX_ARCHIVE: usize = 512 << 20;
+/// How long the server may wait for the phone before it answers. presage allows a little more.
+const WAIT: Duration = Duration::from_secs(50);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Trouble {
@@ -42,6 +46,16 @@ pub enum Trouble {
     /// A file is larger than what we take.
     TooLarge,
     Other(String),
+}
+
+/// What the phone did about the archive of its chats.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Offer {
+    /// Nothing yet.
+    Later,
+    Here(Vec<u8>),
+    /// It won't send one, and why.
+    None(String),
 }
 
 pub type Arriving = Pin<Box<dyn Stream<Item = Received>>>;
@@ -69,6 +83,10 @@ pub trait Line: Clone + 'static {
     async fn timers(&self, contacts: &AttachmentPointer) -> Result<Vec<Timer>, Trouble>;
     /// Downloads a picture.
     async fn fetch(&self, picture: &AttachmentPointer) -> Result<Vec<u8>, Trouble>;
+    /// The key of the archive that the phone makes of its chats. Known only right after linking, and if it makes one.
+    fn history_key(&self) -> Option<Key>;
+    /// Waits a while for that archive.
+    async fn history(&self) -> Result<Offer, Trouble>;
     /// Uploads a file. `described` is its pointer without where it is, which the answer has.
     async fn upload(&self, described: &AttachmentPointer, file: Vec<u8>) -> Result<AttachmentPointer, Trouble>;
     async fn unlink(&self) -> Result<(), Trouble>;
@@ -84,7 +102,7 @@ impl Network for Live {
         let linking = Manager::link_secondary_device(store, SignalServers::Production, device, tx);
         let (linked, ()) = future::join(linking, async {
             if let Ok(found) = rx.await {
-                let _ = url.send(found.to_string());
+                let _ = url.send(asking(found.as_str()));
             }
         })
         .await;
@@ -129,21 +147,35 @@ impl Line for Manager<SqliteStore, Registered> {
 
     /// Not with presage's `get_attachment`, which reads however much there is before it looks at it.
     async fn fetch(&self, picture: &AttachmentPointer) -> Result<Vec<u8>, Trouble> {
-        let mut service = PushService::new(SignalServers::Production, None, "presage-rs");
-        let answer = service.get_attachment(picture).await.map_err(|e| match &e {
-            ServiceError::Http(e) if e.status().is_some_and(|s| matches!(s.as_u16(), 403 | 404 | 410)) => {
-                Trouble::Other("the picture is no longer there. Signal keeps them for some weeks only.".into())
-            }
-            e => service_trouble(e).unwrap_or_else(|| Trouble::Other(e.to_string())),
-        })?;
-        let mut file = Vec::new();
-        answer.stream.take(MAX_DOWNLOAD as u64 + 1).read_to_end(&mut file).await.map_err(|_| no_server())?;
-        if file.len() > MAX_DOWNLOAD {
-            return Err(Trouble::TooLarge);
-        }
+        let gone = || Trouble::Other("the picture is no longer there. Signal keeps them for some weeks only.".into());
+        let file = download(picture, MAX_DOWNLOAD).await?.ok_or_else(gone)?;
         let picture = picture.clone();
         // Messages arrive on this thread.
         spawn_blocking(move || decrypt(&picture, file)).await.unwrap_or_else(|e| Err(Trouble::Other(e.to_string())))
+    }
+
+    fn history_key(&self) -> Option<Key> {
+        self.registration_data().ephemeral_backup_key()
+    }
+
+    async fn history(&self) -> Result<Offer, Trouble> {
+        let none = |why: &str| Ok(Offer::None(why.into()));
+        match self.transfer_archive(WAIT).await.map_err(trouble)? {
+            None => Ok(Offer::Later),
+            Some(TransferArchive::Uploaded { cdn, key }) => {
+                let at = AttachmentPointer {
+                    cdn_number: Some(cdn),
+                    attachment_identifier: Some(AttachmentIdentifier::CdnKey(key)),
+                    ..Default::default()
+                };
+                match download(&at, MAX_ARCHIVE).await? {
+                    Some(archive) => Ok(Offer::Here(archive)),
+                    None => none("What your phone sent is no longer on Signal's servers."),
+                }
+            }
+            Some(TransferArchive::RelinkRequested) => none("Sending them was stopped on your phone."),
+            Some(TransferArchive::ContinueWithoutUpload) => none("Your phone couldn't send them."),
+        }
     }
 
     async fn upload(&self, described: &AttachmentPointer, file: Vec<u8>) -> Result<AttachmentPointer, Trouble> {
@@ -164,6 +196,24 @@ impl Line for Manager<SqliteStore, Registered> {
     async fn unlink(&self) -> Result<(), Trouble> {
         self.unlink_self().await.map_err(trouble)
     }
+}
+
+/// What the code says to the phone. Without `backup5`, it doesn't offer to send its chats.
+fn asking(url: &str) -> String {
+    format!("{url}&capabilities=backup5")
+}
+
+/// A file as it lies on Signal's servers, encrypted. `None` if it isn't there.
+async fn download(at: &AttachmentPointer, most: usize) -> Result<Option<Vec<u8>>, Trouble> {
+    let mut service = PushService::new(SignalServers::Production, None, "presage-rs");
+    let answer = match service.get_attachment(at).await {
+        Ok(answer) => answer,
+        Err(ServiceError::Http(e)) if e.status().is_some_and(|s| matches!(s.as_u16(), 403 | 404 | 410)) => return Ok(None),
+        Err(e) => return Err(service_trouble(&e).unwrap_or_else(|| Trouble::Other(e.to_string()))),
+    };
+    let mut file = Vec::new();
+    answer.stream.take(most as u64 + 1).read_to_end(&mut file).await.map_err(|_| no_server())?;
+    if file.len() > most { Err(Trouble::TooLarge) } else { Ok(Some(file)) }
 }
 
 /// The file has one contact after the other, each with its length before it and its picture after it.
@@ -256,6 +306,13 @@ mod tests {
         };
         assert_eq!([refused(401), refused(403), refused(499)], [Trouble::Unlinked, Trouble::Unlinked, Trouble::Outdated]);
         assert!(matches!(refused(500), Trouble::Other(_)));
+    }
+
+    #[test]
+    fn the_code_asks_the_phone_for_its_chats() {
+        // What Signal for Android looks for before it offers that.
+        let url = asking("sgnl://linkdevice?uuid=AAAA&pub_key=BBBB");
+        assert_eq!(url, "sgnl://linkdevice?uuid=AAAA&pub_key=BBBB&capabilities=backup5");
     }
 
     #[test]

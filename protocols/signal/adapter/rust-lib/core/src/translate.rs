@@ -207,9 +207,9 @@ pub fn arrived(content: &Content, me: &str, name_of: &dyn Fn(&str) -> Option<Str
     }
 }
 
-struct Reading<'a> {
-    me: &'a str,
-    name_of: &'a dyn Fn(&str) -> Option<String>,
+pub(crate) struct Reading<'a> {
+    pub me: &'a str,
+    pub name_of: &'a dyn Fn(&str) -> Option<String>,
 }
 
 impl Reading<'_> {
@@ -252,7 +252,7 @@ impl Reading<'_> {
         Some(Event::Edit { by, target: e.target_sent_timestamp?, revision, text: self.text(m.body.as_deref()?, &m.body_ranges) })
     }
 
-    fn message(&self, m: &DataMessage, author: String, ts: u64, expire_from: Option<u64>) -> Option<Event> {
+    pub fn message(&self, m: &DataMessage, author: String, ts: u64, expire_from: Option<u64>) -> Option<Event> {
         if let Some(d) = &m.delete {
             return Some(Event::Delete { target: Name { author, ts: d.target_sent_timestamp? } });
         }

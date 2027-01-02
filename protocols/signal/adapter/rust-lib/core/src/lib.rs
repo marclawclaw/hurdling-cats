@@ -5,6 +5,7 @@
 
 pub mod adapter;
 pub mod chats;
+pub mod history;
 pub mod network;
 pub mod secrets;
 pub mod session;
