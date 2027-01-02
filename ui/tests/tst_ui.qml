@@ -1931,6 +1931,31 @@ TestCase {
         compare(one("membersTitle").text, "Who was here (2)")
     }
 
+    function test_a_badge_says_which_protocol_a_chat_is_on() {
+        app.store.pictures.host = host
+        const badges = () => all("protocolBadge").map(b => b.Accessible.name)
+        open(0)
+        const header = one("headerAvatar")
+        const inHeader = () => all("protocolBadge").filter(b => b.parent.parent === header).length
+        compare(inHeader(), 1)
+        verify(badges().indexOf("P-one") >= 0)
+        verify(all("badgeLetter").every(t => t.text === "P"), "no icon")
+        const infos = JSON.parse(JSON.stringify(bridge.adapterList))
+        infos[0].info.icon = bridge.cat
+        bridge.adapterList = infos
+        bridge.event("adapters_changed")
+        tryVerify(() => all("badgeIcon").some(i => i.status === Image.Ready))
+        // Nothing but a picture is taken for one.
+        infos[0].info.icon = "x\" onerror"
+        bridge.adapterList = infos
+        bridge.event("adapters_changed")
+        tryVerify(() => all("badgeIcon").every(i => i.status === Image.Null))
+        // With one protocol, the list has nothing to tell apart.
+        bridge.adapterList = infos.slice(0, 1)
+        bridge.event("adapters_changed")
+        tryVerify(() => all("protocolBadge").length === inHeader())
+    }
+
     function test_changing_tabs_does_not_read_what_was_marked_unread() {
         open(0)
         app.store.markUnread(app.store.current)

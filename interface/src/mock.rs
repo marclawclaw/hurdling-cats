@@ -31,6 +31,8 @@ pub struct Config {
     /// How people are invited to its groups, `street` excepted.
     pub invites: Invites,
     pub address_is_key: bool,
+    /// `Info::icon`.
+    pub icon: String,
     /// Whether the account is one to be thrown away.
     pub temporary: bool,
 }
@@ -44,6 +46,7 @@ impl Default for Config {
             marks_unread: true,
             invites: Invites::Addresses,
             address_is_key: true,
+            icon: include_str!("mock-icon.b64").into(),
             temporary: false,
         }
     }
@@ -600,6 +603,7 @@ impl Provider for Mock {
             address_hint: "@name or #room".into(),
             // They are made up, like its chats. It plays a protocol where they are keys, so that verifying can be tried.
             address_is_key: s.config.address_is_key,
+            icon: s.config.icon.clone(),
         })
     }
 

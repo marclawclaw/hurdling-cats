@@ -75,6 +75,8 @@ pub fn info(p: &dyn Provider) -> Check {
     ensure!(compatible(&i.contract), "info: contract {:?} is not compatible with {VERSION}", i.contract);
     ensure!(!i.protocol.is_empty(), "info: no protocol name");
     ensure!(!i.settings_app.is_empty(), "info: no settings app");
+    ensure!(i.icon.len() <= MAX_ICON, "info: an icon of {} bytes", i.icon.len());
+    ensure!(i.icon.is_empty() || i.icon.starts_with("iVBORw0KGgo"), "info: an icon that is no PNG in base64");
     Ok(())
 }
 

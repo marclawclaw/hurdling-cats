@@ -10,6 +10,7 @@ Item {
     id: root
 
     required property var row
+    property var protocol: null
     readonly property bool space: row.type === "space"
     readonly property bool heading: row.type === "heading"
     // Rows that open and close.
@@ -40,8 +41,8 @@ Item {
         Loader {
             active: !!root.row.face
             visible: active
-            Layout.rightMargin: 4
-            sourceComponent: Avatar { face: root.row.face; size: 20 }
+            Layout.rightMargin: root.protocol ? 6 : 4
+            sourceComponent: Avatar { face: root.row.face; size: 20; protocol: root.protocol }
         }
         LogosText {
             objectName: "rowTitle"

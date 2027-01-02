@@ -29,6 +29,7 @@ Item {
     property bool loaded: false
     property bool adaptersLoaded: false
     property var adapters: []
+    readonly property var protocols: Logic.protocols(adapters, loadedPictures.icon)
     property var conversations: []
     property var spaces: []
     property var names: ({})

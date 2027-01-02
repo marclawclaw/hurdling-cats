@@ -375,6 +375,7 @@ impl<N: Node> Provider for Adapter<N> {
             address_hint: "an invitation to a River room".into(),
             // Nobody has an address here.
             address_is_key: false,
+            icon: include_str!("icon.b64").into(),
         })
     }
 

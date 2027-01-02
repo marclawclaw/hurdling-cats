@@ -296,14 +296,21 @@ function accountLabel(accounts, account, protocol) {
     return [accountCalled(accounts, account), account.temporary ? "throwaway" : "", clean(protocol)].filter(Boolean).join(" · ")
 }
 
-// The protocol as rows show it: nothing while there is only one, and with the account if it has several.
-function protocolLabel(adapters, module, accountId, protocol) {
-    var a = adapters.find(function (x) { return x.module === module })
-    var accounts = a ? a.accounts : []
-    if (accounts.length < 2)
-        return adapters.length > 1 ? clean(protocol) : ""
-    var account = accounts.find(function (x) { return x.id === accountId })
-    return clean(protocol) + (account ? " (" + accountCalled(accounts, account) + ")" : "")
+// Each adapter's protocol, by module, as ProtocolBadge shows it. `shown` answers the URL that Basecamp shows a data
+// URL at.
+function protocols(adapters, shown) {
+    var out = {}
+    adapters.forEach(function (a) {
+        var icon = a.info.icon || ""
+        out[a.module] = { name: clean(a.info.protocol), icon: /^[A-Za-z0-9+\/]{1,16384}={0,2}$/.test(icon) ? shown("data:image/png;base64," + icon) : "" }
+    })
+    return out
+}
+
+// The account as rows show it: nothing while its protocol has only one.
+function accountTag(adapters, place) {
+    var a = adapters.find(function (x) { return x.module === place.module })
+    return a && a.accounts.length > 1 ? accountOf(adapters, place) : ""
 }
 
 // --- rows of the list ---
@@ -468,18 +475,18 @@ function inChats(x, l) {
 function chatRow(x, l, o) {
     var c = l.conversation, k = key(l.place)
     var b = badge(l, l.mark.muted)
-    var protocol = protocolLabel(x.adapters, l.place.module, l.place.account, l.protocol)
+    var account = accountTag(x.adapters, l.place)
     var preview = x.previews ? clean(c.preview) : ""
     var kept = k !== o.selected && o.drafts.get(k)
     var draft = kept ? clean(kept.text).trim() || (kept.attached || kept.lost ? attachedKind(kept.attached) : "") : ""
     var says = isInvited(l) ? preview || "Invited you" : isEnded(l) ? "Ended" : preview
     var mark = o.failed[k] ? "failed" : draft ? "draft" : isInvited(l) ? "invited" : isEnded(l) ? "ended" : ""
     return {
-        type: "chat", key: "chat:" + k, chat: k, title: title(l), extra: "", face: chatFace(l),
+        type: "chat", key: "chat:" + k, chat: k, title: title(l), extra: "", face: chatFace(l), module: l.place.module,
         verified: c.kind === "direct" && !!c.peer && !!x.verified[nameKey(l.place.module, c.peer)],
         time: c.activity_ms ? time(c.activity_ms, x.now) : "", pinned: l.mark.pinned, muted: l.mark.muted,
         line: mark === "failed" ? "Not sent" : mark === "draft" ? "Draft: " + draft.slice(0, 120)
-                                : [protocol, says.slice(0, 120)].filter(Boolean).join(" · "),
+                                : [account, says.slice(0, 120)].filter(Boolean).join(" · "),
         mark: mark, bold: b.bold, badge: b
     }
 }
@@ -610,10 +617,10 @@ function spaceRows(x, o) {
         if (o.filter.unread && !any)
             return
         rows.push({
-            type: "space", key: "space:" + k, id: k, title: spaceTitle(s), face: spaceFace(s), open: open, bold: bold, muted: s.mark.muted,
+            type: "space", key: "space:" + k, id: k, title: spaceTitle(s), face: spaceFace(s), module: s.module, open: open, bold: bold, muted: s.mark.muted,
             pinned: s.mark.pinned,
             extra: same[s.module + spaceTitle(s)] > 1 ? accountOf(x.adapters, { module: s.module, account: s.account })
-                                                      : protocolLabel(x.adapters, s.module, s.account, s.protocol),
+                                                      : accountTag(x.adapters, s),
             badge: mentions ? { text: "@" + count(mentions), tone: "orange" } : { text: "", tone: marked ? "dot" : "" }
         })
         rows = rows.concat(inside)
@@ -656,8 +663,8 @@ function searchRows(x, o, query, search) {
     x.spaces.forEach(function (s) {
         var r = rank([spaceTitle(s), s.space.name], [s.protocol])
         if (r >= 0)
-            found.spaces.push({ rank: r, row: { type: "found", key: "found:" + spaceKey(s), id: spaceKey(s), title: spaceTitle(s), face: spaceFace(s),
-                                                extra: protocolLabel(x.adapters, s.module, s.account, s.protocol) } })
+            found.spaces.push({ rank: r, row: { type: "found", key: "found:" + spaceKey(s), id: spaceKey(s), title: spaceTitle(s), face: spaceFace(s), module: s.module,
+                                                extra: accountTag(x.adapters, s) } })
     })
     var rows = []
     ;[["chats", "Chats"], ["channels", "Channels"], ["spaces", "Spaces"], ["earlier", "Earlier chats"]].forEach(function (g) {
@@ -787,7 +794,7 @@ function messageRows(x, s) {
             m.pieces = m.pieces || piece(m.text, s.words)
             var who = person(m.sender, l.place.module, x.names).name
             return { type: "message", key: "hit:" + f.chat + m.key, of: f.chat, message: m.key, title: chats[i].title, extra: chats[i].extra,
-                     face: chatFace(l), time: time(m.timestamp_ms, x.now), pinned: false, muted: false, bold: false, badge: { text: "", tone: "" },
+                     face: chatFace(l), module: l.place.module, time: time(m.timestamp_ms, x.now), pinned: false, muted: false, bold: false, badge: { text: "", tone: "" },
                      mark: m.file ? "file" : "", line: who + ": " + m.pieces.map(function (p) { return p.text }).join(""),
                      pieces: [{ text: who + ": ", hit: false }].concat(m.pieces) }
         }

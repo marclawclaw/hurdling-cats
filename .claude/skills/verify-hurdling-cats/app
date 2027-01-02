@@ -116,8 +116,9 @@
   app stop                      end everything this run started. The evidence stays
 
 A handle is an objectName, <objectName>=<its whole text>, text=<whole text>, has=<part of a text>, or
-row=<title>: a chat, space or channel in the list, with all it says and "(unread)" if it has the mark. Of
-several on screen, @2 at the end takes the second from the top. Only what is in view counts as on screen.
+row=<title>: a chat, space or channel in the list, with all it says, its protocol if it shows one, and "(unread)"
+if it has the mark. Of several on screen, @2 at the end takes the second from the top. Only what is in view counts
+as on screen.
 {server} in any argument is the test homeserver's address, {peer} the peer's in Logos Chat or Ratspeak, {node} the
 peer's Freenet or Ratspeak node's. RUN=<name> names the run ("main" if not given): runs with different names don't touch each other.
 """
@@ -291,6 +292,7 @@ LOOK = """(function (row) {
     if (!me.visible) return JSON.stringify({ on: false })
     var words = function (i) { return ['text', 'title', 'message'].map(function (k) { return typeof i[k] === 'string' ? i[k] : '' }).filter(Boolean).join(' | ') }
     var inside = function (i) {
+      if (i.objectName === 'protocolBadge') return [i.protocol.name]
       var all = i.objectName === 'rowBadge' ? ['(unread)'] : []
       for (var n = 0; n < i.children.length; ++n) if (i.children[n].visible) all = all.concat(words(i.children[n]) || inside(i.children[n]))
       return all
